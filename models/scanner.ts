@@ -1,0 +1,37 @@
+import type { Confidence, Locator, ScannedField } from './field';
+import type { PlatformDetection } from './platform';
+
+export const maxFields = 400;
+export const scanSchemaVersion = 2;
+
+export type ApplicationStatus = 'detected' | 'possible' | 'none' | 'unsupported';
+
+export interface ScanFrame {
+  id: string;
+  parentId: string | null;
+  access: 'accessible' | 'inaccessible';
+  locator: Locator | null;
+}
+
+export interface ScanSection { id: string; label: string | null; frameId: string }
+export interface ApplicationDetection {
+  status: ApplicationStatus;
+  confidence: Confidence;
+  title: string | null;
+  company: string | null;
+  url: string | null;
+}
+
+export interface ScanResult {
+  schemaVersion: typeof scanSchemaVersion;
+  id: string;
+  scannedAt: string;
+  durationMs: number;
+  application: ApplicationDetection;
+  platform: PlatformDetection;
+  frames: ScanFrame[];
+  sections: ScanSection[];
+  fields: ScannedField[];
+  counts: { total: number; required: number; optional: number; files: number; unsupported: number };
+  warnings: string[];
+}

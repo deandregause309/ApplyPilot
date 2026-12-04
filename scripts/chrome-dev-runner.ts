@@ -1,4 +1,6 @@
 import { launch, type LaunchedChrome, type RemoteDebuggingPipes } from 'chrome-launcher';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { ExtensionRunner, Wxt } from 'wxt';
 
 interface LoadUnpackedResponse {
@@ -67,8 +69,11 @@ export function createChromeDevRunner(wxt: Wxt): ExtensionRunner {
     },
 
     async openBrowser() {
+      const userDataDir = join(wxt.config.wxtDir, 'chrome-profile');
+      await mkdir(userDataDir, { recursive: true });
       chrome = await launch({
         chromePath: wxt.config.webExt.config.binaries?.chrome,
+        userDataDir,
         ignoreDefaultFlags: true,
         chromeFlags: [
           '--no-first-run',

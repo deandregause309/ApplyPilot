@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { checkPageConnection } from '../lib/messaging/page-connection';
-import { isPageConnectionRequest, isPageConnectionResponse, isPagePing } from '../lib/messaging/protocol';
+import { checkPageConnection } from '../../lib/messaging/page-connection';
+import { isPageConnectionRequest, isPageConnectionResponse, isPagePing } from '../../lib/messaging/protocol';
 
 describe('message protocol', () => {
   it('accepts a page check scoped to a real window ID', () => {

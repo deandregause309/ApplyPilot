@@ -1,6 +1,6 @@
 # ApplyPilot
 
-ApplyPilot is a local-first Chrome extension for job applications. The current release provides a side panel with Autofill, Profiles, Resumes, History, and Settings. It can verify communication with supported job boards and save the default panel section on this device.
+ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, verifies communication with supported job boards, and saves preferences on this device.
 
 ## Setup
 
@@ -14,7 +14,7 @@ ApplyPilot is a local-first Chrome extension for job applications. The current r
 npm run dev
 ```
 
-WXT starts the development server at `http://127.0.0.1:3000`, writes `.output/chrome-mv3-dev`, and opens Chrome with ApplyPilot installed in a temporary profile. Automatic loading requires Chrome 126 or later. Click the ApplyPilot toolbar icon to open the side panel. Keep the dev server running for hot reloading.
+WXT starts the development server at `http://127.0.0.1:3000`, writes `.output/chrome-mv3-dev`, and opens Chrome with ApplyPilot installed. Automatic loading requires Chrome 126 or later. Click the ApplyPilot toolbar icon to open the side panel. Keep the dev server running for hot reloading. The isolated `.wxt/chrome-profile` directory keeps development extension data between launches. Export test profiles before clearing that directory or running `wxt clean`.
 
 If port 3000 is already in use, stop the earlier development server before starting a new one. After switching builds or restarting with an older extension still loaded, click **Reload** on the extension's card and reopen the side panel. For a standalone build that runs without a local server, use the production instructions below.
 
@@ -23,6 +23,10 @@ npm run compile   # Strict TypeScript check
 npm run lint      # ESLint
 npm test          # Vitest unit tests
 ```
+
+Run `npm run build`, then `npm run test:browser` and `npm run test:scanner` to exercise the built extension in disposable Chrome profiles. Both tests require Chrome 126 or later. The scanner test intercepts fixture requests locally and reports timings for standard and 300-field forms. The ATS-style fixtures are simulations.
+
+Set `APPLYPILOT_TEST_REAL_CLIPBOARD=1` when running `npm run test:scanner` to verify Chrome's native clipboard write. This copies synthetic scan JSON to the clipboard. The default test checks the export payload without writing to the clipboard.
 
 ## Build and install
 
@@ -33,24 +37,46 @@ npm test          # Vitest unit tests
 
 Run `npm run zip` if you need a packaged build. WXT writes the ZIP file to `.output`.
 
+## Applicant profiles
+
+Open **Profiles** and choose **New profile**. Only the profile name is required. Expand a section to add applicant details, reorder work records, add skills, or create searchable saved answers. **Save profile** persists the changes. The first profile becomes active automatically. To switch profiles, use **Set active** in the profile list or the **Active profile** selector in **Autofill**.
+
+**Export JSON** downloads all profiles and the active selection. The file contains personal information and should be kept private. **Import JSON** validates the file before showing **Merge profiles** and **Replace all**. Merge keeps existing profiles and creates separate copies for conflicting IDs. Replace requires confirmation and uses the active selection from the file. Leave passwords, government ID numbers, and identification documents out of profile text and saved answers.
+
+Completeness is based on contact, professional, work, education, skills, and job preference fields. It excludes eligibility answers, home addresses, and salary expectations. Unanswered eligibility questions stay **Not specified**.
+
 ## Connection and permissions
 
 The connection indicator checks the active tab in the panel's Chrome window. It updates when you switch tabs or navigate. You can also select **Check again**. To try both states, switch between a supported job board and an unrelated site. Reload supported tabs that were open before installation or an extension reload.
 
-The production manifest requests `sidePanel` and `storage`. Its top-frame content scripts match HTTPS pages on these hosts only.
+The production manifest requests `sidePanel`, `storage`, `activeTab`, and `scripting`. Its automatically installed top-frame content script matches these HTTPS hosts.
 
 - Greenhouse — `boards.greenhouse.io`, `job-boards.greenhouse.io`, `job-boards.eu.greenhouse.io`
 - Lever — `jobs.lever.co`, `jobs.eu.lever.co`
 - Ashby — `jobs.ashbyhq.com`
 
-Chrome internal pages, custom job board domains, and embedded forms are outside this scope. WXT adds development-only permissions for hot reloading.
+For other HTTP or HTTPS pages, use Chrome 116 or later, click the ApplyPilot toolbar icon on the current tab, then choose **Scan Page**. The toolbar action grants temporary access through [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) and opens the side panel. ApplyPilot uses the grant to install its scanner on demand. Chrome restricts access to internal pages, cross-origin frames, and closed shadow roots. WXT adds development-only permissions for hot reloading.
+
+## Scan application forms
+
+1. Open ApplyPilot on an application page and select **Autofill → Scan Page**. You can also scan when the application detector is uncertain.
+2. Search or filter fields by label, required status, visibility, or control type. Expand **Field metadata** to inspect the source, frame, constraints, and locators.
+3. Choose **Highlight field** to scroll to a visible field and show a temporary outline. **Remove highlight** clears the outline immediately.
+4. Enable **Scan automatically on this page** to refresh results after relevant changes. It is off by default and pauses rescan work while the page is hidden. **Clear Results** clears the snapshot. If monitoring is enabled, a later DOM change can produce another scan.
+5. Select **Copy Scan JSON** for a structural debugging export. It excludes site-authored labels, URLs, selectors, option text, and value and selection information.
+
+The scanner works with native and ARIA form controls. It reads options present in the DOM and marks unavailable options as unresolved. Scanning leaves page controls, form values, and file contents untouched. Results stay on the device.
+
+Field metadata includes the normalized label, label source, HTML tag, input type, visibility, section, and scoped locator candidates. Field confidence uses scores of 1, 0.75, or 0.5 to describe the strength of the structural evidence. It is independent of applicant profile data.
 
 ## Architecture
 
-- `entrypoints/sidepanel/` contains the React and Tailwind UI, settings, and live tab status.
-- `entrypoints/background.ts` is the Manifest V3 service worker. It configures the toolbar action, restricts local storage to trusted extension contexts, and routes page checks to the active tab.
-- `entrypoints/content.ts` answers a typed ping in supported top-level pages. It does not inspect or modify forms.
-- `lib/messaging/` defines and validates messages at runtime. `lib/storage/` manages preferences in `chrome.storage.local`.
-- `tests/` covers message validation, connection routing, and preference storage.
+- `entrypoints/sidepanel/` mounts the React and Tailwind UI and handles navigation, settings, and live tab status. `components/profiles/` contains the profile editor, and `components/autofill/` contains scan controls, results, filters, and field inspection.
+- `entrypoints/background.ts` configures the toolbar action, restricts local storage to trusted contexts, and routes requests to the active tab. The side panel discards responses from previous tabs or navigations.
+- `entrypoints/content.ts` owns an in-memory scan session. `core/scanner/` handles DOM traversal, field grouping, metadata extraction, and scoped locators. `core/detection/` contains the application and ATS heuristics. Mutation monitoring and temporary highlighting live in `core/monitoring/` and `core/highlighting/`.
+- `lib/messaging/` defines and validates page-connection and scanner messages. Results contain metadata and generated identifiers. Live DOM references remain in the content script, and profile data stays in trusted extension contexts.
+- `models/` defines shared profile, field, scan, and platform types. `lib/profiles/` contains profile validation, completeness scoring, and the repository. The Chrome adapter in `lib/storage/` keeps profiles and active selection in a single versioned `chrome.storage.local` record.
+- The repository serializes profile writes across panels with Web Locks. Panels refresh through `chrome.storage.onChanged`. A stale editor cannot overwrite a newer version, and corrupt storage is kept intact. Version 0 collections are read as version 1 and written in the current format on the next successful change.
+- `tests/unit/` covers scanner behavior, messaging, preferences, and profile storage. `tests/e2e/` exercises the built side panel in Chrome with local fixtures in `tests/fixtures/scanner/`.
 
-Profile and resume management, application history, form detection, autofill, AI, and backend APIs are outside this release. A connected status means the content script answered the connection check.
+Resume management, application history, profile-to-field matching, actual autofill, AI, and backend APIs are outside this release. A connected status means the content script answered the connection check.

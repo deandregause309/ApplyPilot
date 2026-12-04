@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Standard job application fixture</title>
+<h1>Job application</h1>
+<script type="application/ld+json">{"@type":"JobPosting","title":"Fixture Engineer","hiringOrganization":{"name":"Fixture Company"}}</script>
+<form aria-label="Employment application" class="application-with-captcha">
+  <fieldset><legend>Contact Information</legend>
+    <label for="first">First name *</label><input id="first" name="first" required value="PRIVATE_FIRST_VALUE">
+    <label>Last name (required) <input id="last" type="text" required></label>
+    <div id="email-name">Contact email</div><label for="email">Conflicting explicit label</label>
+    <input id="email" type="email" aria-labelledby="email-name" aria-label="Alternate name" aria-describedby="email-help" required>
+    <p id="email-help">Use a monitored inbox.</p>
+    <input type="tel" aria-label="Phone" readonly value="+1-555-fixture">
+    <input type="number" aria-label="Experience years" min="0" max="50" step="1">
+    <input type="url" aria-label="Portfolio URL" disabled>
+    <input id="odd&quot;id" aria-label="Other link">
+    <input type="hidden" name="csrf_token" value="PRIVATE_TOKEN">
+    <input type="text" name="security_token" aria-label="Token" value="PRIVATE_VISIBLE_TOKEN">
+  </fieldset>
+  <fieldset><legend>Documents</legend>
+    <label for="resume">Upload résumé</label><input id="resume" type="file" accept=".pdf" style="display:none">
+    <label>Cover letter <textarea>PRIVATE_ESSAY</textarea></label>
+    <div role="textbox" contenteditable="true" aria-label="Work summary">PRIVATE_EDITABLE</div>
+  </fieldset>
+  <fieldset><legend>Work authorization</legend>
+    <label><input type="radio" name="authorization" value="yes" checked required>Yes</label>
+    <label><input type="radio" name="authorization" value="no">No</label>
+  </fieldset>
+  <fieldset><legend>Preferred locations</legend>
+    <label><input type="checkbox" name="locations" value="north">North</label>
+    <label><input type="checkbox" name="locations" value="south" disabled>South</label>
+  </fieldset>
+  <label>Department <select><option>Engineering</option><option>Operations</option></select></label>
+  <label>Languages <select multiple><option selected>English</option><option>French</option></select></label>
+  <details><summary>Additional Questions</summary><label>Collapsed question <input></label></details>
+  <div role="tabpanel" hidden><label>Inactive question <input></label></div>
+  <label style="display:none" for="hidden-question">Hidden question</label><input style="display:none" id="hidden-question">
+  <label>Workday preference <input type="range"></label>
+  <div class="g-recaptcha"><label>Widget verification <input value="PRIVATE_WIDGET"></label></div>
+  <button type="submit">Submit application</button>
+</form>
+<div style="height:1250px"></div>
+<label>Offscreen question <input></label>

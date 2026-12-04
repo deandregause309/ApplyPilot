@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPreferencesStorage } from '../lib/storage/preferences';
+import { createPreferencesStorage } from '../../lib/storage/preferences';
 
 describe('panel preference storage', () => {
   const key = 'preferences.defaultSection';

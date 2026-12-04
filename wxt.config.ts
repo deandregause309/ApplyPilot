@@ -22,7 +22,7 @@ export default defineConfig({
     name: 'ApplyPilot',
     description: 'A local workspace for job applications.',
     minimum_chrome_version: '114',
-    permissions: ['storage'],
+    permissions: ['storage', 'activeTab', 'scripting'],
     action: { default_title: 'Open ApplyPilot' },
   },
   vite: () => ({ plugins: [tailwindcss()] }),

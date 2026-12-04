@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<h1>Job application</h1>
+<form>
+  <label>Email <input type="email"></label>
+  <div role="combobox" aria-label="Preferred team" aria-controls="teams" aria-expanded="true" tabindex="0">
+    <input aria-hidden="true" name="backing-team">
+  </div>
+  <ul id="teams" role="listbox" aria-multiselectable="true">
+    <li role="option" aria-selected="true">Design</li>
+    <li role="option" aria-selected="false" aria-disabled="true">Operations</li>
+  </ul>
+  <input role="combobox" aria-label="Preferred office" aria-expanded="false" aria-controls="not-rendered">
+  <div role="radiogroup" aria-label="Start preference">
+    <div role="radio" aria-checked="false" tabindex="0">This month</div>
+    <div role="radio" aria-checked="true" tabindex="0">Later</div>
+  </div>
+  <div role="group" aria-label="Preferred shifts">
+    <div role="checkbox" aria-checked="false" tabindex="0">Day</div>
+    <div role="checkbox" aria-checked="true" tabindex="0">Evening</div>
+  </div>
+  <input aria-label="Interview date" aria-haspopup="dialog" aria-controls="calendar">
+  <div id="calendar" role="dialog" hidden><div role="grid"></div></div>
+  <button type="button" aria-controls="file-picker">Upload resume</button>
+  <input type="file" id="file-picker" hidden>
+  <button type="submit">Submit application</button>
+</form>

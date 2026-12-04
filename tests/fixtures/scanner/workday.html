@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Simulated Workday-style fixture, not a production copy. -->
+<h1>Job application</h1>
+<form data-automation-id="jobApplication">
+  <fieldset><legend>Personal Information</legend>
+    <label>Full name <input required></label>
+    <label>Email <input type="email" required></label>
+  </fieldset>
+  <fieldset data-repeat><legend>Work Experience</legend>
+    <label>Employer <input name="employer"></label>
+    <label>Start date <input type="month"></label>
+    <label>End date <input type="month"></label>
+  </fieldset>
+  <fieldset data-repeat><legend>Work Experience</legend>
+    <label>Employer <input name="employer"></label>
+    <label>Start date <input type="month"></label>
+    <label>End date <input type="month"></label>
+  </fieldset>
+  <button>Submit application</button>
+</form>

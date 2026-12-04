@@ -9,6 +9,11 @@ import {
 } from '../../lib/storage/preferences';
 import { usePageConnection, type ConnectionStatus } from './use-page-connection';
 import { usePanelPreferences } from './use-panel-preferences';
+import { ActiveProfileSelector } from '../../components/profiles/ActiveProfileSelector';
+import { useConfirmation } from '../../components/profiles/controls';
+import { ProfilesPanel } from '../../components/profiles/ProfilesPanel';
+import { useProfiles } from '../../components/profiles/use-profiles';
+import { ScanInspector } from '../../components/autofill/ScanInspector';
 
 const connectionCopy: Record<ConnectionStatus, { label: string; detail: string; color: string }> = {
   checking: {
@@ -23,7 +28,7 @@ const connectionCopy: Record<ConnectionStatus, { label: string; detail: string; 
   },
   unavailable: {
     label: 'Page unavailable',
-    detail: 'Open a supported job board. If it was already open when you installed ApplyPilot, reload the tab.',
+    detail: 'On an unfamiliar website, open ApplyPilot from the toolbar and select Scan Page.',
     color: 'bg-amber-300',
   },
   error: {
@@ -34,18 +39,28 @@ const connectionCopy: Record<ConnectionStatus, { label: string; detail: string; 
 };
 
 const sectionDetails = {
-  profiles: 'Applicant profile management is not available yet.',
   resumes: 'Resume management is not available yet.',
   history: 'Application tracking is not available yet.',
 } as const;
 
 export function App() {
   const [selectedSection, setSelectedSection] = useState<PanelSection>();
+  const [profileDirty, setProfileDirty] = useState(false);
   const { status, refresh } = usePageConnection();
   const preferences = usePanelPreferences();
+  const profiles = useProfiles();
+  const { confirm, dialog } = useConfirmation();
   const section = selectedSection ?? preferences.defaultSection ?? defaultPanelSection;
   const connection = connectionCopy[status];
   const version = browser?.runtime?.getManifest().version;
+
+  async function navigate(destination: PanelSection) {
+    if (section === destination || (section === 'profiles' && profiles.busy)) return;
+    if (section === 'profiles' && profileDirty && !await confirm({
+      title: 'Leave without saving?', detail: 'Changes to this profile will be lost.', action: 'Discard changes',
+    })) return;
+    setSelectedSection(destination);
+  }
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-2xl flex-col border-x border-slate-200 bg-slate-50">
@@ -68,7 +83,7 @@ export function App() {
               type="button"
               aria-current={section === id ? 'page' : undefined}
               className="flex-1 border-b-2 border-transparent px-1.5 py-3 text-center text-xs font-semibold text-slate-600 hover:text-sky-800 aria-[current=page]:border-sky-700 aria-[current=page]:text-sky-800"
-              onClick={() => setSelectedSection(id)}
+              onClick={() => void navigate(id)}
             >
               {panelSections[id]}
             </button>
@@ -81,13 +96,10 @@ export function App() {
 
         {section === 'autofill' && (
           <>
-            <section aria-labelledby="application-detection" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <h2 id="application-detection" className="font-semibold text-slate-900">Application detection</h2>
-              <p id="autofill-help" className="mt-1.5 text-sm leading-6 text-slate-600">Detection and autofill are not available yet.</p>
-              <label htmlFor="active-profile" className="mt-4 block text-sm font-semibold text-slate-900">Active profile</label>
-              <select id="active-profile" disabled className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-600">
-                <option>No profiles available</option>
-              </select>
+            <section aria-labelledby="application-profile" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 id="application-profile" className="font-semibold text-slate-900">Applicant profile</h2>
+              <ActiveProfileSelector state={profiles} onOpenProfiles={() => void navigate('profiles')} />
+              <p id="autofill-help" className="mt-3 text-sm leading-6 text-slate-600">Filling application forms is not available yet.</p>
               <button
                 type="button"
                 disabled
@@ -97,6 +109,7 @@ export function App() {
                 Autofill application
               </button>
             </section>
+            <ScanInspector refreshConnection={refresh} />
             <section aria-labelledby="page-connection" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <h2 id="page-connection" className="font-semibold text-slate-900">Page connection</h2>
               <p className="mt-1.5 text-sm leading-6 text-slate-600">{connection.detail}</p>
@@ -109,7 +122,7 @@ export function App() {
               </button>
             </section>
             <section aria-labelledby="supported-boards" className="mt-6">
-              <h2 id="supported-boards" className="text-sm font-semibold text-slate-900">Supported job boards</h2>
+              <h2 id="supported-boards" className="text-sm font-semibold text-slate-900">Job boards with built-in access</h2>
               <ul className="mt-2 flex list-none flex-wrap gap-1.5">
                 {['Greenhouse', 'Lever', 'Ashby'].map((board) => (
                   <li key={board} className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700">{board}</li>
@@ -141,11 +154,14 @@ export function App() {
           </div>
         )}
 
-        {section !== 'autofill' && section !== 'settings' && (
+        {section === 'profiles' && <ProfilesPanel state={profiles} confirm={confirm} onDirtyChange={setProfileDirty} />}
+
+        {(section === 'resumes' || section === 'history') && (
           <p className="mt-3 text-sm leading-6 text-slate-600">{sectionDetails[section]}</p>
         )}
       </main>
       {version && <footer className="border-t border-slate-200 px-4 py-3 text-xs text-slate-600 min-[360px]:px-6">Version {version}</footer>}
+      {dialog}
     </div>
   );
 }

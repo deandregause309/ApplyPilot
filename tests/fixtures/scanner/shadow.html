@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<h1>Job application</h1>
+<div id="open-host"></div>
+<div id="closed-host"></div>
+<script>
+  document.querySelector('#open-host').attachShadow({ mode: 'open' }).innerHTML =
+    '<form><section><h2>Shadow contact</h2><label for="shadow-email">Shadow email</label><input id="shadow-email" type="email" value="PRIVATE_SHADOW"><label>Shadow date <input type="date"></label><div id="inner-host"></div></section></form>';
+  document.querySelector('#open-host').shadowRoot.querySelector('#inner-host').attachShadow({ mode: 'open' }).innerHTML =
+    '<label>Deep shadow input <input></label>';
+  document.querySelector('#closed-host').attachShadow({ mode: 'closed' }).innerHTML =
+    '<label>Closed shadow input <input></label>';
+</script>
