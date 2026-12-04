@@ -3,6 +3,8 @@ import { attr, authoredText, references } from './DOM';
 import type { DetectedField, FieldCandidate } from './FieldDetector';
 import type { LogicalField } from './FieldGroupDetector';
 import { containerLabel, createLabelExtractor } from './LabelExtractor';
+import { optionSignature } from './OptionIdentity';
+import { fieldIdentity } from './FieldIdentity';
 import type { SectionContext } from './SectionDetector';
 import type { createLocatorGenerator } from './SelectorGenerator';
 
@@ -67,6 +69,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
     const sectionId = section ? idFor(section.element) : null;
     const mainLabel = getLabels(element, groupContainer);
     const containerName = groupContainer && containerLabel(groupContainer);
+    const identity = fieldIdentity(element, mainLabel, containerName, section, form);
     if (containerName) {
       mainLabel.label = containerName;
       mainLabel.question = containerName;
@@ -138,6 +141,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
         ? mainLabel.warnings.length ? 0.75 : 1
         : mainLabel.labelSource === 'unknown' || mainLabel.labelSource === 'attribute' || source === 'heuristic' ? 0.5 : 0.75,
     };
-    return { field, target };
+    return { field, target, element, optionElements,
+      optionSignatures: optionElements.map((node, index) => optionSignature(node, options[index]?.label)), groupContainer, identity };
   };
 }

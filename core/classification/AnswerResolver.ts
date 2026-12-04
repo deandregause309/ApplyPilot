@@ -13,10 +13,13 @@ import { normalizeText } from './TextNormalizer';
 function operationFor(field: ScannedField, value: AnswerValue): Operation {
   if (field.type === 'radio') return 'SELECT_RADIO';
   if (field.type === 'checkbox') return 'SET_CHECKBOX';
+  if (field.type === 'combobox') return 'SELECT_CUSTOM_OPTION';
   if (field.type === 'multiselect' || (field.type === 'listbox' && Array.isArray(value))) return 'SELECT_MULTIPLE';
   if (usesOptions(field)) return 'SELECT_OPTION';
   if (field.type === 'number') return 'SET_NUMBER';
-  if (field.type === 'date' || field.type === 'month') return 'SET_DATE';
+  if (field.type === 'date' || field.type === 'month' || field.type === 'time') return 'SET_DATE';
+  if (field.type === 'textarea') return 'SET_TEXTAREA';
+  if (field.type === 'editable' || field.role === 'textbox' && field.tagName !== 'input') return 'SET_CONTENTEDITABLE';
   return 'SET_TEXT';
 }
 
@@ -44,7 +47,7 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
     result.operation = 'UNSUPPORTED';
     return finish('UNSUPPORTED_FIELD', 'This field cannot be included in the proposed fill operations.');
   }
-  if (field.hasValue && settings.preservePopulated) return finish('ALREADY_FILLED', 'The existing website value is preserved.');
+  if (field.hasValue && settings.preservePopulated && !override?.overwrite) return finish('ALREADY_FILLED', 'The existing website value is preserved.');
   if (!field.interactable || field.disabled || field.readOnly || !field.visible) return finish('NOT_INTERACTABLE');
   const manual = override?.answer !== undefined;
   const protectedField = blockedFields.has(original.semantic) || blockedFields.has(semantic);
@@ -56,6 +59,18 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
   }
   if (semantic !== 'UNKNOWN' && semantic !== 'CUSTOM_QUESTION' && !semanticFields[semantic].types.includes(field.type)) {
     return finish('INVALID_ANSWER', 'The selected classification is incompatible with this control.', true);
+  }
+  if (override?.clear) {
+    if (!override.overwrite || !field.hasValue || field.required || usesOptions(field) || field.type === 'checkbox' || protectedField) {
+      return finish('INVALID_ANSWER', 'Only an optional supported text, number, or date field can be cleared.', true);
+    }
+    result.raw = '';
+    result.formatted = '';
+    result.source = 'override';
+    result.validation = 'valid';
+    result.operation = operationFor(field, '');
+    return override.review === 'approved' ? finish('READY', undefined, true) :
+      finish('NEEDS_REVIEW', 'Confirm clearing the existing value.', true);
   }
   let value: AnswerValue | null = null;
   let savedReview = false;
@@ -104,7 +119,10 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
     return finish('INVALID_ANSWER', formatted.warning, true);
   }
   if (formatted.review) result.warnings.push(formatted.review);
-  if (usesOptions(field)) {
+  const discoverOptions = field.type === 'combobox' && field.optionsStatus === 'unresolved' && typeof value === 'string' &&
+    value.length <= 180 && !classification.sensitive && !protectedField;
+  if (discoverOptions) result.warnings.push('Confirm this answer so ApplyPilot can look for a matching option in this dropdown.');
+  if (usesOptions(field) && !discoverOptions) {
     if (!manual && classification.sensitive && /\bnot\b/.test(normalizeText(field.question ?? field.label)) &&
       field.options.some((option) => /^(yes|no) /.test(normalizeText(option.label)))) {
       result.formatted = null;
@@ -120,7 +138,7 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
   const reviewed = override?.review === 'approved';
   const mappingUncertainty = classification.confidence < settings.threshold && result.source !== 'saved-answer';
   const review = protectedField || classification.sensitive || classification.strategy === 'manual' || manual ||
-    Boolean(mappingWarning || formatted.review || field.hasValue || savedReview) ||
+    Boolean(mappingWarning || formatted.review || field.hasValue || savedReview || discoverOptions) ||
     (result.source !== 'saved-answer' && (classification.review || mappingUncertainty));
   if (review && !reviewed) return finish('NEEDS_REVIEW', 'Confirm this proposal before including it in the plan.', true);
   result.operation = operationFor(field, value);

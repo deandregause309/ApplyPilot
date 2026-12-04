@@ -5,7 +5,7 @@ const choice = ['select', 'combobox', 'listbox', 'radio', 'checkbox', 'multisele
 const formats = {
   text: [...text, ...choice], long: [...text], email: [...text, 'email'], phone: [...text, 'tel', 'number', ...choice],
   number: [...text, 'number', ...choice], url: [...text, 'url'], date: [...text, 'date', 'month', ...choice],
-  boolean: [...text, ...choice], list: [...text, ...choice], file: ['file'], special: [...text, ...choice, 'email', 'tel', 'url', 'number', 'date', 'month'],
+  boolean: [...text, ...choice], list: [...text, ...choice], file: ['file'], special: [...text, ...choice, 'email', 'tel', 'url', 'number', 'date', 'month', 'time'],
 } as const satisfies Record<string, readonly FieldType[]>;
 
 type Format = keyof typeof formats;

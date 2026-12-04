@@ -14,6 +14,7 @@ import { useConfirmation } from '../../components/profiles/controls';
 import { ProfilesPanel } from '../../components/profiles/ProfilesPanel';
 import { useProfiles } from '../../components/profiles/use-profiles';
 import { ScanInspector } from '../../components/autofill/ScanInspector';
+import { ExecutionSettings } from '../../components/autofill/ExecutionSettings';
 import { ClassificationSettings } from '../../components/classification/ClassificationSettings';
 import { useAnalysisStorage } from '../../components/classification/use-analysis-storage';
 
@@ -103,15 +104,6 @@ export function App() {
             <section aria-labelledby="application-profile" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <h2 id="application-profile" className="font-semibold text-slate-900">Applicant profile</h2>
               <ActiveProfileSelector state={profiles} onOpenProfiles={() => void navigate('profiles')} />
-              <p id="autofill-help" className="mt-3 text-sm leading-6 text-slate-600">Filling application forms is not available yet.</p>
-              <button
-                type="button"
-                disabled
-                aria-describedby="autofill-help"
-                className="mt-4 w-full rounded-lg bg-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600"
-              >
-                Autofill application
-              </button>
             </section>
             <ScanInspector refreshConnection={refresh} profile={activeProfile} analysis={analysis} />
             <section aria-labelledby="page-connection" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -158,7 +150,7 @@ export function App() {
           </div>
         )}
 
-        {section === 'settings' && <ClassificationSettings state={analysis} confirm={confirm} />}
+        {section === 'settings' && <><ClassificationSettings state={analysis} confirm={confirm} /><ExecutionSettings /></>}
 
         {section === 'profiles' && <ProfilesPanel state={profiles} confirm={confirm} onDirtyChange={setProfileDirty} />}
 

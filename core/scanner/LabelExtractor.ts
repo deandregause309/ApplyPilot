@@ -19,6 +19,8 @@ export function createLabelExtractor() {
 
   function explicitLabels(element: Element) {
     if (!element.id) return [];
+    const nativeLabels = (element as HTMLInputElement).labels;
+    if (nativeLabels) return [...nativeLabels].filter((label) => label.hasAttribute('for'));
     const root = rootOf(element);
     let index = labelIndex.get(root);
     if (!index) {

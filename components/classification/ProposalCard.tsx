@@ -3,6 +3,7 @@ import { mappingAllowed } from '../../lib/classification/MappingRepository';
 import type { AnswerOverride, PlanEntry, RecordBinding } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
 import type { ApplicantProfile } from '../../models/profile';
+import { manualOnly } from '../../core/execution/ElementResolver';
 import { inputClass, secondaryButton } from '../profiles/controls';
 
 export const statusLabels: Record<PlanEntry['status'], string> = {
@@ -14,7 +15,7 @@ const sources: Record<PlanEntry['source'], string> = {
   profile: 'Applicant profile', derived: 'Derived profile value', 'saved-answer': 'Saved answer', override: 'Manual override', unresolved: 'Unresolved',
 };
 
-export function ProposalCard({ entry, field, profile, override, canSave, setOverride, setBinding, saveMapping }: {
+export function ProposalCard({ entry, field, profile, override, canSave, setOverride, setBinding, saveMapping, selected, setSelected, fresh }: {
   entry: PlanEntry;
   field: ScannedField;
   profile: ApplicantProfile | null;
@@ -23,6 +24,9 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
   setOverride: (patch: AnswerOverride | null) => void;
   setBinding: (record: RecordBinding | null) => void;
   saveMapping: () => void;
+  selected: boolean | null;
+  setSelected: (selected: boolean) => void;
+  fresh: boolean;
 }) {
   const { classification, original } = entry;
   const employer = classification.category === 'Work experience';
@@ -34,11 +38,21 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
 
   return <article className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
     <h3 className="font-semibold wrap-anywhere">{field.label ?? field.question ?? 'Unlabelled field'}</h3>
+    {fresh && <p className="text-xs font-semibold text-sky-800">Newly discovered</p>}
     <p className="text-sm text-slate-700">{semanticFields[entry.semantic].name} · {classification.strategy === 'manual' ? 'Manually classified' : confidence + '% confidence'}</p>
     <p className="text-xs font-semibold text-slate-800">{statusLabels[entry.status]} · {sources[entry.source]}{entry.reviewStatus === 'approved' && ' · Approved'}</p>
+    {selected !== null && <label className="flex items-center gap-2 text-xs font-medium">
+      <input type="checkbox" checked={selected} onChange={(event) => setSelected(event.target.checked)} /> Include in autofill
+    </label>}
+    {field.hasValue && field.interactable && !manualOnly(field) && <label className="flex items-center gap-2 text-xs font-medium">
+      <input type="checkbox" checked={Boolean(override?.overwrite)} onChange={(event) => setOverride({ overwrite: event.target.checked })} />
+      Review replacing the existing value
+    </label>}
+    {manualOnly(field) && field.type !== 'file' && field.type !== 'unsupported' &&
+      <p className="text-xs text-slate-600">Answer this question directly on the website.</p>}
     {entry.formatted !== null && <dl className="rounded-md bg-sky-50 p-2 text-sm">
       <dt className="text-xs font-semibold text-sky-900">Proposed answer</dt>
-      <dd className="wrap-anywhere whitespace-pre-wrap text-slate-900">{entry.formatted}</dd>
+      <dd className="wrap-anywhere whitespace-pre-wrap text-slate-900">{entry.formatted === '' ? 'Clear field' : entry.formatted}</dd>
       {selectedLabels.length > 0 && <dd className="mt-1 text-xs text-slate-700">Web form option: {selectedLabels.join(', ')}</dd>}
     </dl>}
     {entry.warnings.length > 0 && <ul className="list-disc space-y-1 pl-4 text-xs text-slate-700">
@@ -78,9 +92,14 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
           </select>
         </label>}
         <label className="block text-xs font-semibold">Proposed answer override
-          <textarea className={inputClass} rows={2} value={override?.answer ?? entry.formatted ?? ''}
+          <textarea className={inputClass} rows={2} disabled={override?.clear} value={override?.answer ?? entry.formatted ?? ''}
             onChange={(event) => setOverride({ answer: event.target.value })} />
         </label>
+        {override?.overwrite && !field.required && field.optionsStatus === 'not-applicable' && field.type !== 'checkbox' &&
+          <label className="flex items-center gap-2 text-xs font-medium">
+            <input type="checkbox" checked={Boolean(override.clear)} onChange={(event) => setOverride({ clear: event.target.checked })} />
+            Propose clearing this field
+          </label>}
         {field.type === 'multiselect' && <p className="text-xs text-slate-600">Enter one option per line.</p>}
         <div className="flex flex-wrap gap-2">
           {canSave && override?.semantic && mappingAllowed(original, override.semantic) &&

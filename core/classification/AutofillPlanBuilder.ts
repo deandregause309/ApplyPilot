@@ -79,7 +79,7 @@ function assemblePlan({ scan, tabId, documentId, profile, settings }: PlanInputs
     classified: entries.filter(({ semantic }) => !['UNKNOWN', 'CUSTOM_QUESTION', 'UNSUPPORTED'].includes(semantic)).length,
     ready: count('READY'), review: entries.filter(({ reviewStatus }) => reviewStatus === 'pending').length,
     missing: count('MISSING_PROFILE_DATA'), unknown: count('UNKNOWN_FIELD'), unsupported: count('UNSUPPORTED_FIELD'), populated: count('ALREADY_FILLED') };
-  return { schemaVersion: 1, scope, entries, counts, classificationMs, resolutionMs: performance.now() - started };
+  return { schemaVersion: 1, id: crypto.randomUUID(), scope, entries, counts, classificationMs, resolutionMs: performance.now() - started };
 }
 
 export function prepareAutofillPlan(inputs: PlanInputs) {

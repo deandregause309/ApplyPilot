@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Job application</title>
+<h1>Job application</h1>
+<form id="job">
+  <label>First name <input id="first" name="first" required></label>
+  <label>Last name <input id="last" name="last"></label>
+  <label>Email <input id="email" type="email"></label>
+  <label>Phone <input id="phone" type="tel"></label>
+  <label>LinkedIn profile <input id="linkedin" type="url"></label>
+  <label>Professional summary <textarea id="summary"></textarea></label>
+  <label>Years of experience <input id="years" type="number" min="0" max="20"></label>
+  <label>Earliest start date <input id="start" type="date"></label>
+  <label>Current job title <span id="title" style="display: inline-block; min-width: 8em; min-height: 1em" role="textbox" contenteditable="plaintext-only" aria-label="Current job title"></span></label>
+  <label for="country">Country</label>
+  <select id="country"><option value="">Choose an option</option><option>Canada</option><option value="us">USA</option></select>
+  <div id="conditional"></div>
+  <label for="region">City</label>
+  <input id="region" type="text" role="combobox" aria-expanded="false" aria-controls="region-options">
+  <label for="languages">Spoken languages</label>
+  <select id="languages" multiple><option>English</option><option>Spanish</option><option>German</option></select>
+  <fieldset>
+    <legend>Are you legally authorized to work in the United States?</legend>
+    <label><input type="radio" name="authorized" value="yes">Yes</label>
+    <label><input type="radio" name="authorized" value="no">No</label>
+  </fieldset>
+  <fieldset>
+    <legend>Programming languages</legend>
+    <label><input type="checkbox" name="programming" value="python">Python</label>
+    <label><input type="checkbox" name="programming" value="rust">Rust</label>
+    <label><input type="checkbox" name="programming" value="swift">Swift</label>
+  </fieldset>
+  <label>Willing to relocate <input id="relocate" type="checkbox"></label>
+  <label>I agree to the terms <input id="terms" type="checkbox"></label>
+  <label>Upload resume <input id="resume" type="file"></label>
+  <label>Notice period <input id="notice" readonly></label>
+  <label>Portfolio URL <input id="portfolio" disabled></label>
+  <label>Preferred name <input id="preferred" value="Keep me"></label>
+  <div id="shadow-contact"></div>
+  <iframe title="Extra contact details" src="execution-frame.html"></iframe>
+  <button>Submit application</button>
+</form>
+<div role="listbox" id="region-options" hidden></div>
+<script>
+  const shadow = document.querySelector('#shadow-contact').attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<label>Address line 1 <input id="shadow-address" autocomplete="address-line1"></label>';
+  window.fixtureEvents = { submitted: 0, inputs: [], changes: [] };
+  document.querySelector('#job').addEventListener('submit', (event) => {
+    event.preventDefault();
+    window.fixtureEvents.submitted++;
+  });
+  document.addEventListener('input', (event) => window.fixtureEvents.inputs.push(event.target.id));
+  document.addEventListener('change', (event) => window.fixtureEvents.changes.push(event.target.id));
+  document.querySelector('#country').addEventListener('change', (event) => {
+    const row = document.querySelector('#conditional');
+    row.replaceChildren();
+    if (event.target.value !== 'us') return;
+    const label = document.createElement('label');
+    label.textContent = 'State ';
+    const field = document.createElement('input');
+    field.id = 'state';
+    field.required = true;
+    label.append(field);
+    row.append(label);
+  });
+  const region = document.querySelector('#region');
+  const popup = document.querySelector('#region-options');
+  const close = () => { popup.hidden = true; region.setAttribute('aria-expanded', 'false'); };
+  region.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') close();
+    if (event.key !== 'ArrowDown') return;
+    popup.hidden = false;
+    region.setAttribute('aria-expanded', 'true');
+  });
+  region.addEventListener('input', () => {
+    const query = region.value;
+    setTimeout(() => {
+      if (region.value !== query || region.getAttribute('aria-expanded') !== 'true') return;
+      popup.replaceChildren();
+      for (const city of ['Oakland', 'Cambridge'].filter((city) => city.toLowerCase().includes(query.toLowerCase()))) {
+        const option = document.createElement('div');
+        option.textContent = city;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.addEventListener('click', () => {
+          region.value = city;
+          option.setAttribute('aria-selected', 'true');
+          close();
+        });
+        popup.append(option);
+      }
+    }, location.search ? 1800 : 85);
+  });
+</script>

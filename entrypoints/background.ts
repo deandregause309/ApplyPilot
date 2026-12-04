@@ -4,6 +4,8 @@ import { isPageConnectionRequest } from '../lib/messaging/protocol';
 import { checkPageConnection } from '../lib/messaging/page-connection';
 import { routeScan } from '../lib/messaging/scan-routing';
 import { isScanRequest } from '../lib/messaging/scanner';
+import { isExecutionRequest } from '../lib/messaging/execution';
+import { routeExecution } from '../lib/messaging/execution-routing';
 
 export default defineBackground({
   type: 'module',
@@ -12,6 +14,10 @@ export default defineBackground({
 
     browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       if (sender.id !== browser.runtime.id || sender.url !== panelUrl) return;
+      if (isExecutionRequest(message)) {
+        void routeExecution(message, sender.documentId).then(sendResponse);
+        return true;
+      }
       if (isScanRequest(message)) {
         void routeScan(message).then(sendResponse);
         return true;

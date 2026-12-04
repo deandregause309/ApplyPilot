@@ -31,7 +31,7 @@ function relevant(record: MutationRecord) {
     (record.type === 'attributes' && hasCandidate(record.target)));
 }
 
-export function createMutationMonitor(document: Document, rescan: () => void) {
+export function createMutationMonitor(document: Document, rescan: () => void, onStructureChange?: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let firstChange = 0;
   let cleanup: (() => void)[] = [];
@@ -55,7 +55,11 @@ export function createMutationMonitor(document: Document, rescan: () => void) {
     stop,
     observe(roots: WalkRoot[], frames: FrameBoundary[]) {
       stop();
-      const observer = new MutationObserver((records) => { if (records.some(relevant)) schedule(); });
+      const observer = new MutationObserver((records) => {
+        if (!records.some(relevant)) return;
+        onStructureChange?.();
+        schedule();
+      });
       for (const { root } of roots) {
         observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: observed, characterData: true });
         root.addEventListener('change', schedule, true);

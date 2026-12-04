@@ -63,14 +63,15 @@ export type ResolutionStatus = 'READY' | 'NEEDS_REVIEW' | 'MISSING_PROFILE_DATA'
   'NO_MATCHING_OPTION' | 'UNKNOWN_FIELD' | 'UNSUPPORTED_FIELD' | 'ALREADY_FILLED' | 'NOT_INTERACTABLE' | 'SKIPPED';
 export type AnswerSource = 'profile' | 'derived' | 'saved-answer' | 'override' | 'unresolved';
 export type AnswerValue = string | number | boolean | string[];
-export type Operation = 'SET_TEXT' | 'SET_NUMBER' | 'SET_DATE' | 'SELECT_OPTION' | 'SELECT_RADIO' |
-  'SET_CHECKBOX' | 'SELECT_MULTIPLE' | 'SKIP' | 'UNSUPPORTED';
+export type Operation = import('./execution').FillKind | 'SKIP' | 'UNSUPPORTED';
 export interface RecordBinding { kind: 'employment' | 'education'; recordId: string }
 export interface AnswerOverride {
   semantic?: SemanticField;
   answer?: string;
   review?: 'approved' | 'rejected';
   skip?: boolean;
+  overwrite?: boolean;
+  clear?: boolean;
 }
 export interface Resolution {
   fieldId: string;
@@ -98,6 +99,7 @@ export interface PlanEntry extends Resolution {
 }
 export interface AutofillPlan {
   schemaVersion: 1;
+  id: string;
   scope: { tabId: number; documentId: string; scanId: string; profileId: string | null; profileUpdatedAt: string | null };
   entries: PlanEntry[];
   counts: { total: number; classified: number; ready: number; review: number; missing: number; unknown: number; unsupported: number; populated: number };

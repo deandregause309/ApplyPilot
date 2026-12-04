@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { prepareAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
 import { mappingRepository } from '../../lib/storage/classification';
-import type { AnswerOverride, RecordBinding, ResolutionStatus } from '../../models/classification';
+import type { AnswerOverride, AutofillPlan, RecordBinding, ResolutionStatus } from '../../models/classification';
 import type { ApplicantProfile } from '../../models/profile';
 import type { ScanResult } from '../../models/scanner';
-import { inputClass, primaryButton } from '../profiles/controls';
+import { approvedOperation, type PreparedOperation } from '../../core/execution/Preflight';
+import { inputClass, primaryButton, secondaryButton } from '../profiles/controls';
 import { ProposalCard, statusLabels } from './ProposalCard';
 import type { AnalysisStorageState } from './use-analysis-storage';
 
 interface ScopedOverride extends AnswerOverride { reviewedRevision?: string }
 
-export function AnalysisPanel({ scan, page, profile, storage }: {
+export function AnalysisPanel({ scan, page, profile, storage, execute, executing, retryFields, newFields }: {
   scan: ScanResult; page: { tabId: number; documentId: string }; profile: ApplicantProfile | null; storage: AnalysisStorageState;
+  execute: (plan: AutofillPlan, operations: PreparedOperation[]) => void;
+  executing: boolean;
+  retryFields: ReadonlySet<string>;
+  newFields: ReadonlySet<string>;
 }) {
   const [running, setRunning] = useState(false);
   const [runCount, setRunCount] = useState(0);
@@ -23,12 +28,13 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
   const [query, setQuery] = useState('');
   const [message, setMessage] = useState('');
   const [saveBusy, setSaveBusy] = useState(false);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
   const { settings, mappings } = storage.data;
   const revision = JSON.stringify([settings, mappings.map(({ id, semantic, updatedAt }) => [id, semantic, updatedAt])]);
   const prepare = useMemo(() => {
-    if (runCount === 0 && !settings.automatic) return null;
+    if (runCount === 0 && !settings.automatic && !newFields.size) return null;
     return prepareAutofillPlan({ scan, tabId: page.tabId, documentId: page.documentId, profile, settings, mappings });
-  }, [scan, page.tabId, page.documentId, profile, settings, mappings, runCount]);
+  }, [scan, page.tabId, page.documentId, profile, settings, mappings, runCount, newFields.size]);
   const plan = useMemo(() => {
     if (!prepare) return null;
     const scoped = Object.fromEntries(Object.entries(overrides).map(([id, override]) => [
@@ -61,6 +67,13 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
     });
   }
   const fields = new Map(scan.fields.map((field) => [field.id, field]));
+  const ready = new Map(plan?.entries.flatMap((entry) => {
+    const field = fields.get(entry.fieldId);
+    const operation = field && approvedOperation(entry, field, overrides[entry.fieldId]);
+    return operation ? [[entry.fieldId, operation] as const] : [];
+  }));
+  const selected = [...ready].filter(([id]) => !excluded.has(id)).map(([, operation]) => operation);
+  const retry = selected.filter(({ operation }) => retryFields.has(operation.fieldId));
   const groups = [...new Set(plan?.entries.map((entry) => entry.classification.category))];
   const needle = query.trim().toLowerCase();
   const visible = plan?.entries.filter((entry) => {
@@ -72,11 +85,12 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
       .some((value) => value?.toLowerCase().includes(needle)));
   });
 
-  return <section aria-labelledby="analysis-heading" className="mt-4 space-y-3 rounded-xl border border-sky-100 bg-slate-50 p-3">
+  return <section aria-labelledby="analysis-heading" className="mt-4 rounded-xl border border-sky-100 bg-slate-50 p-3">
+    <fieldset disabled={executing} className="min-w-0 space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 id="analysis-heading" className="font-semibold text-slate-950">Answer review</h2>
-        <p className="text-xs text-slate-600">Review proposed answers here. Your website values stay as entered.</p>
+        <p className="text-xs text-slate-600">Review the proposed answers and select the fields to fill.</p>
       </div>
       <button type="button" className={primaryButton} disabled={running} onClick={() => setRunning(true)}>
         {plan ? 'Reanalyze application' : 'Analyze Application'}
@@ -84,9 +98,17 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
     </div>
     {running && <p role="status" className="text-sm text-sky-900">Analyzing fields…</p>}
     {storage.error && <p role="alert" className="text-sm text-red-800">{storage.error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={primaryButton} disabled={!plan || !profile || selected.length === 0 || running}
+        onClick={() => { if (plan) execute(plan, selected); }}>Autofill application</button>
+      {plan && <button type="button" className={secondaryButton} disabled={!ready.size}
+        onClick={() => setExcluded(new Set())}>Select all ready fields</button>}
+      {plan && retry.length > 0 && <button type="button" className={secondaryButton}
+        onClick={() => execute(plan, retry)}>Retry failed fields</button>}
+    </div>
     {plan && <>
       <dl className="grid grid-cols-2 gap-2 rounded-md bg-white p-2 text-xs min-[460px]:grid-cols-4">
-        {Object.entries({ Detected: scan.counts.total, Classified: plan.counts.classified, Ready: plan.counts.ready,
+        {Object.entries({ Detected: scan.counts.total, Classified: plan.counts.classified, Ready: ready.size, Selected: selected.length,
           Review: plan.counts.review, Missing: plan.counts.missing, Unknown: plan.counts.unknown, Unsupported: plan.counts.unsupported, Populated: plan.counts.populated })
           .map(([label, count]) => <div key={label}><dt className="text-slate-600">{label}</dt><dd className="font-semibold">{count}</dd></div>)}
       </dl>
@@ -118,6 +140,12 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
         const field = fields.get(entry.fieldId);
         if (!field) return null;
         return <ProposalCard key={entry.fieldId} entry={entry} field={field} profile={profile} override={overrides[entry.fieldId]}
+          fresh={newFields.has(entry.fieldId)} selected={ready.has(entry.fieldId) ? !excluded.has(entry.fieldId) : null}
+          setSelected={(included) => setExcluded((previous) => {
+            const next = new Set(previous);
+            if (included) next.delete(entry.fieldId); else next.add(entry.fieldId);
+            return next;
+          })}
           canSave={storage.loaded && !saveBusy} setOverride={(patch) => updateOverride(entry.fieldId, patch)}
           setBinding={(binding) => {
             if (!entry.recordKey) return;
@@ -134,5 +162,6 @@ export function AnalysisPanel({ scan, page, profile, storage }: {
           }} />;
       })}
     </>}
+    </fieldset>
   </section>;
 }

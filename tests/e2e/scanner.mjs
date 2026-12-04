@@ -71,8 +71,8 @@ function pipeClient({ incoming, outgoing }) {
   };
 }
 
-async function eventually(label, check) {
-  for (let attempt = 0; attempt < 75; attempt++) {
+async function eventually(label, check, attempts = 75) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const value = await check();
       if (value) return value;
@@ -86,7 +86,7 @@ async function eventually(label, check) {
 
 const fixtures = [
   'standard', 'greenhouse', 'lever', 'ashby', 'workday', 'react', 'custom', 'shadow', 'frames',
-  'frame-contact', 'frame-nested', 'conditional', 'unrelated', 'analysis',
+  'frame-contact', 'frame-nested', 'conditional', 'unrelated', 'analysis', 'execution', 'execution-frame',
 ];
 const assets = new Map(await Promise.all(fixtures.map(async (name) => [
   '/__applypilot/' + name + '.html', { type: 'text/html; charset=utf-8', text: await readFile(join(fixturePath, name + '.html'), 'utf8') },
@@ -103,6 +103,33 @@ const largeFields = Array.from({ length: 300 }, (_, index) => '<label for="answe
   '</label><input id="answer-' + index + '" name="answer-' + index + '" required>');
 assets.set('/__applypilot/large.html', { type: 'text/html', text: '<!doctype html><title>Scanner stress fixture</title><h1>Job application</h1><form>' +
   '<div><span>Layout</span></div>'.repeat(1500) + largeFields.join('') + '<button>Submit application</button></form>' });
+for (const count of [10, 25, 50, 100]) {
+  const fields = Array.from({ length: count }, (_, index) => '<label for="bench-' + index + '">' +
+    (index % 2 === 0 ? 'First name' : 'Last name') + '</label><input id="bench-' + index + '" required>');
+  assets.set('/__applypilot/bench-' + count + '.html', { type: 'text/html',
+    text: '<!doctype html><meta charset="utf-8"><h1>Job application</h1><form>' + fields.join('') + '<button>Submit application</button></form>' });
+}
+assets.set('/__applypilot/recovery.html', { type: 'text/html', text: `<!doctype html><meta charset="utf-8">
+<h1>Job application</h1><form>
+  <label>First name <input id="stable" required></label>
+  <label>Last name <input id="replacement" name="replacement"></label>
+  <label>Email <input id="reject" type="email"></label>
+  <label>Phone <input id="ambiguous" name="ambiguous" type="tel"></label>
+  <label>Years of experience <input id="validation" type="number"></label>
+  <button>Submit application</button>
+</form>
+<script>
+window.rejectCount = 0;
+window.rejectFill = true;
+document.querySelector('#stable').addEventListener('change', () => {
+  const target = document.querySelector('#replacement');
+  target.replaceWith(target.cloneNode());
+});
+document.querySelector('#reject').addEventListener('input', event => {
+  window.rejectCount++;
+  if (window.rejectFill) event.target.value = '';
+});
+</script>` });
 
 const parent = await realpath(tmpdir());
 const root = await mkdtemp(join(parent, 'applypilot-scanner-'));
@@ -441,6 +468,247 @@ try {
   await click('Analyze Application');
   await proposal('First name', 'Fixture Beta');
   assert.deepEqual(await snapshot(), analysisValues);
+
+  await fixture('execution');
+  await ui(`(async () => {
+    const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
+    const profile = applicantProfiles.profiles.find(({ id }) => id === applicantProfiles.activeProfileId);
+    profile.updatedAt = new Date().toISOString();
+    Object.assign(profile.personal, { city: 'Oakland', stateOrProvince: 'California', postalCode: '94612', addressLine1: '100 Fixture Road' });
+    Object.assign(profile.professional, { yearsOfExperience: 7, summary: 'First line\\nSecond line', linkedInUrl: 'https://example.test/profile' });
+    profile.skills = { programmingLanguages: ['Python', 'Rust'], spokenLanguages: ['English', 'Spanish'] };
+    profile.jobPreferences.willingToRelocate = 'yes';
+    await chrome.storage.local.set({ applicantProfiles });
+  })()`);
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('City', 'Oakland');
+  const confirmField = (label) => eventually('confirmation for ' + label, () => card(label, `(card) => {
+    const button = [...card.querySelectorAll('button')].find(button => button.textContent === 'Confirm proposal');
+    if (!button) return false;
+    button.click();
+    return true;
+  }`));
+  const includeOnly = (names) => ui(`(() => {
+    const requested = new Set(${JSON.stringify(names)});
+    const included = [];
+    for (const card of document.querySelectorAll('article')) {
+      const name = card.querySelector('h3')?.textContent;
+      const control = [...card.querySelectorAll('label')].find(label => label.textContent.includes('Include in autofill'))?.control;
+      if (!control) continue;
+      if (control.checked !== requested.has(name)) control.click();
+      if (control.checked) included.push(name);
+    }
+    return included;
+  })()`);
+  assert.equal(await card(eligibility, '(card) => card.textContent.includes("Needs review") && !card.textContent.includes("Include in autofill")'), true);
+  assert.equal(await card('I agree to the terms', '(card) => !card.textContent.includes("Include in autofill")'), true);
+  await confirmField('City');
+  await confirmField(eligibility);
+  // A value entered after scanning must be preserved by the content script.
+  await page('document.querySelector("#last").value = "Typed after scan"');
+  await click('Autofill application');
+  await text('Autofill finished').catch(async (error) => {
+    throw new Error(error.message + ': ' + await ui(`[...document.querySelectorAll('[role=alert],#execution-report')].map(node => node.textContent).join(' | ')`));
+  });
+  const filled = await page(`(() => ({
+    first: document.querySelector('#first').value, last: document.querySelector('#last').value,
+    email: document.querySelector('#email').value, phone: document.querySelector('#phone').value,
+    linkedin: document.querySelector('#linkedin').value, summary: document.querySelector('#summary').value,
+    number: document.querySelector('#years').value, date: document.querySelector('#start').value, title: document.querySelector('#title').innerText,
+    country: document.querySelector('#country').value, city: document.querySelector('#region').value,
+    state: document.querySelector('#state')?.value, languages: [...document.querySelector('#languages').selectedOptions].map(option => option.value),
+    authorization: document.querySelector('[name=authorized]:checked')?.value,
+    programming: [...document.querySelectorAll('[name=programming]:checked')].map(choice => choice.value),
+    relocate: document.querySelector('#relocate').checked, terms: document.querySelector('#terms').checked,
+    resume: document.querySelector('#resume').files.length, preferred: document.querySelector('#preferred').value,
+    notice: document.querySelector('#notice').value, portfolio: document.querySelector('#portfolio').value,
+    shadowAddress: document.querySelector('#shadow-contact').shadowRoot.querySelector('input').value,
+    framePostal: document.querySelector('iframe').contentDocument.querySelector('input').value,
+    submitted: fixtureEvents.submitted,
+  }))()`);
+  assert.deepEqual(filled, {
+    first: 'Fixture Beta', last: 'Typed after scan', email: 'candidate@example.test', phone: '7123 456789',
+    linkedin: 'https://example.test/profile', summary: 'First line\nSecond line', number: '7', date: '2027-02-03', title: 'Fixture engineer',
+    country: 'us', city: 'Oakland', state: '', languages: ['English', 'Spanish'], authorization: 'yes',
+    programming: ['python', 'rust'], relocate: true, terms: false, resume: 0, preferred: 'Keep me', notice: '', portfolio: '',
+    shadowAddress: '100 Fixture Road', framePostal: '94612', submitted: 0,
+  });
+  await text('Existing value preserved');
+  await text('new fields detected');
+  await proposal('State', 'California');
+  assert.equal(await ui(`(() => {
+    const select = document.querySelector('#execution-report').closest('section').querySelector('select');
+    select.value = 'unsupported';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`), true);
+  await eventually('unsupported file in report', () => ui('document.querySelector("#execution-report").closest("section").innerText.includes("Upload resume")'));
+  await ui(`(() => {
+    const select = document.querySelector('#execution-report').closest('section').querySelector('select');
+    select.value = 'all';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await page('document.querySelector("#first").value = "User edit after autofill"');
+  await click('Undo Autofill');
+  await text('Undo partially completed');
+  await eventually('undo conflict result', () => ui('document.body.textContent.includes("The field changed after autofill")'));
+  assert.equal(await page('document.querySelector("#first").value'), 'User edit after autofill');
+  assert.equal(await page('document.querySelector("#email").value'), '');
+  assert.equal(await page('document.querySelector("#country").value'), '');
+  assert.equal(await page('document.querySelector("#state")'), null);
+  assert.equal(await page('document.querySelector("[name=authorized]:checked")'), null);
+  assert.equal(await page('document.querySelectorAll("[name=programming]:checked").length'), 0);
+  assert.equal(await page('document.querySelector("#relocate").checked'), false);
+  assert.equal(await page('document.querySelector("#shadow-contact").shadowRoot.querySelector("input").value'), '');
+  assert.equal(await page('document.querySelector("iframe").contentDocument.querySelector("input").value'), '');
+  assert.equal(await page('fixtureEvents.submitted'), 0);
+  await ui('[...document.querySelectorAll("button")].find(button => button.textContent === "Analyze Application")?.click()');
+  const toggleProposal = (name) => `(card) => {
+    const label = [...card.querySelectorAll('label')].find(label => label.textContent.includes(${JSON.stringify(name)}));
+    if (!label?.control) return false;
+    label.control.click();
+    return true;
+  }`;
+  await eventually('existing value review opt-in', () => card('Preferred name', toggleProposal('Review replacing the existing value')));
+  await eventually('explicit clear opt-in', () => card('Preferred name', toggleProposal('Propose clearing this field')));
+  await proposal('Preferred name', 'Clear field');
+  await confirmField('Preferred name');
+  assert.deepEqual(await includeOnly(['Preferred name']), ['Preferred name']);
+  await click('Autofill application');
+  await eventually('the existing optional field is explicitly cleared', () => page('document.querySelector("#preferred").value === ""'));
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("#email").value'), '');
+  await click('Undo Autofill');
+  await text('Undo finished');
+  assert.equal(await page('document.querySelector("#preferred").value'), 'Keep me');
+
+  await fixture('react');
+  await text('Scan Page');
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('Email', 'candidate@example.test');
+  await click('Autofill application');
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("#react-state").textContent'), 'candidate@example.test|us');
+  await click('Undo Autofill');
+  await text('Undo finished');
+  assert.equal(await page('document.querySelector("#react-state").textContent'), '|');
+
+  await fixture('recovery');
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('Email', 'candidate@example.test');
+  await page(`(() => {
+    const target = document.querySelector('#ambiguous');
+    target.replaceWith(target.cloneNode(), target.cloneNode());
+    document.querySelector('#validation').max = '1';
+  })()`);
+  await click('Autofill application');
+  await text('Autofill finished with issues');
+  await text('Multiple controls could match.');
+  await text('The proposed value failed the field');
+  assert.equal(await page('window.rejectCount'), 2);
+  assert.equal(await page('document.querySelector("#reject").value'), '');
+  assert.equal(await page('document.querySelector("#replacement").value'), 'Candidate');
+  assert.deepEqual(await page('[...document.querySelectorAll("#ambiguous,#validation")].map(input => input.value)'), ['', '', '']);
+  await page('window.rejectFill = false');
+  await ui('[...document.querySelectorAll("button")].find(button => button.textContent === "Analyze Application")?.click()');
+  await proposal('Email', 'candidate@example.test');
+  await click('Retry failed fields');
+  await eventually('retried email', () => page('document.querySelector("#reject").value === "candidate@example.test"'));
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("#reject").value'), 'candidate@example.test');
+
+  await fixture('execution', fixtureOrigin, other);
+  const otherValues = () => evaluate(other, '[...document.querySelectorAll("input,select,textarea")].map(field => [field.value,field.checked])');
+  const untouched = await otherValues();
+  for (const mode of ['stop', 'navigation', 'tab switch']) {
+    await fixture('execution');
+    await page('history.replaceState({}, "", "?slow=1")');
+    await click('Scan Page');
+    await click('Analyze Application');
+    await proposal('City', 'Oakland');
+    await confirmField('City');
+    await click('Autofill application');
+    await eventually('search dropdown opening', () => page('document.querySelector("#region").getAttribute("aria-expanded") === "true"'));
+    await eventually('in-progress operation counts', () => ui(`(() => {
+      const progress = document.querySelector('progress[aria-label="Autofill progress"]');
+      return document.querySelector('#execution-report')?.textContent === 'Autofill in progress' &&
+        progress && progress.value > 0 && progress.value < progress.max;
+    })()`));
+    if (mode === 'stop') {
+      await click('Stop Autofill');
+      await text('Autofill stopped');
+      assert.equal(await page('document.querySelector("#region").value'), '');
+      assert.equal(await page('document.querySelector("#first").value'), 'Fixture Beta');
+      await click('Undo Autofill');
+      await text('Undo finished');
+      assert.equal(await page('document.querySelector("#first").value'), '');
+    } else if (mode === 'navigation') {
+      await page('history.pushState({}, "", "?relocated=1")');
+      await text('Page not scanned');
+    } else {
+      await send('Page.bringToFront', {}, other);
+      await text('Page not scanned');
+      assert.deepEqual(await otherValues(), untouched);
+      assert.equal(await evaluate(other, 'fixtureEvents.submitted'), 0);
+      await send('Page.bringToFront', {}, host);
+      await text('Autofill stopped');
+    }
+    assert.equal(await page('document.querySelector("#region-options [aria-selected=true]")'), null);
+    assert.equal(await page('document.querySelector("#languages").selectedOptions.length'), 0);
+    assert.equal(await page('fixtureEvents.submitted'), 0);
+  }
+
+  await fixture('execution');
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('Country', 'United States');
+  assert.deepEqual(await includeOnly(['Country']), ['Country']);
+  await click('Autofill application');
+  await text('Autofill finished');
+  await proposal('State', 'California');
+  assert.equal(await page('document.querySelector("#state").value'), '');
+  assert.deepEqual((await includeOnly(['Last name', 'State'])).sort(), ['Last name', 'State']);
+  await click('Autofill application');
+  await eventually('second approved batch', () => page('document.querySelector("#state").value === "California"'));
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("#last").value'), 'Candidate');
+  assert.equal(await page('document.querySelector("#first").value'), '');
+  assert.equal(await page('document.querySelector("[name=authorized]:checked")'), null);
+  assert.equal(await page('fixtureEvents.submitted'), 0);
+
+  const benchmarks = [];
+  await ui(`(async () => {
+    await chrome.storage.local.set({ 'preferences.execution.v1': { retries: 1, operationTimeout: 1500,
+      verificationTimeout: 250, highlightFailures: false, rescan: true, detailedReports: true } });
+    Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (report) => { window.executionReport = report; } });
+  })()`);
+  for (const count of [10, 25, 50, 100]) {
+    await fixture('bench-' + count);
+    await click('Scan Page');
+    await click('Analyze Application');
+    await proposal('First name', 'Fixture Beta');
+    await click('Autofill application');
+    await eventually('autofill benchmark ' + count, () => ui('document.querySelector("#execution-report")?.textContent === "Autofill finished"'), 250);
+    assert.equal(await page('[...document.querySelectorAll("input")].filter(input => input.value.length > 0).length'), count);
+    await click('Undo Autofill');
+    await eventually('undo benchmark ' + count, () => ui('document.querySelector("#execution-report")?.textContent === "Undo finished"'), 250);
+    assert.equal(await page('[...document.querySelectorAll("input")].filter(input => input.value.length > 0).length'), 0);
+    await click('Copy execution report');
+    const serialized = await ui('window.executionReport');
+    assert.doesNotMatch(serialized, /Fixture Beta|Candidate|First name|Last name|fixture\.invalid/);
+    const report = JSON.parse(serialized);
+    assert.equal(report.filled, count);
+    assert.equal(report.failed, 0);
+    assert.equal(report.restorations.length, count);
+    const mean = (key) => Number((report.results.reduce((sum, result) => sum + result[key], 0) / count).toFixed(1));
+    benchmarks.push({ count, totalMs: report.durationMs, averageOperationMs: mean('durationMs'),
+      averageVerificationMs: mean('verificationMs'), retries: report.results.reduce((sum, result) => sum + Math.max(0, result.attempts - 1), 0),
+      successRate: report.filled / count, failureRate: report.failed / count, undoMs: Number(report.undoDurationMs.toFixed(1)) });
+  }
+  console.log('Chrome autofill benchmark, one local native text batch at each size:', benchmarks);
 
   await fixture('standard');
   const normalTimes = [];

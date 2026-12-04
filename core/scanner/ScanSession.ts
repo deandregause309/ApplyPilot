@@ -1,4 +1,7 @@
 import type { ScanCommand, ScanCommandReply, ScanIssue } from '../../lib/messaging/scanner';
+import type { ExecutionCommand } from '../../lib/messaging/execution';
+import { createExecutionSession } from '../execution/ExecutionSession';
+import type { ScanSnapshot } from '../execution/ElementResolver';
 import { createFieldHighlighter } from '../highlighting/FieldHighlighter';
 import type { ScanResult } from '../../models/scanner';
 import { createMutationMonitor } from '../monitoring/MutationMonitor';
@@ -12,15 +15,28 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   let pageId = crypto.randomUUID();
   let route = document.URL;
   let latest: ScanResult | null = null;
+  let snapshot: ScanSnapshot | null = null;
   let auto = false;
   let suspended = false;
+  let executionChanged = false;
   const monitor = createMutationMonitor(document, () => {
+    if (execution.running) return;
     run();
     notify(pageId);
+  }, () => { if (execution.running) executionChanged = true; });
+  const execution = createExecutionSession(document, {
+    current: () => { checkRoute(); return { pageId, scan: snapshot }; },
+    rescan: () => scanner.scan(document),
+    finish: (refresh) => {
+      if (refresh || auto || executionChanged) run();
+      if (!auto) monitor.stop();
+      notify(pageId);
+    },
   });
 
   function clear() {
     latest = null;
+    snapshot = null;
     scanner.clear();
     highlighter.clear();
   }
@@ -28,6 +44,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     if (route === document.URL) return false;
     route = document.URL;
     pageId = crypto.randomUUID();
+    execution.dispose();
     clear();
     return true;
   }
@@ -36,6 +53,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     if (suspended) return false;
     try {
       const scan = scanner.scan(document);
+      snapshot = scan;
       latest = scan.result;
       if (auto) monitor.observe(scan.roots, scan.frames);
       return true;
@@ -51,6 +69,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   }
   function hide() {
     suspended = true;
+    execution.dispose();
     monitor.stop();
     clear();
   }
@@ -66,9 +85,20 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   view?.addEventListener('pageshow', restore);
 
   return {
+    async execute(command: ExecutionCommand) {
+      const reply = await execution.handle(command);
+      if (command.action === 'begin' && !reply.issue && snapshot) {
+        executionChanged = false;
+        monitor.observe(snapshot.roots, snapshot.frames);
+      }
+      return reply;
+    },
     handle(command: ScanCommand): ScanCommandReply {
       let issue: ScanIssue | null = null;
       if (checkRoute() && auto && command.action === 'latest') run();
+      if (execution.running && ['scan', 'clear', 'automatic'].includes(command.action)) {
+        return { type: 'applypilot/scanner-state', requestId: command.requestId, issue: 'failed', pageId, auto, latest };
+      }
       switch (command.action) {
         case 'scan':
           if (!run()) issue = 'failed';

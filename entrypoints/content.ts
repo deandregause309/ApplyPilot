@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isPagePing, type PagePong } from '../lib/messaging/protocol';
 import { isScanCommand, type ScanUpdate } from '../lib/messaging/scanner';
+import { executionReply, isExecutionCommand } from '../lib/messaging/execution';
 import { createScanSession } from '../core/scanner/ScanSession';
 
 export default defineContentScript({
@@ -28,11 +29,14 @@ export default defineContentScript({
       sendResponse,
     ) => {
       // Only extension contexts without a sender tab can send scanner commands.
-      if (sender.id !== browser.runtime.id || sender.tab ||
-        (sender.url && sender.url !== 'chrome-extension://' + browser.runtime.id + '/background.js')) return;
+      if (sender.id !== browser.runtime.id || sender.tab || sender.url !== browser.runtime.getURL('/background.js')) return;
 
       if (isPagePing(message)) sendResponse({ type: 'applypilot/page-pong' } satisfies PagePong);
       else if (isScanCommand(message)) sendResponse(session.handle(message));
+      else if (isExecutionCommand(message)) {
+        void session.execute(message).then(sendResponse, () => sendResponse(executionReply(message.requestId, 'INVALID_REQUEST')));
+        return true;
+      }
     };
 
     browser.runtime.onMessage.addListener(onMessage);

@@ -1,6 +1,6 @@
 # ApplyPilot
 
-ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, scans application forms, and previews proposed answers using the active profile.
+ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, scans application forms, and fills selected fields after you review the proposed answers.
 
 ## Setup
 
@@ -24,7 +24,7 @@ npm run lint      # ESLint
 npm test          # Vitest unit tests
 ```
 
-Run `npm run build`, then `npm run test:browser` and `npm run test:scanner` to exercise the built extension in disposable Chrome profiles. Both tests require Chrome 126 or later. The scanner suite also exercises the answer review flow and verifies that website values stay unchanged. It intercepts fixture requests locally and reports scan timings for standard and 300-field forms. The ATS-style fixtures are simulations.
+Run `npm run build`, then `npm run test:browser` and `npm run test:scanner` to exercise the built extension in disposable Chrome profiles. Both tests require Chrome 126 or later. The scanner suite checks that analysis leaves fields unchanged and exercises explicitly authorized autofill, cancellation, verification, and undo. It intercepts fixture requests locally and reports scan and execution timings. The ATS-style fixtures are simulations.
 
 Set `APPLYPILOT_TEST_REAL_CLIPBOARD=1` when running `npm run test:scanner` to verify Chrome's native clipboard write. This copies synthetic scan JSON to the clipboard. The default test checks the export payload without writing to the clipboard.
 
@@ -78,9 +78,21 @@ Field metadata includes the normalized label, label source, HTML tag, input type
 5. Use **Save mapping for this site** to remember an eligible classification correction. **Settings → Classification** lets you edit or remove mappings and control automatic analysis, confidence threshold, fuzzy matching, mapping reuse, and preservation of populated fields.
 6. Switch profiles or rescan to see the old proposals clear. Analyze again to preview answers for the new profile or scan.
 
-The preview uses a plan scoped to the tab, document, scan, and profile revision. The **Autofill Application** button is disabled. Proposed answers stay in memory in the side panel. Saved site mappings contain normalized field identity, scope, and the selected semantic field, with timestamps and usage metadata. The classification diagnostics projection contains counts, timings, semantic IDs, and statuses. The existing scan JSON export contains only sanitized scanner metadata.
+The preview uses a plan scoped to the tab, document, scan, and profile revision. Proposed answers stay in memory in the side panel until you start an approved fill. Saved site mappings contain normalized field identity, scope, and the selected semantic field, with timestamps and usage metadata. The classification diagnostics projection contains counts, timings, semantic IDs, and statuses. The scan JSON export contains sanitized scanner metadata.
 
 The rules are English-first. Format requirements that cannot be determined, unavailable dropdown choices, and uncertain work or education record bindings can require review. File controls are identified for inspection, and uploads remain unavailable. For company-specific saved answers, use an explicitly scoped category such as `company:Example; job:Engineer`. An explicit alternate wording can be saved as a keyword beginning with `alias:`. Fuzzy and contextual saved-answer matches require review.
+
+## Fill, verify, and undo
+
+1. Scan the application and choose **Analyze Application** with an active profile. Confirm any sensitive eligibility proposals you want included. Handle consent, legal declarations, and protected fields directly on the page.
+2. Use **Include in autofill** or **Select all ready fields** to choose the batch. To replace an existing value, enable **Review replacing the existing value** on that field and confirm the new proposal. Optional text, number, and date fields also offer **Propose clearing this field**. Changes made on the website since the scan are preserved when the plan had no overwrite approval.
+3. Choose **Autofill application**. Watch the progress and use **Stop Autofill** to cancel. A cancellation leaves completed changes in place.
+4. Review autofill results and newly discovered questions. Use **Retry failed fields** when the current plan contains eligible failed fields, or use **Rescan application** to rebuild the plan. Newly discovered questions require another explicit batch.
+5. Use **Undo Autofill** to restore supported fields in the current document. Undo checks for newer edits and can be partial. Snapshots are temporary and cleared on navigation or when another batch starts. Website requests, autosaves, and other effects may persist. Review and submit the application yourself.
+
+**Settings → Autofill execution** controls retry limits, operation and verification timeouts, post-fill scans, optional highlighting, and the detail level for copied reports. **Copy execution report** exports statuses and timings without field labels, applicant answers, previous values, or URLs.
+
+The extension uses native value setters and standard browser events for text, numeric, date, native choice, and simple editable controls. Accessible custom dropdowns need a verifiable option in an associated list, such as a listbox linked by `aria-controls`. Complex editors, cross-origin frames, and controls that reject synthetic browser events require manual entry. Generic custom dropdown undo is unavailable.
 
 ## Architecture
 
@@ -92,6 +104,8 @@ The rules are English-first. Format requirements that cannot be determined, unav
 - The repository serializes profile writes across panels with Web Locks. Panels refresh through `chrome.storage.onChanged`. A stale editor cannot overwrite a newer version, and corrupt storage is kept intact. Version 0 collections are read as version 1 and written in the current format on the next successful change.
 - `core/classification/` indexes normalized aliases and ranks field candidates using attributes, labels, context, phrases, and minor spelling matches. Exact site mappings can be reused for matching fingerprints, platform, origin, and control type. A strong conflict reduces the score and requires review. Classification scores describe rule strength. Answer validity, option confidence, and applicant approval are tracked independently.
 - The side panel reuses base classifications while editing proposals for the same scan. Typed profile accessors and record bindings feed the resolver. Format and option matchers validate the proposed operations listed in the serializable plan. `lib/classification/` stores preferences and approved mappings in a separate versioned record using Web Locks and storage change events.
+- `lib/execution/` coordinates sequential operations in the trusted side panel. The worker validates the active tab and profile revision. The content script checks the document, scan, approved field and frame identifiers, and structural identity captured at scan time. It receives only per-operation values and holds undo snapshots in memory.
+- `core/execution/` contains the preflight, scoped element resolver, extensible control handlers, result verification, retry rules, and temporary undo logic. The scanner retains live references in the content script, and structural changes can trigger a follow-up scan for review.
 - `tests/unit/` covers scanner behavior, messaging, preferences, and profile storage. `tests/e2e/` exercises the built side panel in Chrome with local fixtures in `tests/fixtures/scanner/`.
 
 The classification test suite reports accuracy, high-confidence precision, unresolved rate, incorrect mapping rate, and timings on a labeled fixture. It uses 220 curated English label, type, and context combinations. Latency benchmarks use synthetic scan metadata for 20, 100, 300, and 500 fields. These fixtures do not measure accuracy on live application sites.
