@@ -89,7 +89,8 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
     if (!form && !section && ['search', 'unsupported'].includes(type) && source === 'native') return null;
     if (type === 'search' && /(?:^|\b)search(?:\b|$)/i.test(mainLabel.label ?? '') && !element.hasAttribute('aria-controls')) return null;
 
-    const options: FieldOption[] = (members.length ? members.map((item) => item.element) : optionsFor(candidate)).slice(0, 80).map((option) => {
+    const optionElements = (members.length ? members.map((item) => item.element) : optionsFor(candidate)).slice(0, 80);
+    const options: FieldOption[] = optionElements.map((option) => {
       const label = option.matches('input,[role="radio"],[role="checkbox"]') ?
         getLabels(option).label ?? authoredText(option) : attr(option, 'aria-label') ?? attr(option, 'label') ?? authoredText(option);
       const backing = byElement.get(option)?.backing;
@@ -99,6 +100,11 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
         locator: getLocators(option, owner.shadowPath, form, section?.element ?? null)[0] ?? null };
     });
     const selectedOptionIds = options.filter((option) => option.selected === true).map((option) => option.id);
+    const hasSelectedValue = options.some((option, index) => {
+      const element = optionElements[index];
+      return option.selected === true && !(element?.localName === 'option' && (element as HTMLOptionElement).value === '') &&
+        !/^(select|choose|please select|please choose)(?: an?)?(?: one| option| value)?$/i.test(option.label ?? '');
+    });
     const control = candidate.backing ?? element;
     const isRequired = required(control) || required(element) || (groupContainer ? required(groupContainer) : false) ||
       members.some((field) => required(field.element));
@@ -124,7 +130,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
       role: attr(element, 'role'), name: attr(control, 'name'), htmlId: attr(element, 'id'), placeholder: attr(control, 'placeholder'),
       autocomplete: attr(control, 'autocomplete'), required: isRequired, disabled: isDisabled, readOnly: isReadOnly, visible, visibility,
       interactable: visible && !isDisabled && !isReadOnly,
-      hasValue: options.length ? selectedOptionIds.length > 0 : valuePresence(candidate, false), optionsStatus, options, selectedOptionIds,
+      hasValue: options.length ? hasSelectedValue : valuePresence(candidate, false), optionsStatus, options, selectedOptionIds,
       groupId: choiceGroupId ?? (section?.element.hasAttribute('data-repeat') ? sectionId : null),
       section: section?.label ?? null, sectionId, formId: form ? idFor(form) : null, constraints,
       locators: getLocators(element, owner.shadowPath, form, section?.element ?? null), order, source,

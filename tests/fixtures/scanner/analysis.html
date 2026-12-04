@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Job application</title>
+<h1>Job application</h1>
+<form>
+  <fieldset>
+    <legend>Contact information</legend>
+    <label>First name <input name="first" autocomplete="given-name" required></label>
+    <label>Last name <input name="last" autocomplete="family-name"></label>
+    <label>Contact email <input name="contactEmail" type="email" autocomplete="email"></label>
+    <label>Phone <input name="phone" type="tel" autocomplete="tel"></label>
+    <label>Public display name <input name="publicName"></label>
+    <label for="country">Country</label>
+    <select id="country" name="country"><option value="">Choose an option</option><option>USA</option><option>Canada</option></select>
+    <label>Email <input type="email" name="email" value="existing@example.test"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Professional information</legend>
+    <label>Current job title <input name="currentTitle"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Work Experience 1</legend>
+    <label>Company name <input name="company"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Work Experience 2</legend>
+    <label>Employer name <input name="previousCompany"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Education</legend>
+    <label>School <input name="school"></label>
+  </fieldset>
+  <fieldset>
+    <legend>Job preferences</legend>
+    <label>Available start date <input name="startDate" placeholder="DD/MM/YYYY"></label>
+    <label>Minimum expected salary <input name="salary" type="number"></label>
+    <label>Notice period <input name="notice"></label>
+    <label>What motivates you outside of work? <textarea name="motivation"></textarea></label>
+  </fieldset>
+  <fieldset>
+    <legend>Are you legally authorized to work in the United States?</legend>
+    <label><input type="radio" name="authorization" value="yes">Yes</label>
+    <label><input type="radio" name="authorization" value="no">No</label>
+  </fieldset>
+  <button>Submit application</button>
+</form>
+</html>

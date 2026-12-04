@@ -5,7 +5,7 @@ import { isScanReply, isScanUpdate, type ScanAction, type ScanIssue, type ScanRe
 interface Target { tabId: number; windowId: number }
 
 export function useScanner() {
-  const [state, setState] = useState<ScanState | null>(null);
+  const [state, setState] = useState<(ScanState & { tabId: number }) | null>(null);
   const [issue, setIssue] = useState<ScanIssue | null>(null);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -38,7 +38,7 @@ export function useScanner() {
         setIssue('failed');
         return;
       }
-      setState(response.state);
+      setState(response.state ? { ...response.state, tabId: response.tabId } : null);
       if (manual || response.issue) setIssue(response.issue);
       else setIssue((previous) => previous === 'permission' || previous === 'restricted' || previous === 'tab-changed' ? null : previous);
     } catch {

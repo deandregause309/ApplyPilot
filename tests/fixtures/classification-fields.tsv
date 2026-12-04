@@ -1,0 +1,221 @@
+label|type|section|expected
+Your first name|text|Applicant contact|FIRST_NAME
+Given name *|text|Contact details|FIRST_NAME
+Forename (required)|text|Personal information|FIRST_NAME
+firstName|text|Contact details|FIRST_NAME
+Legal given name|text|Personal details|LEGAL_FIRST_NAME
+Official first name|text|Identity details|LEGAL_FIRST_NAME
+Enter the name on your passport|text|Applicant details|UNSUPPORTED
+Additional name|text|Applicant details|MIDDLE_NAME
+Middle initial|text|Contact details|MIDDLE_NAME
+Middle Name *|text|Name details|MIDDLE_NAME
+Surname|text|Applicant details|LAST_NAME
+Family Name (required)|text|Candidate details|LAST_NAME
+Applicant last name|text|Personal information|LAST_NAME
+Official last name|text|Applicant information|LEGAL_LAST_NAME
+Legal surname|text|Personal details|LEGAL_LAST_NAME
+Name you go by|text|Applicant details|PREFERRED_NAME
+Preferred first name (optional)|text|Personal details|PREFERRED_NAME
+Chosen Name *|text|Applicant details|PREFERRED_NAME
+Your full name|text|Personal information|FULL_NAME
+Full legal name (required)|text|Candidate information|FULL_NAME
+Candidate name|text|Applicant details|FULL_NAME
+Name|text|Applicant details|UNKNOWN
+Contact e-mail|email|Personal details|EMAIL
+Primary Email *|email|Contact details|EMAIL
+Applicant email|email|Applicant details|EMAIL
+Personal E-mail (optional)|email|Personal details|EMAIL
+Email address|email|Reference details|UNKNOWN
+Reference email address|email|Applicant contact|UNKNOWN
+Email|email|Emergency contact|UNKNOWN
+Supervisor email|email|Supervisor contact|UNKNOWN
+Cell Phone (required)|tel|Contact details|PHONE
+Contact number *|tel|Personal details|PHONE
+Telephone number|tel|Contact|PHONE
+Mobile phone|tel|Candidate contact|PHONE
+International phone number|tel|Contact details|PHONE
+Dialling code|select|Contact information|PHONE_COUNTRY_CODE
+Phone prefix|text|Personal information|PHONE_COUNTRY_CODE
+International dial code|select|Contact details|PHONE_COUNTRY_CODE
+Street and number|text|Mailing address|ADDRESS_LINE_1
+Primary address|text|Contact information|ADDRESS_LINE_1
+Mailing address line 1|text|Personal information|ADDRESS_LINE_1
+Apartment or Suite (optional)|text|Mailing address|ADDRESS_LINE_2
+Secondary address|text|Contact information|ADDRESS_LINE_2
+Apt Suite|text|Personal information|ADDRESS_LINE_2
+Municipality|text|Mailing address|CITY
+City or Town *|text|Contact information|CITY
+City of residence|text|Home address|CITY
+State of residence|select|Contact details|STATE
+Province|text|Mailing address|STATE
+State / Province|select|Applicant details|STATE
+Zip / Postal code|text|Mailing address|POSTAL_CODE
+Postcode *|text|Applicant details|POSTAL_CODE
+Country of residence|select|Applicant information|COUNTRY
+Mailing country|select|Mailing address|COUNTRY
+Residential country|combobox|Contact information|COUNTRY
+Location|text|Contact|UNKNOWN
+Current employer (required)|text|Professional details|CURRENT_COMPANY
+Present company|text|Current employment|CURRENT_COMPANY
+Company Name|text|Current employment|CURRENT_COMPANY
+Current designation|text|Professional information|CURRENT_TITLE
+Present job title|text|Professional information|CURRENT_TITLE
+Job title|text|Current employer|CURRENT_TITLE
+Professional overview|textarea|Professional information|PROFESSIONAL_SUMMARY
+Career summary|textarea|Candidate profile|PROFESSIONAL_SUMMARY
+Professional Bio *|textarea|Applicant details|PROFESSIONAL_SUMMARY
+Professional experience in years|number|Professional information|YEARS_OF_EXPERIENCE
+Yrs. of Professional Experience|number|Applicant background|YEARS_OF_EXPERIENCE
+How many years have you worked professionally?|number|Applicant experience|YEARS_OF_EXPERIENCE
+Years of experience with React|number|Role requirements|UNKNOWN
+Years of experience using Python|number|Technology preferences|UNKNOWN
+LinkedIn profile URL|url|Candidate links|LINKEDIN_URL
+LinkedIn Link (optional)|text|Application links|LINKEDIN_URL
+GitHub profile|url|Professional links|GITHUB_URL
+Github link|text|Supplemental links|GITHUB_URL
+Link to your portfolio|url|Application links|PORTFOLIO_URL
+Work samples URL|url|Candidate portfolio|PORTFOLIO_URL
+Personal homepage|url|Applicant links|PERSONAL_WEBSITE_URL
+Personal site|url|Contact details|PERSONAL_WEBSITE_URL
+Link|url|Applicant details|UNKNOWN
+Website of referee|url|Reference details|UNKNOWN
+Company|text|Work Experience 1|EMPLOYMENT_COMPANY
+Company name|text|Work Experience 2|EMPLOYMENT_COMPANY
+Previous employer *|text|Professional experience|EMPLOYMENT_COMPANY
+Employer organization|text|Employment history|EMPLOYMENT_COMPANY
+Position Held|text|Work history|EMPLOYMENT_TITLE
+Job title|text|Prior employment|EMPLOYMENT_TITLE
+Role held|text|Work experience entry|EMPLOYMENT_TITLE
+Employment Type|select|Work Experience 1|EMPLOYMENT_TYPE
+Employment contract type|select|Work history|EMPLOYMENT_TYPE
+Location of employer|text|Employment history|EMPLOYMENT_LOCATION
+Location|text|Prior employment|EMPLOYMENT_LOCATION
+Start date|date|Work Experience 2|EMPLOYMENT_START_DATE
+Date of hire|date|Work history|EMPLOYMENT_START_DATE
+End date|date|Employment history|EMPLOYMENT_END_DATE
+Last day of employment|date|Prior employment|EMPLOYMENT_END_DATE
+Start month|select|Work Experience 1|EMPLOYMENT_START_MONTH
+Hire month|select|Work history|EMPLOYMENT_START_MONTH
+Start year|number|Work Experience 1|EMPLOYMENT_START_YEAR
+Hire year|number|Work history|EMPLOYMENT_START_YEAR
+End month|select|Work Experience 1|EMPLOYMENT_END_MONTH
+Departure month|select|Prior employment|EMPLOYMENT_END_MONTH
+End year|number|Work Experience 1|EMPLOYMENT_END_YEAR
+Departure year|number|Employment history|EMPLOYMENT_END_YEAR
+I currently work here|checkbox|Employment history|CURRENTLY_EMPLOYED
+Still employed here|checkbox|Work history|CURRENTLY_EMPLOYED
+Description|textarea|Work Experience 1|EMPLOYMENT_DESCRIPTION
+Role description|textarea|Prior employment|EMPLOYMENT_DESCRIPTION
+Key accomplishments|textarea|Employment history|EMPLOYMENT_RESPONSIBILITIES
+Job duties|textarea|Prior employment|EMPLOYMENT_RESPONSIBILITIES
+School Name (required)|text|Education history|EDUCATION_SCHOOL
+Educational Institution *|combobox|Academic information|EDUCATION_SCHOOL
+Institution|text|Education 2|EDUCATION_SCHOOL
+University or college|text|Education 2|EDUCATION_SCHOOL
+Degree earned|select|Schooling|EDUCATION_DEGREE
+Academic qualification|text|Education history|EDUCATION_DEGREE
+Major field|text|Education details|FIELD_OF_STUDY
+Area of study|text|Education details|FIELD_OF_STUDY
+Start date|date|Education 1|EDUCATION_START_DATE
+Date enrolled|date|Academic background|EDUCATION_START_DATE
+End date|date|Education 1|EDUCATION_END_DATE
+Degree completion date|date|Academic history|EDUCATION_END_DATE
+Start month|select|Education 1|EDUCATION_START_MONTH
+Matriculation month|select|Schooling|EDUCATION_START_MONTH
+Start year|number|Education 1|EDUCATION_START_YEAR
+Enrollment year|number|Schooling|EDUCATION_START_YEAR
+End month|select|Education 1|EDUCATION_END_MONTH
+Graduation month|select|Schooling|EDUCATION_END_MONTH
+End year|number|Education 1|EDUCATION_END_YEAR
+Completion year|number|Academic history|EDUCATION_END_YEAR
+Still attending|checkbox|Educational background|CURRENTLY_STUDYING
+Currently enrolled *|checkbox|Education details|CURRENTLY_STUDYING
+Cumulative GPA|number|Academic history|GPA
+Overall Grade Point Average|number|Schooling|GPA
+Description|textarea|Education 2|EDUCATION_DESCRIPTION
+Education notes|textarea|Academic history|EDUCATION_DESCRIPTION
+Technical competencies|textarea|Qualifications|TECHNICAL_SKILLS
+Skill set|multiselect|Candidate background|TECHNICAL_SKILLS
+Coding languages|multiselect|Technical experience|PROGRAMMING_LANGUAGES
+Languages programmed in|textarea|Skills|PROGRAMMING_LANGUAGES
+Development frameworks|textarea|Technical background|FRAMEWORKS
+Framework experience|text|Skills|FRAMEWORKS
+Technology stack|textarea|Technical background|TOOLS_AND_TECHNOLOGIES
+Software and tools|multiselect|Skills|TOOLS_AND_TECHNOLOGIES
+Languages spoken|multiselect|Languages|SPOKEN_LANGUAGES
+Language proficiency|textarea|Communication skills|SPOKEN_LANGUAGES
+Licenses and certifications|textarea|Skills|CERTIFICATIONS
+Professional certifications (optional)|text|Qualifications|CERTIFICATIONS
+Target role|text|Job preferences|DESIRED_JOB_TITLE
+Preferred job title|text|Desired role|DESIRED_JOB_TITLE
+Employment type|radio|Job preferences|DESIRED_EMPLOYMENT_TYPE
+Desired contract type|select|Desired role|DESIRED_EMPLOYMENT_TYPE
+Work model preference|select|Job preferences|PREFERRED_WORK_ARRANGEMENT
+Workplace preference|radio|Applicant preferences|PREFERRED_WORK_ARRANGEMENT
+Locations of interest|multiselect|Job preferences|PREFERRED_LOCATION
+Preferred job location|text|Work preferences|PREFERRED_LOCATION
+Location|text|Job preferences|PREFERRED_LOCATION
+Would you relocate?|radio|Job preferences|WILLING_TO_RELOCATE
+Are you open to relocating for work?|radio|Job preferences|WILLING_TO_RELOCATE
+Are you willing to travel domestically?|radio|Work preferences|WILLING_TO_TRAVEL
+Open to travel|radio|Desired role|WILLING_TO_TRAVEL
+What percentage of travel can you commit to?|number|Job preferences|CUSTOM_QUESTION
+Expected annual salary|number|Pay expectations|EXPECTED_SALARY
+What is your desired compensation?|text|Compensation details|EXPECTED_SALARY
+Salary Expectations *|text|Pay details|EXPECTED_SALARY
+Highest expected compensation|number|Pay details|EXPECTED_SALARY_MAX
+Lowest acceptable salary|number|Pay details|EXPECTED_SALARY_MIN
+What minimum base salary would you accept?|number|Pay details|EXPECTED_SALARY_MIN
+What is the maximum compensation you expect?|number|Pay details|EXPECTED_SALARY_MAX
+Your current salary|number|Compensation details|UNKNOWN
+Previous compensation history|text|Compensation details|UNKNOWN
+Preferred salary currency|select|Pay expectations|SALARY_CURRENCY
+Compensation currency|select|Job preferences|SALARY_CURRENCY
+Salary frequency|select|Job preferences|SALARY_PERIOD
+Rate period|select|Pay details|SALARY_PERIOD
+Required notice|text|Availability|NOTICE_PERIOD
+Notice before starting|text|Job preferences|NOTICE_PERIOD
+Start Date|date|Availability|AVAILABLE_START_DATE
+Earliest available date|date|Candidate availability|AVAILABLE_START_DATE
+Date available to start|date|Job preferences|AVAILABLE_START_DATE
+Start Date|date|Application|UNKNOWN
+Authorized to work in Canada?|radio|Eligibility|WORK_AUTHORIZATION
+Are you not legally authorized to work in the United States?|radio|Employment eligibility|WORK_AUTHORIZATION
+Do you have the right to work in Germany?|radio|Work permits|WORK_AUTHORIZATION
+Are you eligible to work weekends?|radio|Schedule|CUSTOM_QUESTION
+Work permit details|textarea|Eligibility|WORK_AUTHORIZATION_DETAILS
+Please describe your visa details|textarea|Employment eligibility|WORK_AUTHORIZATION_DETAILS
+Do you need a visa sponsorship now?|radio|Work authorization|CURRENT_SPONSORSHIP
+Do you currently require employment sponsorship?|radio|Work permits|CURRENT_SPONSORSHIP
+Will you need sponsorship later?|radio|Eligibility|FUTURE_SPONSORSHIP
+Will you require visa sponsorship?|radio|Eligibility|FUTURE_SPONSORSHIP
+Do you require sponsorship now or in the future?|radio|Eligibility|COMBINED_SPONSORSHIP
+Do you require sponsorship now and in the future?|radio|Eligibility|CUSTOM_QUESTION
+Do you not require sponsorship at this time?|radio|Visa sponsorship|CURRENT_SPONSORSHIP
+Are you a citizen of Canada?|radio|Eligibility|DEMOGRAPHIC_QUESTION
+Nationality|select|Personal information|DEMOGRAPHIC_QUESTION
+Disability status (optional)|select|Applicant declarations|DEMOGRAPHIC_QUESTION
+Gender|select|Voluntary self identification|VOLUNTARY_SELF_IDENTIFICATION
+Veteran status|radio|Diversity|VOLUNTARY_SELF_IDENTIFICATION
+Pronouns|text|Personal details|DEMOGRAPHIC_QUESTION
+I agree to the terms|checkbox|Agreements|CONSENT
+I certify that this information is accurate|checkbox|Candidate declarations|LEGAL_DECLARATION
+I consent to background check processing|checkbox|Agreements|CONSENT
+Social Security Number|text|Eligibility|UNSUPPORTED
+Password|text|Sign in|UNSUPPORTED
+Passport number|text|Travel|UNSUPPORTED
+Upload your resume|file|Documents|RESUME
+Attach CV|file|Documents|RESUME
+Upload your cover letter|file|Supporting files|COVER_LETTER
+Supporting attachment|file|Documents|ADDITIONAL_DOCUMENT
+Transcript|file|Education|ADDITIONAL_DOCUMENT
+What led you to learn about this opportunity?|text|Application|REFERRAL_SOURCE
+Where did you hear about this job?|select|Application source|REFERRAL_SOURCE
+Tell us why you want to work on this team|textarea|Motivation|CUSTOM_QUESTION
+Why did you apply to our company?|textarea|Applicant context|CUSTOM_QUESTION
+What was the toughest project you completed?|textarea|Interview questions|CUSTOM_QUESTION
+Favorite programming paradigm|text|Supplemental questions|UNKNOWN
+Special control|unsupported|Application|UNSUPPORTED
+Rating|unsupported|Application|UNSUPPORTED
+Favorite color|text|Applicant questions|UNKNOWN
+Number|number|Candidate details|UNKNOWN

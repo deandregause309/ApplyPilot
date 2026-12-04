@@ -1,6 +1,6 @@
 # ApplyPilot
 
-ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, verifies communication with supported job boards, and saves preferences on this device.
+ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, scans application forms, and previews proposed answers using the active profile.
 
 ## Setup
 
@@ -24,7 +24,7 @@ npm run lint      # ESLint
 npm test          # Vitest unit tests
 ```
 
-Run `npm run build`, then `npm run test:browser` and `npm run test:scanner` to exercise the built extension in disposable Chrome profiles. Both tests require Chrome 126 or later. The scanner test intercepts fixture requests locally and reports timings for standard and 300-field forms. The ATS-style fixtures are simulations.
+Run `npm run build`, then `npm run test:browser` and `npm run test:scanner` to exercise the built extension in disposable Chrome profiles. Both tests require Chrome 126 or later. The scanner suite also exercises the answer review flow and verifies that website values stay unchanged. It intercepts fixture requests locally and reports scan timings for standard and 300-field forms. The ATS-style fixtures are simulations.
 
 Set `APPLYPILOT_TEST_REAL_CLIPBOARD=1` when running `npm run test:scanner` to verify Chrome's native clipboard write. This copies synthetic scan JSON to the clipboard. The default test checks the export payload without writing to the clipboard.
 
@@ -69,6 +69,19 @@ The scanner works with native and ARIA form controls. It reads options present i
 
 Field metadata includes the normalized label, label source, HTML tag, input type, visibility, section, and scoped locator candidates. Field confidence uses scores of 1, 0.75, or 0.5 to describe the strength of the structural evidence. It is independent of applicant profile data.
 
+## Analyze and review proposed answers
+
+1. Create or select a profile that contains contact information. Add work and education records to try repeated sections.
+2. Open **Autofill** on an application page. Select **Scan Page**, then **Analyze Application**.
+3. Search or filter by resolution status, semantic category, or confidence. Expand **Classification details** to see the evidence, alternative candidates, and profile property when available.
+4. Open **Edit proposal** to change the classification, choose a work or education record, or enter a proposed answer. Review and confirm sensitive or uncertain proposals. You can also reject or skip a field.
+5. Use **Save mapping for this site** to remember an eligible classification correction. **Settings → Classification** lets you edit or remove mappings and control automatic analysis, confidence threshold, fuzzy matching, mapping reuse, and preservation of populated fields.
+6. Switch profiles or rescan to see the old proposals clear. Analyze again to preview answers for the new profile or scan.
+
+The preview uses a plan scoped to the tab, document, scan, and profile revision. The **Autofill Application** button is disabled. Proposed answers stay in memory in the side panel. Saved site mappings contain normalized field identity, scope, and the selected semantic field, with timestamps and usage metadata. The classification diagnostics projection contains counts, timings, semantic IDs, and statuses. The existing scan JSON export contains only sanitized scanner metadata.
+
+The rules are English-first. Format requirements that cannot be determined, unavailable dropdown choices, and uncertain work or education record bindings can require review. File controls are identified for inspection, and uploads remain unavailable. For company-specific saved answers, use an explicitly scoped category such as `company:Example; job:Engineer`. An explicit alternate wording can be saved as a keyword beginning with `alias:`. Fuzzy and contextual saved-answer matches require review.
+
 ## Architecture
 
 - `entrypoints/sidepanel/` mounts the React and Tailwind UI and handles navigation, settings, and live tab status. `components/profiles/` contains the profile editor, and `components/autofill/` contains scan controls, results, filters, and field inspection.
@@ -77,6 +90,8 @@ Field metadata includes the normalized label, label source, HTML tag, input type
 - `lib/messaging/` defines and validates page-connection and scanner messages. Results contain metadata and generated identifiers. Live DOM references remain in the content script, and profile data stays in trusted extension contexts.
 - `models/` defines shared profile, field, scan, and platform types. `lib/profiles/` contains profile validation, completeness scoring, and the repository. The Chrome adapter in `lib/storage/` keeps profiles and active selection in a single versioned `chrome.storage.local` record.
 - The repository serializes profile writes across panels with Web Locks. Panels refresh through `chrome.storage.onChanged`. A stale editor cannot overwrite a newer version, and corrupt storage is kept intact. Version 0 collections are read as version 1 and written in the current format on the next successful change.
+- `core/classification/` indexes normalized aliases and ranks field candidates using attributes, labels, context, phrases, and minor spelling matches. Exact site mappings can be reused for matching fingerprints, platform, origin, and control type. A strong conflict reduces the score and requires review. Classification scores describe rule strength. Answer validity, option confidence, and applicant approval are tracked independently.
+- The side panel reuses base classifications while editing proposals for the same scan. Typed profile accessors and record bindings feed the resolver. Format and option matchers validate the proposed operations listed in the serializable plan. `lib/classification/` stores preferences and approved mappings in a separate versioned record using Web Locks and storage change events.
 - `tests/unit/` covers scanner behavior, messaging, preferences, and profile storage. `tests/e2e/` exercises the built side panel in Chrome with local fixtures in `tests/fixtures/scanner/`.
 
-Resume management, application history, profile-to-field matching, actual autofill, AI, and backend APIs are outside this release. A connected status means the content script answered the connection check.
+The classification test suite reports accuracy, high-confidence precision, unresolved rate, incorrect mapping rate, and timings on a labeled fixture. It uses 220 curated English label, type, and context combinations. Latency benchmarks use synthetic scan metadata for 20, 100, 300, and 500 fields. These fixtures do not measure accuracy on live application sites.

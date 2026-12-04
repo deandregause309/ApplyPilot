@@ -1,6 +1,10 @@
 import { useState } from 'react';
+import { planKey, planScope } from '../../core/classification/AutofillPlanBuilder';
 import { sanitizedScanJson } from '../../core/scanner/ScanResultNormalizer';
 import type { ScanIssue } from '../../lib/messaging/scanner';
+import type { ApplicantProfile } from '../../models/profile';
+import { AnalysisPanel } from '../classification/AnalysisPanel';
+import type { AnalysisStorageState } from '../classification/use-analysis-storage';
 import { secondaryButton } from '../profiles/controls';
 import { ApplicationStatus } from './ApplicationStatus';
 import { DetectedFieldList } from './DetectedFieldList';
@@ -16,7 +20,9 @@ const issues: Record<ScanIssue, string> = {
   'not-visible': 'This field has no visible location to highlight.',
   failed: 'The scanner could not complete the request. Try again.',
 };
-export function ScanInspector({ refreshConnection }: { refreshConnection: () => void }) {
+export function ScanInspector({ refreshConnection, profile, analysis }: {
+  refreshConnection: () => void; profile: ApplicantProfile | null; analysis: AnalysisStorageState;
+}) {
   const { state, ready, busy, issue, dispatch } = useScanner();
   const [copyMessage, setCopyMessage] = useState('');
   const result = state?.latest;
@@ -45,6 +51,8 @@ export function ScanInspector({ refreshConnection }: { refreshConnection: () => 
       }} onAutomaticChange={(enabled) => { void dispatch({ action: 'automatic', enabled }).then(refreshConnection); }} />
     {issue && <p role="alert" className="mt-2 text-sm text-amber-950">{issues[issue]}</p>}
     {result && <>
+      <AnalysisPanel key={planKey(planScope(result, state.tabId, state.pageId, profile))} scan={result}
+        page={{ tabId: state.tabId, documentId: state.pageId }} profile={profile} storage={analysis} />
       <DetectedFieldList result={result} highlight={(field) => void dispatch({ action: 'highlight', scanId: result.id, fieldId: field.id, scroll: true })} />
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" disabled={busy} className={secondaryButton} onClick={() => void dispatch({ action: 'remove-highlight' })}>Remove highlight</button>

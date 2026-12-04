@@ -86,7 +86,7 @@ async function eventually(label, check) {
 
 const fixtures = [
   'standard', 'greenhouse', 'lever', 'ashby', 'workday', 'react', 'custom', 'shadow', 'frames',
-  'frame-contact', 'frame-nested', 'conditional', 'unrelated',
+  'frame-contact', 'frame-nested', 'conditional', 'unrelated', 'analysis',
 ];
 const assets = new Map(await Promise.all(fixtures.map(async (name) => [
   '/__applypilot/' + name + '.html', { type: 'text/html; charset=utf-8', text: await readFile(join(fixturePath, name + '.html'), 'utf8') },
@@ -109,6 +109,14 @@ const root = await mkdtemp(join(parent, 'applypilot-scanner-'));
 let chrome;
 let cdp;
 
+async function closeChrome() {
+  if (!chrome || chrome.process.exitCode !== null) return;
+  const exited = once(chrome.process, 'exit');
+  void cdp?.send('Browser.close').catch(() => {});
+  if (!await Promise.race([exited.then(() => true), delay(5000, false, { ref: false })])) chrome.kill();
+  await exited;
+}
+
 try {
   const extension = join(root, 'extension');
   const profile = join(root, 'chrome');
@@ -122,10 +130,13 @@ try {
   // Actual development and production builds use activeTab after the user clicks the toolbar action.
   manifest.host_permissions = [fixtureOrigin + '/*'];
   await writeFile(manifestPath, JSON.stringify(manifest));
-  chrome = await launch({ chromePath: env.APPLYPILOT_TEST_CHROME, userDataDir: profile, ignoreDefaultFlags: true,
-    chromeFlags: ['--headless=new', '--no-first-run', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] });
-  cdp = pipeClient(chrome.remoteDebuggingPipes);
-  const { send } = cdp;
+  const launchChrome = async () => {
+    chrome = await launch({ chromePath: env.APPLYPILOT_TEST_CHROME, userDataDir: profile, ignoreDefaultFlags: true,
+      chromeFlags: ['--headless=new', '--no-first-run', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] });
+    cdp = pipeClient(chrome.remoteDebuggingPipes);
+  };
+  await launchChrome();
+  const send = (...args) => cdp.send(...args);
   const { id } = await send('Extensions.loadUnpacked', { path: extension });
   const attach = async () => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
@@ -324,6 +335,114 @@ try {
   await send('Page.bringToFront', {}, host);
   await text('Fixture Engineer');
   assert.equal(await ui('document.body.innerText.includes("No application detected")'), false);
+  await fixture('analysis');
+  const analysisValues = await snapshot();
+  const profileIds = await ui(`(async () => {
+    const now = new Date().toISOString();
+    const profiles = ['Alpha', 'Beta'].map((name) => ({
+      id: crypto.randomUUID(), name, createdAt: now, updatedAt: now,
+      personal: { legalFirstName: 'Fixture ' + name, legalLastName: 'Candidate', preferredName: 'Preferred ' + name,
+        email: 'candidate@example.test', countryCallingCode: '+44', phone: '7123 456789', country: 'United States' },
+      professional: { currentJobTitle: 'Fixture engineer' },
+      jobPreferences: { availableStartDate: '2027-02-03', salaryMinimum: 85000 },
+      eligibility: { employmentCountry: 'United States', authorizedToWork: 'yes' },
+      workExperience: ['Fixture employer', 'Previous fixture employer'].map(company => ({ id: crypto.randomUUID(), company })),
+      education: [{ id: crypto.randomUUID(), school: 'Fixture University' }],
+    }));
+    await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, profiles, activeProfileId: profiles[0].id } });
+    return profiles.map(({ id }) => id);
+  })()`);
+  await eventually('active profile', () => ui('document.querySelector("#active-profile").value === ' + JSON.stringify(profileIds[0])));
+  const card = (label, action) => ui(`(() => {
+    const card = [...document.querySelectorAll('article')].find(item => item.querySelector('h3')?.textContent === ${JSON.stringify(label)});
+    if (!card) return false;
+    return (${action})(card);
+  })()`);
+  const proposal = (label, value) => eventually(label + ' proposal', () => card(label,
+    '(card) => card.querySelector("dd")?.textContent === ' + JSON.stringify(value)));
+  const bindRecord = (label, index) => eventually(label + ' record binding', () => card(label, `(card) => {
+    const select = card.querySelectorAll('select')[1];
+    if (!select?.options[${index}]) return false;
+    select.value = select.options[${index}].value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }`));
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('First name', 'Fixture Alpha');
+  for (const [label, answer] of [
+    ['Last name', 'Candidate'],
+    ['Contact email', 'candidate@example.test'],
+    ['Phone', '7123 456789'],
+    ['Current job title', 'Fixture engineer'],
+    ['Available start date', '03/02/2027'],
+    ['Minimum expected salary', '85000'],
+  ]) await proposal(label, answer);
+  assert.equal(await card('First name', String.raw`(card) => {
+    const details = card.querySelector('details');
+    details.open = true;
+    return /\d+% confidence/.test(card.innerText) && details.innerText.includes('Exact normalized label or alias.');
+  }`), true);
+  assert.equal(await card('Notice period', '(card) => card.textContent.includes("Missing profile data") && !card.querySelector("dd")'), true);
+  assert.equal(await card('What motivates you outside of work?', '(card) => card.textContent.includes("Unknown field") && !card.querySelector("dd")'), true);
+  assert.equal(await card('First name', `(card) => {
+    const textarea = card.querySelector('textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, 'Manual proposal');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }`), true);
+  await proposal('First name', 'Manual proposal');
+  assert.equal(await card('First name', '(card) => card.textContent.includes("Needs review")'), true);
+  await click('Reset override');
+  await proposal('First name', 'Fixture Alpha');
+  await proposal('Country', 'United States');
+  assert.equal(await card('Country', '(card) => card.textContent.includes("Web form option: USA")'), true);
+  await eventually('existing email preserved', () => card('Email', '(card) => card.textContent.includes("Already populated")'));
+  await bindRecord('Company name', 1);
+  await bindRecord('Employer name', 2);
+  await bindRecord('School', 1);
+  await proposal('Company name', 'Fixture employer');
+  await proposal('Employer name', 'Previous fixture employer');
+  await proposal('School', 'Fixture University');
+  const eligibility = 'Are you legally authorized to work in the United States?';
+  await proposal(eligibility, 'Yes');
+  assert.equal(await card(eligibility, '(card) => card.textContent.includes("Needs review")'), true);
+  assert.equal(await card(eligibility, `(card) => {
+    [...card.querySelectorAll('button')].find(button => button.textContent === 'Confirm proposal').click();
+    return true;
+  }`), true);
+  await eventually('confirmed eligibility', () => card(eligibility, '(card) => card.textContent.includes("Approved")'));
+  const displayName = 'Public display name';
+  assert.equal(await card(displayName, `(card) => {
+    const select = card.querySelector('select');
+    select.value = 'PREFERRED_NAME';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }`), true);
+  await proposal(displayName, 'Preferred Alpha');
+  await click('Save mapping for this site');
+  await text('Mapping saved for this site.');
+  await send('Page.reload', {}, panel);
+  await text('Answer review');
+  await click('Analyze Application');
+  await proposal(displayName, 'Preferred Alpha');
+  assert.equal(await card(displayName, '(card) => card.textContent.includes("Previously confirmed on this site")'), true);
+  await ui(`(() => {
+    const select = document.querySelector('#active-profile');
+    select.value = ${JSON.stringify(profileIds[1])};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await eventually('previous profile proposals invalidated', () => ui('!document.body.textContent.includes("Fixture Alpha")'));
+  await click('Analyze Application');
+  await proposal('First name', 'Fixture Beta');
+  await proposal(displayName, 'Preferred Beta');
+  await click('Rescan');
+  await eventually('previous scan proposals invalidated', () => ui('!document.body.textContent.includes("Fixture Beta")'));
+  await click('Analyze Application');
+  await proposal('First name', 'Fixture Beta');
+  assert.deepEqual(await snapshot(), analysisValues);
+
+  await fixture('standard');
   const normalTimes = [];
   for (let sample = 0; sample < 7; sample++) normalTimes.push((await scan()).durationMs);
   await fixture('large');
@@ -334,15 +453,24 @@ try {
     largeTimes.push(result.durationMs);
   }
   const stats = (times) => ({ min: Math.min(...times), median: times.toSorted((a, b) => a - b)[3], max: Math.max(...times) });
+  await closeChrome();
+  await launchChrome();
+  const reopened = await send('Extensions.loadUnpacked', { path: extension });
+  assert.equal(reopened.id, id);
+  const reopenedPanel = await attach();
+  await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, reopenedPanel);
+  await eventually('Classification settings after restarting Chrome', () => evaluate(reopenedPanel, `(() => {
+    const settings = [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Settings');
+    if (!settings) return false;
+    settings.click();
+    return true;
+  })()`));
+  await eventually('saved mapping after restarting Chrome', () => evaluate(reopenedPanel,
+    'document.body.innerText.includes("public display name") && document.body.innerText.includes("Preferred name")'));
   assert.deepEqual(runtimeErrors, []);
   assert.deepEqual(fetchErrors, []);
-  console.log('Chrome scanner test passed. Timings in ms (7 samples each):', { standard: stats(normalTimes), large: stats(largeTimes) });
+  console.log('Chrome scanner and answer review tests passed. Scan timings in ms (7 samples each):', { standard: stats(normalTimes), large: stats(largeTimes) });
 } finally {
-  if (chrome && chrome.process.exitCode === null) {
-    const exited = once(chrome.process, 'exit');
-    void cdp?.send('Browser.close').catch(() => {});
-    if (!await Promise.race([exited.then(() => true), delay(5000, false, { ref: false })])) chrome.kill();
-    await exited;
-  }
+  await closeChrome();
   if (dirname(resolve(root)) === parent) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

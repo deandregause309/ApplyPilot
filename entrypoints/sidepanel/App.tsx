@@ -14,6 +14,8 @@ import { useConfirmation } from '../../components/profiles/controls';
 import { ProfilesPanel } from '../../components/profiles/ProfilesPanel';
 import { useProfiles } from '../../components/profiles/use-profiles';
 import { ScanInspector } from '../../components/autofill/ScanInspector';
+import { ClassificationSettings } from '../../components/classification/ClassificationSettings';
+import { useAnalysisStorage } from '../../components/classification/use-analysis-storage';
 
 const connectionCopy: Record<ConnectionStatus, { label: string; detail: string; color: string }> = {
   checking: {
@@ -49,6 +51,8 @@ export function App() {
   const { status, refresh } = usePageConnection();
   const preferences = usePanelPreferences();
   const profiles = useProfiles();
+  const analysis = useAnalysisStorage();
+  const activeProfile = profiles.error ? null : profiles.collection?.profiles.find((profile) => profile.id === profiles.collection?.activeProfileId) ?? null;
   const { confirm, dialog } = useConfirmation();
   const section = selectedSection ?? preferences.defaultSection ?? defaultPanelSection;
   const connection = connectionCopy[status];
@@ -109,7 +113,7 @@ export function App() {
                 Autofill application
               </button>
             </section>
-            <ScanInspector refreshConnection={refresh} />
+            <ScanInspector refreshConnection={refresh} profile={activeProfile} analysis={analysis} />
             <section aria-labelledby="page-connection" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <h2 id="page-connection" className="font-semibold text-slate-900">Page connection</h2>
               <p className="mt-1.5 text-sm leading-6 text-slate-600">{connection.detail}</p>
@@ -153,6 +157,8 @@ export function App() {
             {preferences.error && <p role="alert" className="mt-2 text-sm text-rose-700">{preferences.error}</p>}
           </div>
         )}
+
+        {section === 'settings' && <ClassificationSettings state={analysis} confirm={confirm} />}
 
         {section === 'profiles' && <ProfilesPanel state={profiles} confirm={confirm} onDirtyChange={setProfileDirty} />}
 
