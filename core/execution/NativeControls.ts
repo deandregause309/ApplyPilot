@@ -42,7 +42,7 @@ export const liveValid = (element: Element) => element.getAttribute('aria-invali
   (!element.matches('input,select,textarea') || (element as Control).validity.valid);
 
 const textKinds = new Set(['SET_TEXT', 'SET_TEXTAREA', 'SET_CONTENTEDITABLE', 'SET_NUMBER', 'SET_DATE']);
-const textHandler: HandlerFactory = ({ element, field }, _original, operation) => {
+export const textHandler: HandlerFactory = ({ element, field }, _original, operation) => {
   if (!textKinds.has(operation.kind)) return null;
   if (!isInteractable(element)) throw new ControlError('TARGET_NOT_INTERACTABLE');
   if (operation.value.type !== 'text') throw new ControlError('UNSUPPORTED');

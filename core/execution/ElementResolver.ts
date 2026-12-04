@@ -41,7 +41,7 @@ export function isInteractable(element: Element) {
 }
 
 export function manualOnly(field: ScannedField, labels = '') {
-  return field.type === 'file' || field.type === 'unsupported' ||
+  return field.type === 'file' || field.type === 'unsupported' || Boolean(field.adapter?.manual) ||
     restrictedQuestion(normalizeText([field.label, field.question, field.section, field.name, field.htmlId, field.autocomplete, labels].join(' '))) !== null;
 }
 
@@ -61,6 +61,9 @@ export function createElementResolver(document: Document, initial: ScanSnapshot,
         if (!sameIdentity(expected, actual) || excludedElement(current.element)) throw new ControlError('STALE_PLAN');
         if (current.optionElements.every((node) => isConnected(node, document))) return current;
       }
+      // Replacing an indexed record can reuse the same IDs for different rows.
+      // Require another approved binding when the record's original control disappears.
+      if (original.field.adapter?.record) throw new ControlError('STALE_PLAN');
       const selectors = original.field.locators.filter(({ strategy }) => ['id', 'name', 'test-attribute', 'form', 'section'].includes(strategy));
       const found = new Set<Element>();
       for (const { selector } of selectors) {

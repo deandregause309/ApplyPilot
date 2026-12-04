@@ -9,6 +9,8 @@ import { mapProfileField, recordKind } from './ProfileFieldMapper';
 import { matchSavedAnswer } from './SavedAnswerMatcher';
 import { blockedFields, semanticFields } from './SemanticFieldRegistry';
 import { normalizeText } from './TextNormalizer';
+import { callingCode } from '../ats/GreenhouseOptions';
+import { adapterFor } from '../ats/AdapterRegistry';
 
 function operationFor(field: ScannedField, value: AnswerValue): Operation {
   if (field.type === 'radio') return 'SELECT_RADIO';
@@ -42,10 +44,13 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
     ...result, status, review, warnings: warning ? [...result.warnings, warning] : result.warnings,
   });
   if (override?.skip || override?.review === 'rejected') return finish('SKIPPED');
-  if (field.type === 'unsupported' || field.type === 'file' || original.semantic === 'UNSUPPORTED' ||
+  if (field.adapter?.manual) return finish('NEEDS_REVIEW', 'Complete this document or protected question directly on the form.', true);
+  if (field.type === 'unsupported' || field.type === 'file' || field.type === 'multiselect' && field.role === 'combobox' || original.semantic === 'UNSUPPORTED' ||
     semanticFields[semantic].format === 'file' || semantic === 'UNSUPPORTED') {
     result.operation = 'UNSUPPORTED';
-    return finish('UNSUPPORTED_FIELD', 'This field cannot be included in the proposed fill operations.');
+    return finish('UNSUPPORTED_FIELD', field.type === 'file' ? 'Attach this document on the website. Upload support is planned for Phase 9.' :
+      field.type === 'multiselect' ? 'Choose values in this custom multi-select on the website.' :
+      'This field cannot be included in the proposed fill operations.');
   }
   if (field.hasValue && settings.preservePopulated && !override?.overwrite) return finish('ALREADY_FILLED', 'The existing website value is preserved.');
   if (!field.interactable || field.disabled || field.readOnly || !field.visible) return finish('NOT_INTERACTABLE');
@@ -106,6 +111,27 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
       ? finish('MISSING_PROFILE_DATA', mappingWarning ?? 'The active profile has no explicit answer for this field.', classification.sensitive)
       : finish('UNKNOWN_FIELD', 'Supply an applicable answer or skip this field.', classification.review);
   }
+  if (!manual && semantic === 'CITY' && field.adapter?.control === 'search-location' && profile) {
+    const { city, stateOrProvince, country } = profile.personal;
+    if (!city || !country) return finish('MISSING_PROFILE_DATA', 'Add a city and country to distinguish matching locations.', true);
+    value = [city, stateOrProvince, country].filter(Boolean).join(', ');
+  }
+  if (field.adapter?.control === 'search-location' && (typeof value !== 'string' || value.split(',').filter((part) => part.trim()).length < 2)) {
+    return finish('NEEDS_REVIEW', 'Enter the city and country, including the region when applicable.', true);
+  }
+  if (field.adapter?.control === 'telephone' && typeof value === 'string') {
+    const code = callingCode(profile?.personal.countryCallingCode ?? '');
+    if (!code) return finish('MISSING_PROFILE_DATA', 'Save the calling code for this phone number before autofill.', true);
+    const prefix = /^\+|^00/.exec(value.trim())?.[0];
+    if (prefix) {
+      const digits = value.trim().slice(prefix.length).replace(/\D/g, '');
+      if (!digits.startsWith(code) || digits.length <= code.length + 3) {
+        return finish('NEEDS_REVIEW', 'The phone number and saved calling code disagree. Review the number on the form.', true);
+      }
+      value = digits.slice(code.length);
+      mappingWarning = 'Confirm the national number shown with the separately selected calling code.';
+    }
+  }
   result.raw = value;
   if (mappingWarning) result.warnings.push(mappingWarning);
   if (field.hasValue) result.warnings.push('This proposal would replace an existing website value.');
@@ -119,8 +145,10 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
     return finish('INVALID_ANSWER', formatted.warning, true);
   }
   if (formatted.review) result.warnings.push(formatted.review);
-  const discoverOptions = field.type === 'combobox' && field.optionsStatus === 'unresolved' && typeof value === 'string' &&
-    value.length <= 180 && !classification.sensitive && !protectedField;
+  const supportedEligibility = field.adapter?.control === 'associated-combobox' && typeof value === 'boolean' &&
+    classification.category === 'Employment eligibility';
+  const discoverOptions = field.type === 'combobox' && field.optionsStatus === 'unresolved' && !protectedField &&
+    (supportedEligibility || typeof value === 'string' && value.length <= 180 && !classification.sensitive);
   if (discoverOptions) result.warnings.push('Confirm this answer so ApplyPilot can look for a matching option in this dropdown.');
   if (usesOptions(field) && !discoverOptions) {
     if (!manual && classification.sensitive && /\bnot\b/.test(normalizeText(field.question ?? field.label)) &&
@@ -128,8 +156,8 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
       result.formatted = null;
       return finish('NEEDS_REVIEW', 'Select the wording that matches the applicant’s situation explicitly.', true);
     }
-    const match = matchOptions(field.options, value, semantic, profile?.personal.country ?? '',
-      field.type === 'multiselect' || field.type === 'checkbox');
+    const match = adapterFor(field.adapter?.id).matchOptions?.(field, value) ??
+      matchOptions(field.options, value, semantic, profile?.personal.country ?? '', field.type === 'multiselect' || field.type === 'checkbox');
     result.optionIds = match.ids;
     result.optionConfidence = match.confidence;
     if (match.reason) return finish('NO_MATCHING_OPTION', match.reason, true);

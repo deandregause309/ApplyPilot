@@ -32,7 +32,7 @@ function restrictedOptionValue(element: Element, label: string | null) {
   if (!element.matches('option,input[type="radio"],input[type="checkbox"]')) return null;
   const value = element.getAttribute('value');
   // Only emit readable choice codes or values already displayed as an option label.
-  return value && value.length <= 48 && (/^(yes|no|true|false|on|off|none|\d{1,3})$/i.test(value) || value === label) ? value : null;
+  return value && value.length <= 48 && (/^(yes|no|true|false|on|off|none|\d{1,3}|\+[1-9]\d{0,2})$/i.test(value) || value === label) ? value : null;
 }
 
 const disabled = (element: Element) => element.matches(':disabled,[aria-disabled="true"]') ||
@@ -63,7 +63,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
   byElement: ReadonlyMap<Element, FieldCandidate>;
 }) {
   const getLabels = createLabelExtractor();
-  return (logical: LogicalField, section: SectionContext | null, scanId: string, order: number) => {
+  return (logical: LogicalField, section: SectionContext | null, scanId: string, order: number, documentGroup: Element | null = null) => {
     const { candidate, members, groupContainer, choiceGroupId } = logical;
     const { element, owner, form, type, source } = candidate;
     const sectionId = section ? idFor(section.element) : null;
@@ -84,7 +84,11 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
       mainLabel.label = authoredText(element) ?? (candidate.backing ? getLabels(candidate.backing).label : null);
       if (mainLabel.label) mainLabel.labelSource = 'question';
     }
-    const visibility = vision(element);
+    if (documentGroup) {
+      mainLabel.label = containerLabel(documentGroup) ?? mainLabel.label;
+      mainLabel.labelSource = 'aria-labelledby';
+    }
+    const visibility = vision(documentGroup ?? element);
     const visible = visibility === 'visible' || visibility === 'offscreen';
     if (['hidden', 'backing'].includes(visibility) &&
       (!form || ['unknown', 'attribute', 'placeholder'].includes(mainLabel.labelSource) ||
@@ -110,12 +114,13 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
     });
     const control = candidate.backing ?? element;
     const isRequired = required(control) || required(element) || (groupContainer ? required(groupContainer) : false) ||
+      Boolean(documentGroup && required(documentGroup)) ||
       members.some((field) => required(field.element));
     const isDisabled = disabled(control) || disabled(element) || (options.length > 0 && options.every((option) => option.disabled));
     const isReadOnly = readOnly(element) || readOnly(control);
     const id = choiceGroupId ?? idFor(element);
-    const target = groupContainer?.matches('[role="radiogroup"],[role="group"]') ? groupContainer :
-      (members.find((item) => ['visible', 'offscreen'].includes(vision(item.element)))?.element ?? element);
+    const target = documentGroup ?? (groupContainer?.matches('[role="radiogroup"],[role="group"]') ? groupContainer :
+      (members.find((item) => ['visible', 'offscreen'].includes(vision(item.element)))?.element ?? element));
     const choices = choiceGroupId !== null || ['select', 'multiselect', 'combobox', 'listbox'].includes(type);
     const optionsStatus = options.length ? 'available' : choices ? 'unresolved' : 'not-applicable';
     if (optionsStatus === 'unresolved') mainLabel.warnings.push('Options are not present in the DOM.');

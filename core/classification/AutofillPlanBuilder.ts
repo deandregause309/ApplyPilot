@@ -39,6 +39,8 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
     return boundary ? [field.frameId, field.formId ?? '', boundary].join(':') : null;
   };
   const fields = scan.fields.filter((field) => field.scanId === scan.id && scan.frames.some((frame) => frame.id === field.frameId && frame.access === 'accessible'));
+  const mappingScope = scan.mappingScope;
+  if (scan.platform.id === 'greenhouse' && !mappingScope) origin = null;
   for (const field of fields) {
     const key = contextKey(field);
     if (!key) continue;
@@ -51,7 +53,7 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
   return fields.map((field) => {
     const key = contextKey(field);
     const neighbors = key ? scopeContext.get(key) : undefined;
-    const original = classifyField(field, { origin, platform: scan.platform.id, settings, mappings,
+    const original = classifyField(field, { origin, platform: scan.platform.id, settings, mappings, mappingScope,
       neighborContext: neighbors?.size === 1 ? [...neighbors][0] : undefined });
     return { field, original };
   });
@@ -66,7 +68,8 @@ function assemblePlan({ scan, tabId, documentId, profile, settings }: PlanInputs
     const override = overrides[field.id];
     const classification = override?.semantic ? selectSemantic(original, override.semantic) : original;
     const key = recordKey(field, classification.semantic);
-    const binding = key && Object.hasOwn(bindings, key) ? bindings[key] ?? null : suggestRecordBinding(field, classification.semantic, profile);
+    const binding = key && Object.hasOwn(bindings, key) ? bindings[key] ?? null :
+      field.adapter?.id === 'greenhouse' ? null : suggestRecordBinding(field, classification.semantic, profile);
     const answer = resolveAnswer({ field, original, classification, profile, scan, settings, binding, override });
     const reviewStatus = override?.review === 'rejected' || override?.skip ? 'rejected' as const :
       answer.status === 'READY' && override?.review === 'approved' ? 'approved' as const :

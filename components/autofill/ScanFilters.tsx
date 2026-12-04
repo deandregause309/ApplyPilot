@@ -1,7 +1,7 @@
 import { fieldTypes, type FieldType, type ScannedField } from '../../models/field';
 import { inputClass } from '../profiles/controls';
 
-const filters = ['All fields', 'Required', 'Optional', 'Hidden', 'Unsupported'] as const;
+const filters = ['All fields', 'Required', 'Optional', 'Hidden', 'Unsupported', 'Greenhouse-specific fields'] as const;
 export type ScanFilter = (typeof filters)[number];
 const fieldTypeLabels: Partial<Record<FieldType, string>> = {
   tel: 'Phone', url: 'URL', editable: 'Editable text', multiselect: 'Multi-select',
@@ -15,6 +15,7 @@ export function showField(field: ScannedField, filter: ScanFilter, type: string,
   if (filter === 'Required') return field.required;
   if (filter === 'Optional') return !field.required;
   if (filter === 'Unsupported') return field.type === 'unsupported';
+  if (filter === 'Greenhouse-specific fields') return Boolean(field.adapter?.control || field.adapter?.hint || field.adapter?.document);
   if (filter === 'Hidden') return !field.visible;
   return true;
 }

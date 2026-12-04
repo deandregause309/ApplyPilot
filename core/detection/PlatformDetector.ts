@@ -1,13 +1,15 @@
 import type { Platform, PlatformDetection } from '../../models/platform';
+import { greenhouseUrl } from '../ats/GreenhouseDetection';
 
 const platformHosts: [Platform, string[]][] = [
-  ['greenhouse', ['greenhouse.io']], ['lever', ['lever.co']], ['ashby', ['ashbyhq.com']],
+  ['lever', ['lever.co']], ['ashby', ['ashbyhq.com']],
   ['workday', ['myworkdayjobs.com', 'myworkdaysite.com']], ['workable', ['workable.com']],
   ['smartrecruiters', ['smartrecruiters.com']], ['icims', ['icims.com']], ['taleo', ['taleo.net']],
   ['linkedin', ['linkedin.com']],
 ];
 
 function platformOf(url: URL) {
+  if (greenhouseUrl(url.href)) return 'greenhouse';
   const host = url.hostname.toLowerCase();
   return platformHosts.find(([platform, hosts]) => hosts.some((domain) => host === domain || host.endsWith('.' + domain)) &&
     (platform !== 'linkedin' || /^\/jobs(?:\/|$)/i.test(url.pathname)))?.[0];
@@ -24,7 +26,6 @@ export function detectPlatform(document: Document, frames: readonly HTMLIFrameEl
     } catch { /* Invalid frame URLs provide no evidence. */ }
   }
   const markers: [Platform, string][] = [
-    ['greenhouse', '#grnhse_app,#grnhse_iframe,form[action*="greenhouse.io"]'],
     ['lever', 'form[action*="jobs.lever.co"],form[action*="jobs.eu.lever.co"]'],
     ['ashby', 'form[action*="jobs.ashbyhq.com"],[data-ashby-job-posting-id]'],
     ['workday', '[data-automation-id="jobApplication"],[data-automation-id="applyFlowMyExperience"]'],

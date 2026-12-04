@@ -1,3 +1,5 @@
+import type { AdapterField } from './ats';
+
 export const fieldTypes = [
   'text', 'email', 'tel', 'number', 'url', 'date', 'month', 'time', 'search', 'radio', 'checkbox', 'file',
   'textarea', 'select', 'multiselect', 'editable', 'combobox', 'listbox', 'unsupported',
@@ -62,4 +64,5 @@ export interface ScannedField {
   /** Strength of structural detection, independent of applicant profiles. */
   confidence: FieldConfidence;
   warnings: string[];
+  adapter?: AdapterField;
 }

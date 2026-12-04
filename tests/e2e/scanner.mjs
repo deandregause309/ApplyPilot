@@ -14,6 +14,9 @@ import { build } from 'vite';
 
 const fixturePath = resolve('tests/fixtures/scanner');
 const knownOrigin = 'https://jobs.lever.co';
+const greenhouseOrigin = 'https://job-boards.greenhouse.io';
+const legacyGreenhouseOrigin = 'https://boards.greenhouse.io';
+const regionalGreenhouseOrigin = 'https://job-boards.eu.greenhouse.io';
 const fixtureOrigin = 'https://career.fixture.invalid';
 const runtimeErrors = [];
 const fetchErrors = [];
@@ -87,10 +90,13 @@ async function eventually(label, check, attempts = 75) {
 const fixtures = [
   'standard', 'greenhouse', 'lever', 'ashby', 'workday', 'react', 'custom', 'shadow', 'frames',
   'frame-contact', 'frame-nested', 'conditional', 'unrelated', 'analysis', 'execution', 'execution-frame',
+  'greenhouse-modern', 'greenhouse-embed', 'greenhouse-react',
 ];
 const assets = new Map(await Promise.all(fixtures.map(async (name) => [
   '/__applypilot/' + name + '.html', { type: 'text/html; charset=utf-8', text: await readFile(join(fixturePath, name + '.html'), 'utf8') },
 ])));
+assets.set('/fixture/jobs/601', assets.get('/__applypilot/greenhouse-modern.html'));
+assets.set('/fixture/jobs/602', assets.get('/__applypilot/greenhouse-modern.html'));
 const react = await build({
   configFile: false, publicDir: false, logLevel: 'error',
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
@@ -174,7 +180,8 @@ try {
   const host = await attach();
   const panel = await attach();
   const other = await attach();
-  const patterns = [{ urlPattern: knownOrigin + '/*' }, { urlPattern: fixtureOrigin + '/*' }];
+  const patterns = [knownOrigin, fixtureOrigin, greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin]
+    .map((origin) => ({ urlPattern: origin + '/*' }));
   await send('Fetch.enable', { patterns }, host);
   await send('Fetch.enable', { patterns }, other);
   cdp.onEvent(({ method, params, sessionId }) => {
@@ -299,10 +306,11 @@ try {
   await text('Conditional question');
 
   for (const name of ['greenhouse', 'lever', 'ashby', 'workday']) {
-    await fixture(name);
+    await fixture(name, name === 'greenhouse' ? legacyGreenhouseOrigin : fixtureOrigin);
     const result = await scan();
     assert.equal(result.platform.id, name);
     assert.equal(result.application.status, 'detected');
+    if (name === 'greenhouse') assert.equal(result.adapter.layout, 'legacy-application');
     if (name === 'workday') assert.equal(result.sections.filter(({ label }) => label === 'Work Experience').length, 2);
   }
   await fixture('custom');
@@ -478,6 +486,8 @@ try {
     Object.assign(profile.professional, { yearsOfExperience: 7, summary: 'First line\\nSecond line', linkedInUrl: 'https://example.test/profile' });
     profile.skills = { programmingLanguages: ['Python', 'Rust'], spokenLanguages: ['English', 'Spanish'] };
     profile.jobPreferences.willingToRelocate = 'yes';
+    profile.education[0].degreeType = 'Bachelor of Science';
+    profile.education.push({ id: crypto.randomUUID(), school: 'Second Fixture University', fieldOfStudy: 'Mathematics' });
     await chrome.storage.local.set({ applicantProfiles });
   })()`);
   await click('Scan Page');
@@ -710,6 +720,138 @@ try {
   }
   console.log('Chrome autofill benchmark, one local native text batch at each size:', benchmarks);
 
+  const greenhouseBenchmarks = [];
+  const chooseAdapterSetting = (label, enabled) => eventually('adapter setting ' + label, () => ui(`(() => {
+    const control = [...document.querySelectorAll('label')].find(label => label.textContent.trim() === ${JSON.stringify(label)})?.control;
+    if (!control || control.matches(':disabled')) return false;
+    if (control.checked === ${enabled}) return true;
+    control.click();
+    return false;
+  })()`));
+  await click('Settings');
+  await chooseAdapterSetting('Display adapter diagnostics', true);
+  await click('Autofill');
+  for (const enabled of [false, true]) {
+    await click('Settings');
+    await chooseAdapterSetting('Enable Greenhouse adapter', enabled);
+    await click('Autofill');
+    await send('Page.bringToFront', {}, host);
+    await send('Page.navigate', { url: greenhouseOrigin + '/fixture/jobs/601?gh_src=PRIVATE_TRACKING' }, host);
+    await eventually('modern Greenhouse fixture', () => page('document.readyState === "complete" && Boolean(window.greenhouseFixture)'));
+    await click('Scan Page');
+    await text(enabled ? 'Greenhouse adapter 1.0.0' : 'Generic adapter 1.0.0');
+    await click('Analyze Application');
+    await proposal('First name', 'Fixture Beta');
+    assert.deepEqual((await includeOnly(['First name', 'Last name', 'Email'])).sort(), ['Email', 'First name', 'Last name']);
+    await click('Autofill application');
+    await text('Autofill finished');
+    assert.equal(await page('document.querySelector("#email").value'), 'candidate@example.test');
+    assert.equal(await page('document.querySelector("#outside").value'), '');
+    await click('Undo Autofill');
+    await text('Undo finished');
+    assert.equal(await page('document.querySelector("#email").value'), '');
+    const stats = await ui(`JSON.parse(document.querySelector('[aria-label="ATS integration"] pre').textContent)`);
+    assert.equal(stats.execution.successful, 3);
+    assert.equal(stats.execution.undoSuccessful, 3);
+    assert.equal(stats.execution.failures.VERIFICATION_FAILED, undefined);
+    greenhouseBenchmarks.push(stats);
+  }
+  assert.equal(await ui('document.body.innerText.includes("Fixture ATS Engineer") || document.body.innerText.includes("Fixture Careers")'), false);
+  await click('Analyze Application');
+  await proposal('Location (City)', 'Oakland, California, United States');
+  await eventually('review replacement calling code', () => card('Country', toggleProposal('Review replacing the existing value')));
+  await confirmField('Country');
+  await confirmField('Location (City)');
+  assert.deepEqual((await includeOnly(['Country', 'Phone', 'Location (City)', 'Email'])).sort(), ['Country', 'Email', 'Location (City)', 'Phone']);
+  await page('greenhouseFixture.rejectEmail = true');
+  await click('Autofill application');
+  await text('Autofill finished with issues');
+  await text('Application readiness');
+  const greenhouseStats = await ui(`JSON.parse(document.querySelector('[aria-label="ATS integration"] pre').textContent)`);
+  assert.deepEqual(await page(`(() => ({
+    values: greenhouseFixture.selected, phone: document.querySelector('#phone').value,
+    state: document.querySelector('#state')?.value, resume: document.querySelector('#resume').files.length,
+    privacy: document.querySelector('#privacy').checked, demographic: document.querySelector('#demographic').value,
+    submitted: greenhouseFixture.submitted,
+  }))()`), { values: { country: 'United Kingdom +44', 'candidate-location': 'Oakland, California, United States' },
+    phone: '7123 456789', state: '', resume: 0, privacy: false, demographic: '', submitted: 0 }, JSON.stringify(greenhouseStats));
+  assert.equal(greenhouseStats.execution.specializedSuccessful, 3);
+  assert.equal(greenhouseStats.execution.verificationFailures, 1);
+  await page('greenhouseFixture.rejectEmail = false');
+  await click('Retry failed fields');
+  await eventually('Greenhouse retry completes', () => ui('document.querySelector("#execution-report")?.textContent === "Autofill finished"'));
+  assert.equal(await page('document.querySelector("#email").value'), 'candidate@example.test');
+  await eventually('readiness shows required empty state', () => ui(`(() => {
+    const details = document.querySelector('[aria-label="Application readiness"] details');
+    if (!details) return false;
+    details.open = true;
+    return [...details.querySelectorAll('li')].some(row => row.innerText.includes('State') &&
+      row.innerText.includes('Required field is empty') && row.querySelector('button')?.textContent === 'Highlight field');
+  })()`));
+  await click('Copy compatibility report');
+  await text('Sanitized compatibility report copied.');
+  assert.doesNotMatch(await ui('window.executionReport'), /PRIVATE_TRACKING|candidate@example.test|Oakland|https:/);
+  console.log('Chrome Greenhouse benchmark, matched three native fields per mode and specialized follow-up:', { greenhouseBenchmarks, greenhouseStats });
+
+  await click('Analyze Application');
+  await bindRecord('Degree', 1);
+  await bindRecord('Field of study', 2);
+  await proposal('Degree', 'Bachelor of Science');
+  await proposal('Field of study', 'Mathematics');
+  assert.deepEqual((await includeOnly(['Degree', 'Field of study'])).sort(), ['Degree', 'Field of study']);
+  await click('Autofill application');
+  await eventually('Greenhouse education values', () => page(`document.querySelector('#degree--0').value === 'Bachelor of Science' &&
+    document.querySelector('#discipline--1').value === 'Mathematics'`));
+  assert.deepEqual(await page(`['school--0', 'school--1'].map(id => document.getElementById(id).value)`), ['', '']);
+  await text('Autofill finished');
+  await click('Undo Autofill');
+  await text('Undo finished');
+  assert.deepEqual(await page(`['degree--0', 'discipline--1'].map(id => document.getElementById(id).value)`), ['', '']);
+
+  await send('Page.navigate', { url: greenhouseOrigin + '/fixture/jobs/601?slow=1' }, host);
+  await eventually('slow Greenhouse fixture', () => page('document.readyState === "complete" && location.search === "?slow=1"'));
+  await click('Scan Page');
+  await click('Analyze Application');
+  await proposal('Location (City)', 'Oakland, California, United States');
+  await confirmField('Location (City)');
+  assert.deepEqual(await includeOnly(['Location (City)']), ['Location (City)']);
+  await click('Autofill application');
+  await eventually('Greenhouse location popup is waiting', () => page('document.querySelector("#candidate-location").getAttribute("aria-expanded") === "true"'));
+  await click('Stop Autofill');
+  await text('Autofill stopped');
+  assert.equal(await page('document.querySelector("#candidate-location").value'), '');
+  assert.equal(await page('document.querySelector("#candidate-location").getAttribute("aria-expanded")'), 'false');
+  assert.equal(await page('greenhouseFixture.selected["candidate-location"] === undefined'), true);
+
+  await fixture('greenhouse-embed', greenhouseOrigin);
+  const embedded = await scan();
+  assert.equal(embedded.adapter.layout, 'embedded-application');
+  assert.ok(embedded.adapter.warnings.some((warning) => warning.includes('Chrome cannot read')));
+  assert.ok(embedded.fields.length > 5 && embedded.fields.every(({ frameId }) => frameId !== 'main'));
+  await click('Analyze Application');
+  await proposal('First name', 'Fixture Beta');
+  assert.deepEqual(await includeOnly(['First name']), ['First name']);
+  await click('Autofill application');
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("iframe").contentDocument.querySelector("#first_name").value'), 'Fixture Beta');
+  assert.equal(await page('document.querySelector("#outer_name").value'), '');
+  await click('Undo Autofill');
+  await text('Undo finished');
+  assert.equal(await page('document.querySelector("iframe").contentDocument.querySelector("#first_name").value'), '');
+
+  await fixture('greenhouse-react', greenhouseOrigin);
+  await eventually('framework has mounted the Greenhouse form', () => page('Boolean(document.querySelector("#react-state"))'));
+  assert.equal((await scan()).adapter.layout, 'modern-application');
+  await click('Analyze Application');
+  await proposal('Email', 'candidate@example.test');
+  assert.deepEqual((await includeOnly(['Country', 'Email'])).sort(), ['Country', 'Email']);
+  await click('Autofill application');
+  await text('Autofill finished');
+  assert.equal(await page('document.querySelector("#react-state").textContent'), 'candidate@example.test|us');
+  await click('Undo Autofill');
+  await text('Undo finished');
+  assert.equal(await page('document.querySelector("#react-state").textContent'), '|');
+
   await fixture('standard');
   const normalTimes = [];
   for (let sample = 0; sample < 7; sample++) normalTimes.push((await scan()).durationMs);
@@ -721,6 +863,51 @@ try {
     largeTimes.push(result.durationMs);
   }
   const stats = (times) => ({ min: Math.min(...times), median: times.toSorted((a, b) => a - b)[3], max: Math.max(...times) });
+  assert.deepEqual(runtimeErrors, []);
+  assert.deepEqual(fetchErrors, []);
+  if (env.APPLYPILOT_TEST_LIVE_GREENHOUSE === '1') {
+    const postings = [
+      'https://job-boards.greenhouse.io/cloudflare/jobs/8163023',
+      'https://job-boards.greenhouse.io/climatecabinet/jobs/5303960007',
+      'https://job-boards.greenhouse.io/axon/jobs/7902827003',
+      'https://job-boards.greenhouse.io/studycontractors/jobs/5247572008',
+      'https://job-boards.greenhouse.io/mapprojectoffice/jobs/7372346',
+      'https://boards.greenhouse.io/embed/job_app?for=anthropic&token=5466480008',
+    ];
+    await send('Fetch.disable', {}, host);
+    for (const url of postings) {
+      try {
+        await send('Page.bringToFront', {}, host);
+        const navigation = await send('Page.navigate', { url }, host);
+        if (navigation.errorText) throw new Error(navigation.errorText);
+        await eventually('public posting document', () => page(`document.readyState !== 'loading' && !location.href.includes('__applypilot')`), 150);
+        const result = await eventually('public posting scan', async () => {
+          const response = await command('scan');
+          if (response.issue && response.issue !== 'tab-changed') throw new Error(response.issue);
+          return response.state?.latest;
+        }, 150);
+        const counts = {};
+        for (const field of result.fields) counts[field.type] = (counts[field.type] ?? 0) + 1;
+        let analysisCounts = null;
+        if (result.application.status === 'detected') {
+          await click('Scan Page');
+          await text('Greenhouse adapter 1.0.0');
+          await click('Analyze Application');
+          analysisCounts = await eventually('public posting analysis', () => ui(`(() => {
+            const summary = document.querySelector('[aria-labelledby=analysis-heading] fieldset > dl');
+            return summary && Object.fromEntries([...summary.querySelectorAll('dt')].map(node => [node.textContent,
+              Number(node.nextElementSibling.textContent)]));
+          })()`));
+        }
+        console.log('Public Greenhouse read-only scan', JSON.stringify({ url, layout: result.adapter.layout, status: result.application.status,
+          ...result.counts, types: counts, unresolvedComboboxes: result.fields.filter((field) =>
+            field.type === 'combobox' && field.optionsStatus === 'unresolved').length, warnings: result.adapter.warnings, analysisCounts }));
+      } catch (error) {
+        console.log('Public Greenhouse read-only scan unavailable', url, error.message);
+      }
+    }
+    runtimeErrors.length = 0;
+  }
   await closeChrome();
   await launchChrome();
   const reopened = await send('Extensions.loadUnpacked', { path: extension });
@@ -736,7 +923,6 @@ try {
   await eventually('saved mapping after restarting Chrome', () => evaluate(reopenedPanel,
     'document.body.innerText.includes("public display name") && document.body.innerText.includes("Preferred name")'));
   assert.deepEqual(runtimeErrors, []);
-  assert.deepEqual(fetchErrors, []);
   console.log('Chrome scanner and answer review tests passed. Scan timings in ms (7 samples each):', { standard: stats(normalTimes), large: stats(largeTimes) });
 } finally {
   await closeChrome();

@@ -1,6 +1,7 @@
 import type { AnalysisSettings, ApprovedMapping, Candidate, Classification, Strategy } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
 import type { Platform } from '../../models/platform';
+import { adapterFor } from '../ats/AdapterRegistry';
 import { aliases, autocompleteFields, contextAliases, contextOf, referenceContext, restrictedQuestion } from './AliasRegistry';
 import { semanticFields, semanticIds, type SemanticField } from './SemanticFieldRegistry';
 import { includesPhrase, minorTypo, normalizeText } from './TextNormalizer';
@@ -29,6 +30,7 @@ export interface ClassificationContext {
   settings: AnalysisSettings;
   mappings: readonly ApprovedMapping[];
   neighborContext?: string;
+  mappingScope?: string;
 }
 
 const weakLabels = ['unknown', 'attribute', 'placeholder', 'title', 'adjacent', 'heading'];
@@ -48,13 +50,13 @@ function hash(text: string) {
   return (value >>> 0).toString(16).padStart(8, '0');
 }
 
-export function fieldIdentity(field: ScannedField, origin: string | null, platform: Platform) {
+export function fieldIdentity(field: ScannedField, origin: string | null, platform: Platform, scope?: string) {
   const label = normalizeText(field.label || field.question || field.accessibleName);
   const context = normalizeText(field.section);
   const optionLabels = field.options.map((option) => normalizeText(option.label)).sort();
   const locatorHints = field.locators.flatMap((locator) => ['test-attribute', 'label'].includes(locator.strategy) ? [normalizeText(locator.selector)] : []);
   const fingerprint = hash(JSON.stringify([origin, platform, field.type, label, context, normalizeText(field.question),
-    normalizeText(field.name), normalizeText(field.htmlId), field.autocomplete, locatorHints, optionLabels]));
+    normalizeText(field.name), normalizeText(field.htmlId), field.autocomplete, locatorHints, optionLabels, ...(scope ? [scope] : [])]));
   return { origin, platform, label, context, fingerprint, fieldType: field.type };
 }
 
@@ -97,7 +99,7 @@ function baseResult(field: ScannedField, identity: ReturnType<typeof fieldIdenti
 }
 
 export function classifyField(field: ScannedField, context: ClassificationContext): Classification {
-  const identity = fieldIdentity(field, context.origin, context.platform);
+  const identity = fieldIdentity(field, context.origin, context.platform, context.mappingScope);
   const question = normalizeText(field.question);
   const accessibleName = normalizeText(field.accessibleName);
   const hints = [normalizeText(field.name), normalizeText(field.htmlId)];
@@ -105,7 +107,7 @@ export function classifyField(field: ScannedField, context: ClassificationContex
   const full = [...authored, ...hints, identity.context, normalizeText(field.autocomplete)].join(' ');
   const explicitKind = contextOf(field.section);
   const sectionKind = explicitKind === 'general' ? contextOf(context.neighborContext ?? null) : explicitKind;
-  const hardBlock = restrictedQuestion(full);
+  const hardBlock = restrictedQuestion(full) ?? (field.adapter?.manual ? 'UNSUPPORTED' : null);
   if (hardBlock || field.type === 'unsupported') {
     return baseResult(field, identity, hardBlock ?? 'UNSUPPORTED', 0.96, 'context', [],
       'This field needs an applicant decision outside the automatic suggestions.', false, ['Protected question or unsupported control.']);
@@ -129,10 +131,13 @@ export function classifyField(field: ScannedField, context: ClassificationContex
   if (sectionKind === 'employment' && htmlSemantic === 'CURRENT_COMPANY') htmlSemantic = 'EMPLOYMENT_COMPANY';
   if (sectionKind === 'employment' && htmlSemantic === 'CURRENT_TITLE') htmlSemantic = 'EMPLOYMENT_TITLE';
   if (htmlSemantic) add(htmlSemantic, 0.95, 'autocomplete', 'Standard HTML autocomplete token.');
+  const platformHint = context.platform === field.adapter?.id ? adapterFor(field.adapter.id).classificationHint?.(field) : undefined;
+  if (platformHint) add(platformHint, 0.89, 'context', 'Recognized a Greenhouse control identifier and application boundary.');
 
   const scoped = contextAliases[sectionKind] as Partial<Record<string, SemanticField>>;
   const labels = [...new Set(authored)];
   for (const label of labels) {
+    if (platformHint === 'PHONE_COUNTRY_CODE' && /^country(?: region)?$/.test(label)) continue;
     if (Object.hasOwn(scoped, label) && scoped[label]) add(scoped[label], explicitKind !== 'general' ? 0.97 : 0.85, 'context', 'Label and form context agree.');
     const signal = contextSignal(label);
     if (signal) add(signal, 0.94, 'context', 'Question wording identifies the requested eligibility information.');
@@ -146,6 +151,7 @@ export function classifyField(field: ScannedField, context: ClassificationContex
     }
   }
   for (const hint of hints) {
+    if (platformHint === 'PHONE_COUNTRY_CODE' && hint === 'country') continue;
     if (ambiguousAliases.has(hint)) continue;
     for (const semantic of index.get(hint) ?? []) add(semantic, 0.72, 'keyword', 'HTML name or ID matched an alias.');
     if (Object.hasOwn(scoped, hint) && scoped[hint]) add(scoped[hint], 0.77, 'context', 'HTML name or ID and section agree.');

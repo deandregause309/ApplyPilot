@@ -6,6 +6,7 @@ import { customCombobox } from './CustomCombobox';
 import { ControlError, createElementResolver, manualOnly, type ScanSnapshot } from './ElementResolver';
 import { nativeHandlers, sameState, verifyHandler, type Handler, type HandlerFactory } from './NativeControls';
 import { wait } from './Waiting';
+import { adapterFor } from '../ats/AdapterRegistry';
 
 const idleMs = 30_000;
 const undoMs = 15 * 60_000;
@@ -48,15 +49,25 @@ export function createExecutionSession(document: Document, sources: {
   }
   const origin = () => document.location?.origin;
   const scoped = (scope: ExecutionScope) => sources.current().pageId === scope.pageId && origin() === scope.origin;
-  function handler(session: Active, operation: FillOperation, deadline: number) {
+  function handler(session: Active, operation: FillOperation, deadline: number, selected: (id: OperationResult['handler']) => void) {
     if (!scoped(session.scope) || document.visibilityState === 'hidden') throw new ControlError('STALE_PLAN');
     const original = session.resolve.original(operation.fieldId);
     if (!original) throw new ControlError('TARGET_NOT_FOUND');
     const current = session.resolve.resolve(operation.fieldId);
     if (manualOnly(current.field)) throw new ControlError(['file', 'unsupported'].includes(current.field.type) ? 'UNSUPPORTED' : 'SKIPPED_REVIEW_REQUIRED');
+    for (const { id, create } of adapterFor(original.field.adapter?.id).handlers ?? []) {
+      const result = create(current, original, operation, deadline);
+      if (result) {
+        selected(id);
+        return result;
+      }
+    }
     for (const factory of handlers) {
       const result = factory(current, original, operation, deadline);
-      if (result) return result;
+      if (result) {
+        selected(operation.kind);
+        return result;
+      }
     }
     throw new ControlError('UNSUPPORTED');
   }
@@ -65,11 +76,11 @@ export function createExecutionSession(document: Document, sources: {
   function measure(session: Active, operation: FillOperation) {
     const start = performance.now();
     const startedAt = Date.now();
-    return (status: OperationStatus, attempts = 0, verificationMs = 0): OperationResult => {
+    return (status: OperationStatus, attempts = 0, verificationMs = 0, handler: OperationResult['handler'] = null): OperationResult => {
       const success = ['FILLED', 'ALREADY_CORRECT', 'RESTORED'].includes(status);
       return {
         sessionId: session.scope.sessionId, id: operation.id, fieldId: operation.fieldId, frameId: operation.frameId,
-        status, handler: operation.kind, startedAt, completedAt: Date.now(), durationMs: performance.now() - start,
+        status, handler, startedAt, completedAt: Date.now(), durationMs: performance.now() - start,
         verificationMs, attempts, undo: session.undo.has(operation.id),
         verification: success || status === 'VALIDATION_FAILED' && verificationMs > 0 ? 'verified' :
           status === 'VERIFICATION_FAILED' ? 'rejected' : 'unavailable',
@@ -88,7 +99,8 @@ export function createExecutionSession(document: Document, sources: {
       mappings: [], settings: defaultAnalysisSettings });
     if (originalClassification.sensitive && !operation.reviewed) return result('SKIPPED_REVIEW_REQUIRED');
     const deadline = performance.now() + session.settings.operationTimeout;
-    const resolve = () => handler(session, operation, deadline);
+    let handlerId: OperationResult['handler'] = null;
+    const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
     let attempts = 0;
     let verificationMs = 0;
     let before: Snapshot | undefined;
@@ -136,7 +148,7 @@ export function createExecutionSession(document: Document, sources: {
         }
       } catch { /* An unverified or replaced field is unavailable for undo. */ }
     }
-    return result(status, attempts, verificationMs);
+    return result(status, attempts, verificationMs, handlerId);
   }
   async function undo(session: Active, operationId: string) {
     const point = session.undo.get(operationId);
@@ -145,7 +157,8 @@ export function createExecutionSession(document: Document, sources: {
     const result = measure(session, operation);
     const deadline = performance.now() + session.settings.verificationTimeout;
     const signal = session.controller.signal;
-    const resolve = () => handler(session, operation, deadline);
+    let handlerId: OperationResult['handler'] = null;
+    const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
     try {
       const current = resolve();
       if (!sameState(current.read(), after) || !current.restore) return result('UNDO_CONFLICT');
@@ -155,7 +168,7 @@ export function createExecutionSession(document: Document, sources: {
       const verified = await verifyHandler(resolve, deadline, signal, (state) => sameState(before, state));
       if (!verified) return result('VERIFICATION_FAILED', 1, performance.now() - started);
       session.undo.delete(operationId);
-      return result('RESTORED', 1, performance.now() - started);
+      return result('RESTORED', 1, performance.now() - started, handlerId);
     } catch (error) { return result(statusOf(error, signal), 1); }
   }
   return {

@@ -16,6 +16,7 @@ import { DetectedFieldList } from './DetectedFieldList';
 import { ScanControls } from './ScanControls';
 import { useScanner } from './use-scanner';
 import { ExecutionReport } from './ExecutionReport';
+import { AdapterStatus, ApplicationReadiness } from './AdapterStatus';
 
 const issues: Record<ScanIssue, string> = {
   restricted: 'Chrome does not allow access to this page.',
@@ -36,6 +37,7 @@ export function ScanInspector({ refreshConnection, profile, analysis }: {
   const [session, setSession] = useState<ExecutionSession | null>(null);
   const [engine] = useState(() => createExecutionCoordinator(setSession));
   const [baseline, setBaseline] = useState<{ sessionId: string; ids: ReadonlySet<string> } | null>(null);
+  const [analysisTiming, setAnalysisTiming] = useState<{ scanId: string; duration: number } | null>(null);
   const result = state?.latest;
   const currentSession = session && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
   const executing = busySession(session);
@@ -106,13 +108,17 @@ export function ScanInspector({ refreshConnection, profile, analysis }: {
       }} onAutomaticChange={(enabled) => { void dispatch({ action: 'automatic', enabled }).then(refreshConnection); }} />
     {issue && <p role="alert" className="mt-2 text-sm text-amber-950">{issues[issue]}</p>}
     {executionMessage && <p role="alert" className="mt-2 text-sm text-rose-800">{executionMessage}</p>}
+    {result && <AdapterStatus scan={result} session={currentSession} classificationMs={
+      analysisTiming && [result.id, currentSession?.scope.scanId].includes(analysisTiming.scanId) ? analysisTiming.duration : null} />}
     {currentSession && <ExecutionReport session={currentSession} scan={result ?? null} stop={engine.stop}
       undo={() => void engine.undo().then(() => scan())} rescan={() => void scan()} highlight={highlight} detailed={executionSettings.detailedReports} />}
     {!result && <button type="button" className={`mt-3 ${primaryButton}`} disabled>Autofill application</button>}
     {result && <>
+      {currentSession && !executing && result.adapter?.id === 'greenhouse' && <ApplicationReadiness scan={result}
+        session={currentSession} newFields={newFields} highlight={highlight} />}
       <AnalysisPanel key={planKey(planScope(result, state.tabId, state.pageId, profile))} scan={result}
         page={{ tabId: state.tabId, documentId: state.pageId }} profile={profile} storage={analysis} execute={(plan, operations) => void execute(plan, operations)}
-        executing={executing || busy} newFields={newFields}
+        executing={executing || busy} newFields={newFields} onClassified={setAnalysisTiming}
         retryFields={new Set(currentSession?.results.filter(failedOperation).map(({ fieldId }) => fieldId))} />
       <DetectedFieldList result={result} highlight={(field) => void dispatch({ action: 'highlight', scanId: result.id, fieldId: field.id, scroll: true })} />
       <div className="mt-3 flex flex-wrap gap-2">

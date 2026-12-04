@@ -3,9 +3,10 @@ import type { SemanticField } from '../core/classification/SemanticFieldRegistry
 export const fillKinds = ['SET_TEXT', 'SET_TEXTAREA', 'SET_CONTENTEDITABLE', 'SET_NUMBER', 'SET_DATE',
   'SELECT_OPTION', 'SELECT_RADIO', 'SET_CHECKBOX', 'SELECT_MULTIPLE', 'SELECT_CUSTOM_OPTION'] as const;
 export type FillKind = (typeof fillKinds)[number];
+export const handlerIds = [...fillKinds, 'greenhouse-combobox', 'greenhouse-phone'] as const;
 
 export interface OperationRef { id: string; fieldId: string; frameId: string }
-export type FillValue = { type: 'text'; text: string } | { type: 'checked'; checked: boolean } |
+export type FillValue = { type: 'text'; text: string; expectedCallingCode?: string } | { type: 'checked'; checked: boolean } |
   { type: 'options'; ids: string[] } | { type: 'search'; answer: string; semantic: SemanticField };
 export interface FillOperation extends OperationRef {
   kind: FillKind;
@@ -43,7 +44,7 @@ export const executionIssues: readonly ExecutionIssue[] = ['BUSY', 'STALE_PLAN',
 export interface OperationResult extends OperationRef {
   sessionId: string;
   status: OperationStatus;
-  handler: FillKind | null;
+  handler: (typeof handlerIds)[number] | null;
   startedAt: number;
   completedAt: number;
   durationMs: number;

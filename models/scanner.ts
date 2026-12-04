@@ -1,5 +1,6 @@
 import type { Confidence, Locator, ScannedField } from './field';
 import type { PlatformDetection } from './platform';
+import type { AdapterStatus } from './ats';
 
 export const maxFields = 400;
 export const scanSchemaVersion = 2;
@@ -29,6 +30,8 @@ export interface ScanResult {
   durationMs: number;
   application: ApplicationDetection;
   platform: PlatformDetection;
+  adapter?: AdapterStatus;
+  mappingScope?: string;
   frames: ScanFrame[];
   sections: ScanSection[];
   fields: ScannedField[];

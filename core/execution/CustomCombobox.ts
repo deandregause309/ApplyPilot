@@ -27,7 +27,15 @@ function press(element: Element, key: string) {
   if (Keyboard) element.dispatchEvent(new Keyboard('keydown', { key, bubbles: true, composed: true }));
 }
 
-export const customCombobox: HandlerFactory = ({ element, field }, original, operation, deadline) => {
+interface ComboboxOptions {
+  popup?: (element: Element) => Element | null;
+  read?: (element: Element) => string | null;
+  query?: (answer: string) => string;
+  skipQuery?: boolean;
+  match?: (options: FieldOption[], answer: string) => string | undefined;
+}
+
+export const createCustomCombobox = (config: ComboboxOptions = {}): HandlerFactory => ({ element, field }, original, operation, deadline) => {
   if (operation.kind !== 'SELECT_CUSTOM_OPTION' || !element.matches('[role="combobox"]')) return null;
   if (!isInteractable(element)) throw new ControlError('TARGET_NOT_INTERACTABLE');
   if (field.type === 'multiselect') throw new ControlError('UNSUPPORTED');
@@ -40,18 +48,24 @@ export const customCombobox: HandlerFactory = ({ element, field }, original, ope
   if (!targetLabel) throw new ControlError('OPTION_NOT_FOUND');
   const desired = targetLabel;
   const searchValue = value.type === 'search' ? value : null;
-  const inputs = element.matches('input[type="text"],input[type="search"]') ? [element] :
-    [...element.querySelectorAll('input[type="text"],input[type="search"]')].filter(isInteractable);
+  const query = config.query?.(desired) ?? desired;
+  const listbox = () => popup(element) ?? config.popup?.(element) ?? null;
+  const inputSelector = 'input:not([type]),input[type="text"],input[type="search"]';
+  const inputs = element.matches(inputSelector) ? [element] :
+    [...element.querySelectorAll(inputSelector)].filter(isInteractable);
   const search = inputs.length === 1 ? inputs[0] as HTMLInputElement : null;
   const label = (node: Element) => optionLabel(node) ?? '';
-  const selected = () => popup(element)?.querySelector('[role="option"][aria-selected="true"]');
+  const selected = () => listbox()?.querySelector('[role="option"][aria-selected="true"]');
   function read() {
+    if (config.read) return config.read(element) ?? '';
     const option = selected();
     if (option) return label(option);
     return element.getAttribute('aria-expanded') === 'true' ? '' :
       search?.value ?? authoredText(element) ?? '';
   }
-  const matches = (state: unknown) => typeof state === 'string' && (normalizeText(state) === normalizeText(desired) ||
+  const matches = (state: unknown) => typeof state === 'string' && (value.type === 'search' && config.match ?
+    config.match([{ id: 'choice', label: state, value: null, locator: null, selected: true, disabled: false }], desired) === 'choice' :
+    normalizeText(state) === normalizeText(desired) ||
     (value.type === 'search' && matchOptions([{ id: 'choice', label: state, value: null, locator: null, selected: true, disabled: false }],
       desired, value.semantic, '', false).ids.length === 1));
   const populated = (state: unknown) => typeof state === 'string' && Boolean(normalizeText(state)) &&
@@ -66,24 +80,27 @@ export const customCombobox: HandlerFactory = ({ element, field }, original, ope
     let chosen = false;
     try {
       signal.throwIfAborted();
-      if (!expanded && !popup(element)?.getClientRects().length) {
+      if (!expanded && !listbox()?.getClientRects().length) {
         if (search === element) {
           search.focus({ preventScroll: true });
           press(search, 'ArrowDown');
         } else safeClick(element);
       }
       signal.throwIfAborted();
-      if (search && value.type === 'search' && search.value !== desired) {
+      if (search && value.type === 'search' && !config.skipQuery && search.value !== query) {
         if (!isInteractable(search)) throw new ControlError('TARGET_NOT_INTERACTABLE');
-        setNative(search, 'value', desired);
+        setNative(search, 'value', query);
         notify(search);
         typed = true;
       }
       const match = await until(() => {
-        const container = popup(element);
+        const container = listbox();
         if (!container) return null;
-        const nodes = [...container.querySelectorAll('[role="option"]')].filter((node) =>
-          node.closest('[role="listbox"]') === container && isInteractable(node)).slice(0, 120);
+        if (container.getAttribute('aria-multiselectable') === 'true') throw new ControlError('UNSUPPORTED');
+        const optionsInList = container.querySelectorAll('[role="option"]');
+        if (config.match && optionsInList.length > 320) throw new ControlError('UNSUPPORTED');
+        const nodes = [...optionsInList].filter((node) =>
+          node.closest('[role="listbox"]') === container && isInteractable(node)).slice(0, config.match ? 320 : 120);
         if (value.type === 'options') {
           const options = nodes.filter((node) => optionSignature(node) === signature);
           if (options.length > 1) throw new ControlError('AMBIGUOUS_TARGET');
@@ -92,8 +109,8 @@ export const customCombobox: HandlerFactory = ({ element, field }, original, ope
         const options: FieldOption[] = nodes.map((node, index) => ({
           id: String(index), label: label(node), value: null, disabled: false, locator: null, selected: null,
         }));
-        const result = searchValue && matchOptions(options, searchValue.answer, searchValue.semantic, '', false);
-        const id = result?.ids[0];
+        const id = config.match ? config.match(options, desired) :
+          searchValue ? matchOptions(options, searchValue.answer, searchValue.semantic, '', false).ids[0] : undefined;
         return id === undefined ? null : nodes[Number(id)] ?? null;
       }, deadline, signal);
       if (!match) throw new ControlError('OPTION_NOT_FOUND');
@@ -102,7 +119,7 @@ export const customCombobox: HandlerFactory = ({ element, field }, original, ope
       safeClick(match);
       chosen = true;
     } finally {
-      if (samePage() && !chosen && typed && search?.isConnected && search.value === desired && previousSearch !== undefined) {
+      if (samePage() && !chosen && typed && search?.isConnected && search.value === query && previousSearch !== undefined) {
         setNative(search, 'value', previousSearch);
         notify(search);
       }
@@ -114,3 +131,5 @@ export const customCombobox: HandlerFactory = ({ element, field }, original, ope
   }
   return { read, desired, matches, populated, apply, valid: () => liveValid(element) };
 };
+
+export const customCombobox = createCustomCombobox();

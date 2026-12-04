@@ -50,6 +50,7 @@ export function ExecutionReport({ session, scan, stop, undo, rescan, highlight, 
           <option value="review">Needs review ({session.deferred.filter((field) => field.reason === 'review').length})</option>
           <option value="unsupported">Unsupported ({session.deferred.filter((field) => field.reason === 'unsupported').length})</option>
           <option value="incomplete">Required and incomplete</option>
+          {scan?.adapter?.id === 'greenhouse' && <option value="greenhouse">Greenhouse-specific handlers</option>}
         </select>
       </label>
       {filter === 'incomplete' ? <ul className="space-y-2">
@@ -60,6 +61,7 @@ export function ExecutionReport({ session, scan, stop, undo, rescan, highlight, 
       </ul> : <ul className="space-y-2">
         {session.results.filter((result) => filter === 'all' || filter === 'filled' && result.status === 'FILLED' ||
           filter === 'correct' && result.status === 'ALREADY_CORRECT' || filter === 'failed' && failedOperation(result) ||
+          filter === 'greenhouse' && result.handler?.startsWith('greenhouse-') ||
           filter === 'review' && result.status === 'SKIPPED_REVIEW_REQUIRED' || filter === 'unsupported' && result.status === 'UNSUPPORTED' ||
           filter === 'skipped' && (result.status.startsWith('SKIPPED') || result.status === 'CANCELLED')).map((result) => {
           const entry = session.operations.find(({ id }) => id === result.id);

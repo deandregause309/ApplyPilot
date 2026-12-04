@@ -5,7 +5,7 @@ const observed = ['id', 'class', 'style', 'name', 'type', 'for', 'form', 'role',
   'inert', 'hidden', 'src', 'srcdoc', 'placeholder', 'title', 'autocomplete', 'label', 'multiple', 'slot',
   'min', 'max', 'step', 'minlength', 'maxlength', 'pattern', 'accept', 'contenteditable', 'aria-label', 'aria-labelledby',
   'aria-description', 'aria-describedby', 'aria-required', 'aria-disabled', 'aria-readonly', 'aria-hidden',
-  'aria-expanded', 'aria-controls', 'aria-owns', 'aria-selected', 'aria-checked', 'aria-invalid'];
+  'aria-expanded', 'aria-controls', 'aria-owns', 'aria-selected', 'aria-checked', 'aria-invalid', 'aria-errormessage'];
 const structural = controlSelector + ',iframe,form,fieldset,section,label,legend,option,[role="option"],details,h1,h2,h3,[data-question-label]';
 
 function generated(node: Node) {
@@ -66,8 +66,9 @@ export function createMutationMonitor(document: Document, rescan: () => void, on
         cleanup.push(() => root.removeEventListener('change', schedule, true));
       }
       for (const { frame } of frames) {
-        frame.addEventListener('load', schedule);
-        cleanup.push(() => frame.removeEventListener('load', schedule));
+        const onLoad = () => { onStructureChange?.(); schedule(); };
+        frame.addEventListener('load', onLoad);
+        cleanup.push(() => frame.removeEventListener('load', onLoad));
       }
       document.addEventListener('visibilitychange', schedule);
       cleanup.push(() => document.removeEventListener('visibilitychange', schedule), () => observer.disconnect());

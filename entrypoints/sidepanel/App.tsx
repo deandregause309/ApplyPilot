@@ -15,6 +15,7 @@ import { ProfilesPanel } from '../../components/profiles/ProfilesPanel';
 import { useProfiles } from '../../components/profiles/use-profiles';
 import { ScanInspector } from '../../components/autofill/ScanInspector';
 import { ExecutionSettings } from '../../components/autofill/ExecutionSettings';
+import { AdapterSettings } from '../../components/autofill/AdapterSettings';
 import { ClassificationSettings } from '../../components/classification/ClassificationSettings';
 import { useAnalysisStorage } from '../../components/classification/use-analysis-storage';
 
@@ -150,7 +151,7 @@ export function App() {
           </div>
         )}
 
-        {section === 'settings' && <><ClassificationSettings state={analysis} confirm={confirm} /><ExecutionSettings /></>}
+        {section === 'settings' && <><ClassificationSettings state={analysis} confirm={confirm} /><ExecutionSettings /><AdapterSettings /></>}
 
         {section === 'profiles' && <ProfilesPanel state={profiles} confirm={confirm} onDirtyChange={setProfileDirty} />}
 

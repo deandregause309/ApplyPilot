@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { profileRepository } from '../storage/profiles';
 import { executionReply, isExecutionReply, type ExecutionCommand, type ExecutionRequest } from './execution';
 import { restrictedPage } from './scan-routing';
+import { callingCode } from '../../core/ats/GreenhouseOptions';
 
 export async function routeExecution(request: ExecutionRequest, owner: string | undefined) {
   const { tabId, windowId, profileId, profileUpdatedAt, requestId, scope, action } = request;
@@ -18,8 +19,10 @@ export async function routeExecution(request: ExecutionRequest, owner: string | 
     }
     if (action === 'begin' || action === 'step') {
       const profiles = await profileRepository.read();
-      if (profiles.activeProfileId !== profileId || !profiles.profiles.some((profile) =>
-        profile.id === profileId && profile.updatedAt === profileUpdatedAt)) return reply('PROFILE_CHANGED');
+      const profile = profiles.profiles.find((item) => item.id === profileId && item.updatedAt === profileUpdatedAt);
+      if (profiles.activeProfileId !== profileId || !profile) return reply('PROFILE_CHANGED');
+      if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.expectedCallingCode !== undefined &&
+        request.operation.value.expectedCallingCode !== callingCode(profile.personal.countryCallingCode)) return reply('INVALID_REQUEST');
     }
     const { sessionId, planId, pageId, scanId, origin } = scope;
     const base = { type: 'applypilot/execution-command' as const, owner, requestId, scope: { sessionId, planId, pageId, scanId, origin } };
@@ -33,7 +36,8 @@ export async function routeExecution(request: ExecutionRequest, owner: string | 
       }
       case 'step': {
         const { id, fieldId, frameId, kind, reviewed, overwrite, value } = request.operation;
-        const projected = value.type === 'text' ? { type: value.type, text: value.text } :
+        const projected = value.type === 'text' ? { type: value.type, text: value.text,
+          ...(value.expectedCallingCode ? { expectedCallingCode: value.expectedCallingCode } : {}) } :
           value.type === 'checked' ? { type: value.type, checked: value.checked } :
           value.type === 'options' ? { type: value.type, ids: value.ids } :
           { type: value.type, answer: value.answer, semantic: value.semantic };

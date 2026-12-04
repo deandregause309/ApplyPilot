@@ -56,11 +56,13 @@ export function detectApplication(document: Document, fields: ScannedField[], pl
   const explicit = headingEvidence || submitEvidence || resume || employment;
   const status = visible.length >= 2 && explicit && signals >= 4 ? 'detected' :
     (explicit && (visible.length > 0 || headingEvidence) ? 'possible' : 'none');
+  const confidence = status === 'detected' ? 'high' : status === 'possible' ? 'medium' : 'low';
+  const url = applicationUrl(document);
+  if (platform.id === 'greenhouse') return { status, confidence, title: null, company: null, url };
   const structured = jobPosting(document);
   const titleMarker = document.querySelector('[data-job-title],[itemprop="title"][data-job-posting],[data-automation-id="jobPostingHeader"]');
   const companyMarker = document.querySelector('[data-company-name],[itemprop="hiringOrganization"] [itemprop="name"]');
   return {
-    status, confidence: status === 'detected' ? 'high' : status === 'possible' ? 'medium' : 'low',
-    title: structured.title ?? authoredText(titleMarker), company: structured.company ?? authoredText(companyMarker), url: applicationUrl(document),
+    status, confidence, title: structured.title ?? authoredText(titleMarker), company: structured.company ?? authoredText(companyMarker), url,
   };
 }

@@ -1,11 +1,11 @@
 import type { ScannedField } from '../../models/field';
 import { maxFields, scanSchemaVersion, type ScanResult, type ScanSection } from '../../models/scanner';
 import { detectApplication } from '../detection/ApplicationDetector';
-import { detectPlatform } from '../detection/PlatformDetector';
+import type { resolveAdapter } from '../ats/AdapterRegistry';
 import type { traverse } from './DOMTraverser';
 import type { createLocatorGenerator } from './SelectorGenerator';
 
-export function normalizeScanResult({ document, scanId, start, fields, sections, dom, candidateLimitReached, getLocators }: {
+export function normalizeScanResult({ document, scanId, start, fields, sections, dom, candidateLimitReached, getLocators, integration }: {
   document: Document;
   scanId: string;
   start: number;
@@ -14,15 +14,22 @@ export function normalizeScanResult({ document, scanId, start, fields, sections,
   dom: ReturnType<typeof traverse>;
   candidateLimitReached: boolean;
   getLocators: ReturnType<typeof createLocatorGenerator>;
+  integration: ReturnType<typeof resolveAdapter>;
 }): ScanResult {
-  const platform = detectPlatform(document, dom.frames.map(({ frame }) => frame));
+  const { platform, status, forms, mappingScope } = integration;
   const warnings: string[] = [];
   if (dom.truncated || fields.length === maxFields || candidateLimitReached) warnings.push('The scan reached its traversal or field limit.');
   if (dom.frames.some((frame) => !frame.accessible)) warnings.push('Some embedded frames were inaccessible and were skipped.');
   const requiredCount = fields.filter((field) => field.required).length;
+  const application = detectApplication(document, fields, platform);
+  if (forms) {
+    application.status = forms.size && fields.some((field) => field.visible) ? 'detected' : forms.size ? 'possible' : 'none';
+    application.confidence = application.status === 'detected' ? 'high' : application.status === 'possible' ? 'medium' : 'low';
+  }
   const result: ScanResult = {
     schemaVersion: scanSchemaVersion, id: scanId, scannedAt: new Date().toISOString(), durationMs: 0,
-    application: detectApplication(document, fields, platform), platform, sections, fields, warnings,
+    application, platform, adapter: status, sections, fields, warnings,
+    ...(mappingScope ? { mappingScope } : {}),
     frames: [{ id: 'main', parentId: null, access: 'accessible', locator: null }, ...dom.frames.map(({ frame, parent, id, accessible }) => ({
       id, parentId: parent.frameId, access: accessible ? 'accessible' as const : 'inaccessible' as const,
       locator: getLocators(frame, parent.shadowPath, null, null)[0] ?? null,

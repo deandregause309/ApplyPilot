@@ -96,6 +96,47 @@ The extension uses native value setters and standard browser events for text, nu
 
 ## Architecture
 
+### Greenhouse integration
+
+The ATS registry resolves a page to an adapter and keeps the universal scanner, planner, and executor as shared entry points. The Greenhouse adapter uses recognized hosted domains, job and embed URL patterns, and applicant contact controls inside an application boundary. It distinguishes board listings, job details, modern and legacy forms, and embedded or custom forms. Direct Greenhouse origins are checked against an exact allowlist. On employer career sites, application form discovery requires a recognized Greenhouse form action or corroborating markup.
+
+The Autofill tab shows the adapter, detected layout, and compatibility warnings. Greenhouse mappings are scoped to a recognized job URL. Reapprove mappings saved before job scoping was introduced.
+
+1. Open a Greenhouse job application and select **Scan Page**. Check **ATS integration** for the detected layout.
+2. Select **Analyze Application**. Review any calling code change, location match, education record binding, and eligibility proposal. Add any missing repeated education or employment sections on the website and scan again.
+3. Select **Autofill application**. Check **Application readiness** after filling, and use **Highlight field** to find remaining items. Upload documents and complete consent, legal, and voluntary questions on the website. Submit only after reviewing the entire application.
+4. In **Settings → ATS adapters**, enable diagnostics to copy a compatibility report or disable Greenhouse specialization to use the universal scanner and handlers on the next scan.
+
+The adapter handles single-choice Greenhouse comboboxes when the option list and selected value can be tied to the intended control. Location selection requires a unique match for the supplied city and country, including the region when supplied. Calling codes shared by multiple choices require an explicit match. A paired phone field is filled only after the selected calling code matches the stored code. The native text handler preserves phone semantics and verifies the resulting value. Compatible native controls support undo. Custom combobox selections require manual restoration.
+
+Same-origin embedded forms use the scanner's existing frame and document identity checks. If Chrome denies access to a cross-origin embed, open the hosted application in its own tab. The extension requests no additional permissions to reach embedded frames. Readiness describes detectable client-side fields. Document uploads, employer-specific selectors without an associated option list, and ambiguous choices require manual completion.
+
+Run `npm run test:scanner` after a production build for Chrome coverage of the simulated Greenhouse layouts, portal and asynchronous controls, fallback, and frame isolation. Set `APPLYPILOT_TEST_LIVE_GREENHOUSE=1` to include read-only scans of public postings. The live pass reports unavailable postings and leaves page fields untouched.
+
+The December 4, 2026 browser compatibility run found the following public application forms. Closed dropdowns can have no options in the DOM during a read-only scan. Text, telephone, numeric, textarea, checkbox, and combobox fields varied by employer. The unsupported counts below refer to file uploads. The answer review also left employer-specific questions unresolved where the test profile had no applicable answer.
+
+| Application | Layout | Fields | Closed comboboxes with unresolved options | Files |
+| --- | --- | ---: | ---: | ---: |
+| [Cloudflare](https://job-boards.greenhouse.io/cloudflare/jobs/8163023) | Modern hosted | 17 | 7 | 2 |
+| [Climate Cabinet](https://job-boards.greenhouse.io/climatecabinet/jobs/5303960007) | Modern hosted | 18 | 3 | 2 |
+| [Axon](https://job-boards.greenhouse.io/axon/jobs/7902827003) | Modern hosted | 35 | 23 | 2 |
+| [Study.com](https://job-boards.greenhouse.io/studycontractors/jobs/5247572008) | Modern hosted | 29 | 10 | 1 |
+| [Map Project Office](https://job-boards.greenhouse.io/mapprojectoffice/jobs/7372346) | Modern hosted | 18 | 4 | 3 |
+| [Anthropic](https://boards.greenhouse.io/embed/job_app?for=anthropic&token=5466480008) | Hosted embed opened directly | 31 | 14 | 2 |
+
+Live testing covered scanning and answer analysis. Local fixtures covered form mutations, including choosing dropdown options, cancelling a pending lookup, and undoing reversible controls. Legacy and inline custom layouts were verified with simulated markup. The embedded browser fixture exercised a readable same-origin application and reported a separate cross-origin frame as inaccessible.
+
+In one matched Chrome fixture run, the generic and Greenhouse modes filled and restored the same three native fields.
+
+| Mode | Detection | Scan | Classification | Execution | Filled | Restored |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generic | 0.3 ms | 3.1 ms | 1.8 ms | 211 ms | 3/3 | 3/3 |
+| Greenhouse | 0.1 ms | 2.7 ms | 1.9 ms | 212 ms | 3/3 | 3/3 |
+
+The matched batches used universal handlers for all six operations and recorded zero verification failures. A separate Greenhouse batch completed all three specialized operations in 1,048 ms total, including one deliberately rejected native operation that was subsequently retried. These measurements are individual local samples.
+
+### Extension modules
+
 - `entrypoints/sidepanel/` mounts the React and Tailwind UI and handles navigation, settings, and live tab status. `components/profiles/` contains the profile editor, and `components/autofill/` contains scan controls, results, filters, and field inspection.
 - `entrypoints/background.ts` configures the toolbar action, restricts local storage to trusted contexts, and routes requests to the active tab. The side panel discards responses from previous tabs or navigations.
 - `entrypoints/content.ts` owns an in-memory scan session. `core/scanner/` handles DOM traversal, field grouping, metadata extraction, and scoped locators. `core/detection/` contains the application and ATS heuristics. Mutation monitoring and temporary highlighting live in `core/monitoring/` and `core/highlighting/`.
@@ -106,6 +147,7 @@ The extension uses native value setters and standard browser events for text, nu
 - The side panel reuses base classifications while editing proposals for the same scan. Typed profile accessors and record bindings feed the resolver. Format and option matchers validate the proposed operations listed in the serializable plan. `lib/classification/` stores preferences and approved mappings in a separate versioned record using Web Locks and storage change events.
 - `lib/execution/` coordinates sequential operations in the trusted side panel. The worker validates the active tab and profile revision. The content script checks the document, scan, approved field and frame identifiers, and structural identity captured at scan time. It receives only per-operation values and holds undo snapshots in memory.
 - `core/execution/` contains the preflight, scoped element resolver, extensible control handlers, result verification, retry rules, and temporary undo logic. The scanner retains live references in the content script, and structural changes can trigger a follow-up scan for review.
+- `core/ats/` contains the adapter contract and registry, Greenhouse detection, field rules, specialized handlers, readiness assessment, and sanitized diagnostics. The settings flow sends adapter preferences through the existing validated scan channel.
 - `tests/unit/` covers scanner behavior, messaging, preferences, and profile storage. `tests/e2e/` exercises the built side panel in Chrome with local fixtures in `tests/fixtures/scanner/`.
 
 The classification test suite reports accuracy, high-confidence precision, unresolved rate, incorrect mapping rate, and timings on a labeled fixture. It uses 220 curated English label, type, and context combinations. Latency benchmarks use synthetic scan metadata for 20, 100, 300, and 500 fields. These fixtures do not measure accuracy on live application sites.

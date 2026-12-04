@@ -94,9 +94,9 @@ export const sensitiveCategories = /\b(diversity|demographic|voluntary self iden
 export const restrictedQuestion = (text: string): SemanticField | null => {
   if (credentialQuestion.test(text)) return 'UNSUPPORTED';
   if (sensitiveCategories.test(text)) return 'VOLUNTARY_SELF_IDENTIFICATION';
-  if (/\b(race|ethnicity|gender|sex|pronouns|disability|disabled veteran|veteran|citizen|citizenship|nationality|religion|marital status|date of birth|birth date)\b/.test(text)) return 'DEMOGRAPHIC_QUESTION';
-  if (/\b(?:i agree|i consent|consent to|terms and conditions|privacy acknowledgement|privacy acknowledgment|accept the terms)\b/.test(text)) return 'CONSENT';
-  if (/\b(?:i (?:certify|declare|attest)|under penalty|criminal conviction|background check|legal declaration)\b/.test(text)) return 'LEGAL_DECLARATION';
+  if (/\b(race|ethnicity|gender|sex|pronouns|disability|disabled veteran|veteran|hispanic|latino|latina|citizen|citizenship|nationality|religion|marital status|date of birth|birth date|what is your age|age group|age range)\b/.test(text)) return 'DEMOGRAPHIC_QUESTION';
+  if (/\b(?:i agree|i consent|consent to|terms and conditions|privacy acknowledgement|privacy acknowledgment|accept the terms|acknowledge.{0,75}privacy (?:notice|policy)|privacy (?:notice|policy).{0,75}(?:consent|agree|acknowledge)|(?:agree|consent|permission|authorize|allow).{0,55}(?:personal data|application data|personal information|talent pool))\b/.test(text)) return 'CONSENT';
+  if (/\b(?:i (?:certify|declare|attest)|under penalty|criminal conviction|background check|legal declaration|electronic signature|sign this (?:application|document))\b/.test(text)) return 'LEGAL_DECLARATION';
   return null;
 };
 

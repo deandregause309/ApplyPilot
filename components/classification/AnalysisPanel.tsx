@@ -11,12 +11,13 @@ import type { AnalysisStorageState } from './use-analysis-storage';
 
 interface ScopedOverride extends AnswerOverride { reviewedRevision?: string }
 
-export function AnalysisPanel({ scan, page, profile, storage, execute, executing, retryFields, newFields }: {
+export function AnalysisPanel({ scan, page, profile, storage, execute, executing, retryFields, newFields, onClassified }: {
   scan: ScanResult; page: { tabId: number; documentId: string }; profile: ApplicantProfile | null; storage: AnalysisStorageState;
   execute: (plan: AutofillPlan, operations: PreparedOperation[]) => void;
   executing: boolean;
   retryFields: ReadonlySet<string>;
   newFields: ReadonlySet<string>;
+  onClassified: (timing: { scanId: string; duration: number }) => void;
 }) {
   const [running, setRunning] = useState(false);
   const [runCount, setRunCount] = useState(0);
@@ -42,6 +43,10 @@ export function AnalysisPanel({ scan, page, profile, storage, execute, executing
     ]));
     return prepare({ overrides: scoped, bindings });
   }, [prepare, overrides, bindings, revision]);
+  const classificationMs = plan?.classificationMs;
+  useEffect(() => {
+    if (classificationMs !== undefined) onClassified({ scanId: scan.id, duration: classificationMs });
+  }, [classificationMs, scan.id, onClassified]);
   useEffect(() => {
     if (!running) return;
     const timer = setTimeout(() => {
@@ -69,7 +74,7 @@ export function AnalysisPanel({ scan, page, profile, storage, execute, executing
   const fields = new Map(scan.fields.map((field) => [field.id, field]));
   const ready = new Map(plan?.entries.flatMap((entry) => {
     const field = fields.get(entry.fieldId);
-    const operation = field && approvedOperation(entry, field, overrides[entry.fieldId]);
+    const operation = field && approvedOperation(entry, field, overrides[entry.fieldId], profile?.personal.countryCallingCode);
     return operation ? [[entry.fieldId, operation] as const] : [];
   }));
   const selected = [...ready].filter(([id]) => !excluded.has(id)).map(([, operation]) => operation);

@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { isScanCommandReply, type ScanCommand, type ScanIssue, type ScanReply, type ScanRequest } from './scanner';
+import { readAdapterPreferences } from '../storage/adapters';
 
 class RequestTimeout extends Error {}
 
@@ -30,6 +31,9 @@ export async function routeScan(request: ScanRequest): Promise<ScanReply> {
     const before = await active();
     if (before?.id !== tabId || before.status === 'loading') return reply('tab-changed');
     if (restrictedPage(before.url)) return reply('restricted');
+    if (command.action === 'scan' || command.action === 'automatic' && command.enabled) {
+      command.preferences = await readAdapterPreferences();
+    }
     let response: unknown;
     try {
       response = await send();

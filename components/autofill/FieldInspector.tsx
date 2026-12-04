@@ -10,6 +10,7 @@ export function FieldInspector({ field }: { field: ScannedField }) {
     sectionId: field.sectionId, role: field.role, placeholder: field.placeholder, accessibleName: field.accessibleName,
     accessibleDescription: field.accessibleDescription, groupId: field.groupId, formId: field.formId, constraints: field.constraints,
     optionsStatus: field.optionsStatus, options: field.options, selectedOptionIds: field.selectedOptionIds,
+    adapter: field.adapter,
   };
   return <details className="mt-2 text-xs">
     <summary className="cursor-pointer font-semibold text-slate-700">Field metadata</summary>

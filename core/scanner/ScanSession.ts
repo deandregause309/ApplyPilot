@@ -6,6 +6,7 @@ import { createFieldHighlighter } from '../highlighting/FieldHighlighter';
 import type { ScanResult } from '../../models/scanner';
 import { createMutationMonitor } from '../monitoring/MutationMonitor';
 import { createFormScanner } from './FormScanner';
+import { defaultAdapterPreferences } from '../../models/ats';
 
 export function createScanSession(document: Document, notify: (pageId: string) => void) {
   const view = document.defaultView;
@@ -19,6 +20,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   let auto = false;
   let suspended = false;
   let executionChanged = false;
+  let preferences = defaultAdapterPreferences;
   const monitor = createMutationMonitor(document, () => {
     if (execution.running) return;
     run();
@@ -26,7 +28,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   }, () => { if (execution.running) executionChanged = true; });
   const execution = createExecutionSession(document, {
     current: () => { checkRoute(); return { pageId, scan: snapshot }; },
-    rescan: () => scanner.scan(document),
+    rescan: () => scanner.scan(document, preferences),
     finish: (refresh) => {
       if (refresh || auto || executionChanged) run();
       if (!auto) monitor.stop();
@@ -52,7 +54,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     checkRoute();
     if (suspended) return false;
     try {
-      const scan = scanner.scan(document);
+      const scan = scanner.scan(document, preferences);
       snapshot = scan;
       latest = scan.result;
       if (auto) monitor.observe(scan.roots, scan.frames);
@@ -98,6 +100,9 @@ export function createScanSession(document: Document, notify: (pageId: string) =
       if (checkRoute() && auto && command.action === 'latest') run();
       if (execution.running && ['scan', 'clear', 'automatic'].includes(command.action)) {
         return { type: 'applypilot/scanner-state', requestId: command.requestId, issue: 'failed', pageId, auto, latest };
+      }
+      if ((command.action === 'scan' || command.action === 'automatic' && command.enabled) && command.preferences) {
+        preferences = command.preferences;
       }
       switch (command.action) {
         case 'scan':

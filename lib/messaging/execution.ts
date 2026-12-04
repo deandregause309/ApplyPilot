@@ -1,5 +1,5 @@
 import { isSemanticField } from '../../core/classification/SemanticFieldRegistry';
-import { executionIssues, executionStatuses, fillKinds, type ExecutionIssue, type ExecutionScope, type ExecutionSettings,
+import { executionIssues, executionStatuses, fillKinds, handlerIds, type ExecutionIssue, type ExecutionScope, type ExecutionSettings,
   type FillOperation, type FillValue, type OperationApproval, type OperationRef, type OperationResult } from '../../models/execution';
 import { maxFields } from '../../models/scanner';
 
@@ -43,7 +43,8 @@ export function isExecutionSettings(value: unknown): value is ExecutionSettings 
 function fillValue(value: unknown): value is FillValue {
   if (!object(value)) return false;
   switch (value.type) {
-    case 'text': return typeof value.text === 'string' && value.text.length <= 16000;
+    case 'text': return typeof value.text === 'string' && value.text.length <= 16000 &&
+      (value.expectedCallingCode === undefined || typeof value.expectedCallingCode === 'string' && /^[1-9]\d{0,2}$/.test(value.expectedCallingCode));
     case 'checked': return typeof value.checked === 'boolean';
     case 'options': return Array.isArray(value.ids) && value.ids.length > 0 && value.ids.length <= 80 &&
       value.ids.every(uuid) && new Set(value.ids).size === value.ids.length;
@@ -81,7 +82,7 @@ export function isExecutionReply(value: unknown): value is ExecutionReply {
     !(value.issue === null || executionIssues.some((issue) => issue === value.issue))) return false;
   const result = value.result;
   return result === null || (object(result) && executionStatuses.some((status) => status === result.status) &&
-    (result.handler === null || fillKinds.some((handler) => handler === result.handler)) && uuid(result.sessionId) &&
+    (result.handler === null || handlerIds.some((handler) => handler === result.handler)) && uuid(result.sessionId) &&
     real(result.startedAt) && real(result.completedAt) && real(result.durationMs) &&
     int(result.attempts, 0, 3) && real(result.verificationMs) &&
     ['verified', 'rejected', 'unavailable'].some((item) => item === result.verification) &&
