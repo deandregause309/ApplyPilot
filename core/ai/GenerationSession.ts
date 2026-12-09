@@ -7,6 +7,7 @@ export interface GenerationSession {
   createdAt: string;
   status: 'prompt-ready' | 'awaiting-response' | 'generating' | 'response-ready' | 'applying' | 'completed' | 'failed' | 'review-required' | 'needs-information' | 'cancelled';
   windowId?: number;
+  reviewOnly?: true;
   bridgeAccepted?: boolean;
   apiDispatched?: boolean;
   execution?: ExecutionSession;

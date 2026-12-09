@@ -90,7 +90,7 @@ async function applyResponse(session: GenerationSession, output: string, signal:
       if (existing?.source === 'override' || existing?.skip || existing?.review === 'rejected' || existing?.savedAnswerId ||
         existing?.proposal && existing.proposal.updatedAt !== existing.proposal.createdAt) continue;
       drafts[field.id] = { field: reviewFieldIdentity(field), override: proposed };
-      if (request.preferences.autoFillDrafts && canFillBackgroundDraft(question, proposed.answer ?? '')) {
+      if (!session.reviewOnly && request.preferences.autoFillDrafts && canFillBackgroundDraft(question, proposed.answer ?? '')) {
         overrides[field.id] = { ...proposed, review: 'approved' };
       }
     }

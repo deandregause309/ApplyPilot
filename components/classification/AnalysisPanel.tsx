@@ -7,7 +7,6 @@ import { answerQuestion, applicationSavedAnswer, protectedQuestion, resumeAnswer
 import { findSavedDuplicates } from '../../core/classification/SavedAnswerMatcher';
 import { requiredGenerationQuestions } from '../../core/ai/AnswerGeneration';
 import type { AutofillPhase } from '../../core/ai/AutofillWorkflow';
-import { defaultGenerationPreferences } from '../../models/ai';
 import { traceAutofill } from '../../lib/messaging/AutofillTrace';
 import { manualOnly } from '../../core/execution/ElementResolver';
 import { approvedOperation, type PreparedOperation } from '../../core/execution/Preflight';
@@ -87,7 +86,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const [startBatch, setStartBatch] = useState<string>();
   const [aiPhase, setAIPhase] = useState<AutofillPhase>('IDLE');
   const [fillPhase, setFillPhase] = useState<AutofillPhase>('IDLE');
-  const [provider, setProvider] = useState(defaultGenerationPreferences.provider);
   const { settings, mappings } = storage.data;
   const { savedAnswers, ...classificationSettings } = settings;
   const savedSettings = savedAnswers ?? defaultSavedAnswerPreferences;
@@ -348,7 +346,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     </>}
     {plan && current && scan.application.status === 'detected' && <AIAnswersPanel
       current={current} windowId={page.windowId} startBatch={startBatch} target={generationTarget} trackPreparation={trackPreparation} onPhase={setAIPhase}
-      onProvider={setProvider} openSettings={openAISettings}
+      openSettings={openAISettings}
       disabled={Boolean(recovery) || executing || !draftsLoaded || storageError || !documents.loaded} proposals={aiProposals} stageAnswers={stageAnswers} approveAll={approveAll}
       reviewFields={() => {
         setFilter('All');
@@ -365,8 +363,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         rows?.scrollIntoView({ block: 'start' });
       }} />}
     {plan && <fieldset disabled={executing} className="min-w-0">
-      <dl aria-label="Autofill summary" className="grid grid-cols-3 overflow-hidden rounded-xl border border-slate-200 bg-white text-center">
-        {Object.entries({ Detected: entries.length, Filled: entries.filter(({ lane }) => lane === 'Filled').length, 'AI questions': aiCount })
+      <dl aria-label="Autofill summary" className="grid grid-cols-4 overflow-hidden rounded-xl border border-slate-200 bg-white text-center">
+        {Object.entries({ Detected: entries.length, 'Selected to fill': selected.length,
+          Filled: entries.filter(({ lane }) => lane === 'Filled').length, 'Required AI drafts': aiCount })
           .map(([label, count]) => <div key={label} className="border-r border-slate-100 py-2 last:border-0">
             <dt className="text-xs text-slate-600">{label}</dt><dd className="text-xl font-semibold tabular-nums text-slate-950">{count}</dd>
           </div>)}
@@ -454,7 +453,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
               saveAnswer={saveable ? <CurrentAnswerSave defaultScope={savedSettings.defaultScope} disabled={saveBusy}
                 duplicates={findSavedDuplicates(profile.savedAnswers, answerQuestion(field))} ai={source === 'ai-generated'}
                 save={(scope, mode, previous) => saveAnswer(answer, field, scope, source === 'ai-generated', mode, previous)} /> : undefined}
-              generate={provider === 'CHATGPT_ASSISTED' && profile && aiEligible(field, entry) && source !== 'override' ? () => {
+              generate={profile && aiEligible(field, entry) && source !== 'override' ? () => {
                 setGenerationTarget({ id: field.id, token: crypto.randomUUID() });
                 document.getElementById('ai-answers-heading')?.scrollIntoView({ block: 'start' });
               } : undefined}

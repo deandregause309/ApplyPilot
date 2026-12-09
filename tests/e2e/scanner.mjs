@@ -1278,7 +1278,7 @@ async function run() {
     const alchemi = async () => {
       await fixture('alchemi-questions', ashbyOrigin);
       await eventually('Alchemi-style fields are analyzed', () => ui(`
-        Boolean(document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('AI questions3'))
+        Boolean(document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('Required AI drafts3'))
       `));
     };
     await alchemi();
@@ -1351,6 +1351,8 @@ async function run() {
       };
     })()`);
     await ui(`(async () => {
+      const originalContains = chrome.permissions.contains.bind(chrome.permissions);
+      chrome.permissions.contains = query => query.origins?.includes('https://api.openai.com/*') ? Promise.resolve(true) : originalContains(query);
       await chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OPENAI_API', model: 'gpt-5-mini' } });
       await chrome.storage.session.set({ 'credentials.openai.session': 'sk-synthetic_fixture_key_only' });
       const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
@@ -1398,7 +1400,7 @@ async function run() {
     await eventually('worker cancelled the API request', () => evaluate(worker, 'globalThis.apiFixtureCancelled === true'));
     assert.deepEqual(await page('[...document.querySelectorAll("form textarea")].map(input => input.value)'), ['', '', '']);
     await fixture('codex-background');
-    await text('Ready to autofill');
+    await text('Ready to draft answers');
     await click('Autofill application');
     await eventually('OpenAI API automatically wrote the general-knowledge draft', () =>
       page('document.getElementById("agent").value.includes("A verified fixture answer")'));
@@ -1406,6 +1408,20 @@ async function run() {
     assert.equal(await page('document.getElementById("optional").value'), '');
     await click('Undo Autofill');
     await eventually('automatic API draft undone', () => page('!document.getElementById("agent").value'));
+    await eventually('select an optional question for an individual API draft', () => ui(`(() => {
+      const field = [...document.querySelectorAll('article')].find(card => card.querySelector('h3')?.textContent === 'What is a database view?');
+      const button = [...(field?.querySelectorAll('button') ?? [])].find(button => button.textContent === 'Generate AI answer');
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    })()`));
+    await click('Draft this answer for review');
+    await text('Review required');
+    assert.equal(await page('document.getElementById("optional").value'), '');
+    await eventually('only the selected optional question was drafted for review', () => ui(`(async () =>
+      Object.values(await chrome.storage.session.get(null)).some(session => session?.status === 'review-required'
+        && session.request.questions.length === 1 && session.request.questions[0].originalQuestion === 'What is a database view?'
+        && session.reviewOnly === true))()`));
     await ui(`(async () => {
       await chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CHATGPT_ASSISTED' } });
       await chrome.storage.session.remove('credentials.openai.session');
@@ -2168,8 +2184,30 @@ async function run() {
   await proposal('Name', 'Fixture Alpha Candidate');
   await eventually('invalid LinkedIn proposal', () => card('LinkedIn Profile',
     '(card) => card.textContent.includes("This points to a job application") && !card.textContent.includes("Include in autofill")'));
+  await eventually('Ashby autofill count matches selected fields and excludes optional AI drafts', () => ui(`
+    document.querySelector('[aria-label="Autofill summary"]')?.textContent === 'Detected6Selected to fill2Filled0Required AI drafts1'
+      && document.querySelector('button[aria-label="Autofill application"]')?.textContent === 'Autofill 2 fields'
+  `));
+  await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CODEX_LOCAL' } })`);
+  await text('Pair the Codex bridge in Settings');
+  await eventually('optional Ashby question opens the Codex draft controls', () => card('Describe a project you delivered.', `card => {
+    const button = [...card.querySelectorAll('button')].find(button => button.textContent === 'Generate AI answer');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  }`));
+  await eventually('optional draft waits for Codex pairing', () => ui(`
+    [...document.querySelectorAll('button')].some(button => button.textContent === 'Draft this answer for review' && button.disabled)
+  `));
+  await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CHATGPT_ASSISTED' } })`);
+  await eventually('ChatGPT provider restored', () => ui(`
+    document.querySelector('[aria-labelledby="ai-answers-heading"] span')?.textContent === 'ChatGPT'
+  `));
   await click('Autofill application');
   await text('Waiting for ChatGPT transfer');
+  const ashbyPrompt = await eventually('Ashby batch prompt', readPrompt);
+  assert.deepEqual(JSON.parse(ashbyPrompt.slice(ashbyPrompt.indexOf('\n\n{') + 2)).questions.map(({ question }) => question),
+    ['What is a registered agent and why is it important?']);
   assert.deepEqual(await page(`['#applicant-name','#applicant-email','#applicant-linkedin'].map(id => document.querySelector(id).value)`),
     ['Fixture Alpha Candidate', 'candidate@example.test', '']);
   await click('Undo Autofill');

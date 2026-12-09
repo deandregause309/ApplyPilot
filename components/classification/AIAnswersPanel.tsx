@@ -19,7 +19,7 @@ import { traceAutofill } from '../../lib/messaging/AutofillTrace';
 export interface AIReviewItem { fieldId: string; label: string; answer: string; approved: boolean; canApprove: boolean; filled: boolean }
 
 export function AIAnswersPanel({ current, windowId, startBatch, disabled, proposals, stageAnswers, approveAll, reviewFields, target, trackPreparation, onPhase,
-  onProvider, openSettings }: {
+  openSettings }: {
   current: CurrentApplication;
   windowId: number;
   startBatch?: string;
@@ -31,7 +31,6 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
   target?: { id: string; token: string };
   trackPreparation?: TrackPreparation;
   onPhase: (phase: AutofillPhase) => void;
-  onProvider: (provider: GenerationProvider) => void;
   openSettings: () => void;
 }) {
   const { tabId, profile } = current;
@@ -70,7 +69,6 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
   }, [tabId, profileId]);
 
   useEffect(() => {
-    onProvider(providerType);
     if (!loaded) return;
     let revision = 0;
     function refresh() {
@@ -85,7 +83,7 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
     window.addEventListener('focus', refresh);
     refresh();
     return () => { revision++; unsubscribe(); window.removeEventListener('focus', refresh); };
-  }, [loaded, onProvider, providerType]);
+  }, [loaded, providerType]);
 
   const request = stored?.request;
   const pending = stored && ['prompt-ready', 'awaiting-response', 'generating', 'response-ready', 'applying'].includes(stored.status);
@@ -102,8 +100,10 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
   const focused = target && target.token !== usedTarget ? target.id : undefined;
   const overrides = focused ? [...regenerate, focused] : regenerate;
   const requiredQuestions = requiredGenerationQuestions(current);
-  const questions = provider.type !== 'CHATGPT_ASSISTED' && !focused ? requiredQuestions : generationQuestions(current, overrides);
+  const questions = manual ? generationQuestions(current, overrides) : focused ?
+    generationQuestions(current, [focused]).filter(({ id }) => id === focused) : requiredQuestions;
   const selected = questions.filter(({ id }, index) => focused ? id === focused : selection[id] ?? index < maxGenerationQuestions);
+  const focusedQuestion = !manual && focused ? selected[0] : undefined;
   const defaults = new Set(generationQuestions(current).map(({ id }) => id));
   const resolved = provider.type === 'CHATGPT_ASSISTED' ?
     generationQuestions(current, current.plan?.entries.map(({ fieldId }) => fieldId) ?? []).filter(({ id }) => !defaults.has(id)) : [];
@@ -112,10 +112,11 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
   const available = proposals.filter(({ canApprove }) => canApprove).length;
   const showReview = reviewing ?? (manual && available > 0);
   const needs = activeSession?.answers.filter((answer) => answer.status === 'needs_information') ?? [];
+  const providerReady = manual || connection?.provider === providerType && connection.ready;
   const status = verifying ? 'Verifying fields…' : applying ? 'Filling AI answers…' : generating ? 'Generating AI answers…' :
     working ? 'Working…' : !loaded ? 'Restoring request…' : !session ?
     (manual && stored?.request.preferences.provider === providerType ? 'Application, profile, or document context changed. Prepare a new prompt.' :
-      questions.length ? 'Ready to autofill' : 'No eligible unanswered questions') :
+      questions.length ? providerReady ? 'Ready to draft answers' : 'Connect your AI provider to draft answers' : 'No eligible unanswered questions') :
     session.status === 'completed' ? 'AI answers verified' : session.status === 'response-ready' ? 'Validating answers…' :
     session.status === 'failed' ? 'Generation failed' :
     session.status === 'prompt-ready' ? (provider.type === 'CHATGPT_ASSISTED' ? 'Prompt ready' : 'Preparing AI request…') :
@@ -162,16 +163,18 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
     const fieldIds = candidates.map(({ fieldId }) => fieldId);
     traceAutofill('AI_QUESTIONS_COLLECTED', { tabId, fieldIds, count: fieldIds.length });
     const selectedProvider = preferences.provider === 'CODEX_LOCAL' ? codexLocal : preferences.provider === 'OPENAI_API' ? openAI : chatGpt;
+    if (selectedProvider !== chatGpt && connection?.provider === preferences.provider && !connection.ready) return;
     setStep('PREPARING_PROMPT');
     const request = selectedProvider.prepare(current, candidates.map(({ id }) => id), preferences, notes, excluded,
-      { regenerate: batch ? [] : overrides, references });
+      { regenerate: batch ? [] : selectedProvider === chatGpt ? overrides : focused ? [focused] : [], references });
     if (!request) throw new Error('Select eligible questions from this application and try again.');
     const trace = { tabId, requestId: request.requestId, fieldIds, count: fieldIds.length, provider: selectedProvider.type };
     traceAutofill('AI_PROVIDER_SELECTED', trace);
     if (!session && pending && stored.request.preferences.provider !== 'CHATGPT_ASSISTED') {
       await apiCommand('cancel', stored.request.requestId);
     }
-    await store({ ...startGeneration(request), ...(selectedProvider !== chatGpt && { windowId }) });
+    await store({ ...startGeneration(request), ...(selectedProvider !== chatGpt && { windowId, ...(!batch && { reviewOnly: true }) }) });
+    if (!batch && selectedProvider !== chatGpt && target) setUsedTarget(target.token);
     traceAutofill('AI_REQUEST_PREPARED', trace);
     void trackPreparation?.('AI_GENERATION_STARTED', `generation:${request.requestId}`, (record) => {
       if (record.answers.some(({ requestId }) => requestId === request.requestId)) return false;
@@ -350,6 +353,15 @@ export function AIAnswersPanel({ current, windowId, startBatch, disabled, propos
         }} />{section}
       </label>)}</div>
     </details>}
+    {focusedQuestion && <div className="space-y-2 border-t border-slate-200 pt-2">
+      <p className="font-medium">{focusedQuestion.originalQuestion}</p>
+      <label className="block">Additional applicant facts for this request
+        <textarea className={inputClass} rows={2} maxLength={maxApplicantNotesLength} value={notes}
+          onChange={(event) => setNotes(event.currentTarget.value)} />
+      </label>
+      <button type="button" className={secondaryButton} disabled={blocked || Boolean(activeSession && pending) || !providerReady}
+        onClick={() => void run(prepare)}>Draft this answer for review</button>
+    </div>}
     <div className="flex flex-wrap gap-2">
       {manual && questions.length > 0 && <button type="button" className={secondaryButton} disabled={blocked || !selected.length || selected.length > maxGenerationQuestions}
         onClick={() => void run(prepare)}>{activeSession ? 'Regenerate Selected' : 'Generate AI Answers'}</button>}

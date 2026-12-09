@@ -22,6 +22,8 @@ On **Autofill application**, Codex Local generates answers in the background and
 
 Codex Local is the default for an unconfigured installation. ApplyPilot reports a missing bridge or pairing in Autofill and keeps profile autofill available. Existing explicit provider choices are kept. **OpenAI API** uses the same background fill and review policy with a project key, model and access. To use manual transfer, explicitly choose **ChatGPT Assisted** in Settings, copy the prompt, and use **Import AI Response** for the reply. A changed applicant, application or relevant résumé invalidates the request. Changes to individual fields leave the unaffected answers available.
 
+**Selected to fill** counts the fields included in the next autofill. **Required AI drafts** counts eligible required questions still missing drafts. To request a draft for an optional question with Codex Local or OpenAI API, open the field under **Needs attention**, choose **Generate AI answer**, and select **Draft this answer for review**. Add factual details as needed, then review the draft before filling it.
+
 In **Profiles → Saved Answers**, approve reusable answers and choose a scope. Exact and normalized automatic reuse can be enabled in **Settings**. Similar suggestions always require review. Check the original answer and employer scope before reusing it.
 
 ## Track applications
