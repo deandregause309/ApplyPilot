@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Simulated Lever application</title>
+<!-- Synthetic local test fixture. -->
+<link rel="canonical" href="https://jobs.lever.co/fixture/01234567-89ab-cdef-0123-456789abcdef">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"JobPosting","title":"Fixture Lever Engineer",
+"hiringOrganization":{"name":"Fixture Lever Careers"},"jobLocation":{"address":{"addressLocality":"London","addressCountry":"United Kingdom"}},
+"employmentType":"FULL_TIME","department":"Engineering","team":"Platform","jobLocationType":"TELECOMMUTE"}
+</script>
+<main>
+  <div class="posting-headline"><h2>Fixture Lever Engineer</h2></div>
+  <form aria-label="Newsletter"><label>Email <input id="outside" type="email"></label></form>
+  <form id="application-form">
+    <label>Full name <input name="name" id="full-name" autocomplete="name" required></label>
+    <label>Email <input name="email" id="email" type="email" required></label>
+    <label>Phone <input name="phone" id="phone" type="tel"></label>
+    <label>Current company <input name="org" id="org"></label>
+    <label for="location">Current location</label>
+    <input name="location" id="location" role="combobox" aria-autocomplete="list" aria-controls="locations" aria-expanded="false">
+    <div id="locations" role="listbox" hidden></div>
+    <label>Resume/CV <input name="resume" id="resume" type="file" required accept=".pdf,.docx" data-max-file-size="100000000"></label>
+    <fieldset>
+      <legend>Links</legend>
+      <label>LinkedIn URL <input name="urls[LinkedIn]" id="linkedin" type="url"></label>
+      <label>GitHub URL <input name="urls[GitHub]" id="github" type="url"></label>
+      <label>GitLab URL <input name="urls[GitLab]" id="gitlab" type="url"></label>
+      <label>Portfolio URL <input name="urls[Portfolio]" id="portfolio" type="url"></label>
+      <label>Personal website <input name="urls[Website]" id="website" type="url"></label>
+      <label>Professional blog URL <input name="urls[Blog]" id="blog" type="url"></label>
+      <label>Other website <input name="urls[Other]" id="other-link" type="url"></label>
+    </fieldset>
+    <section class="application-additional">
+      <h3>Additional information</h3>
+      <textarea id="comments" name="comments" maxlength="160"></textarea>
+    </section>
+    <label>Cover letter <textarea id="cover-text" maxlength="60"></textarea></label>
+    <label>Cover letter attachment <input id="cover-file" type="file"></label>
+    <section aria-label="Project questions">
+      <div class="application-question" data-question>
+        <div class="application-label">How many years of database migration experience have you had?</div>
+        <div><input id="migration" name="cards[0][0]" type="number" required></div>
+      </div>
+      <label>Which project type do you prefer?
+        <select id="project" name="cards[0][1]" required>
+          <option value="">Choose an option</option><option disabled>Legacy</option><option>Infrastructure</option>
+        </select>
+      </label>
+      <label hidden id="follow-up">Describe a relevant project <textarea id="follow-up-answer"></textarea></label>
+      <fieldset><legend>Which languages have you used professionally?</legend>
+        <label><input type="checkbox" name="cards[0][2][]" value="Rust">Rust</label>
+        <label><input type="checkbox" name="cards[0][2][]" value="TypeScript">TypeScript</label>
+      </fieldset>
+      <fieldset><legend>Are you authorized to work in the United Kingdom?</legend>
+        <label><input type="radio" name="cards[0][3]" value="Yes" required>Yes</label>
+        <label><input type="radio" name="cards[0][3]" value="No">No</label>
+      </fieldset>
+    </section>
+    <fieldset class="eeo-questions">
+      <legend>Voluntary self-identification</legend>
+      <label>Gender <select id="gender"><option></option><option>Decline to answer</option></select></label>
+    </fieldset>
+    <label>Yes, this employer can contact me about future job opportunities <input id="privacy" type="checkbox" required></label>
+    <button type="submit">Submit application</button>
+  </form>
+</main>
+<script>
+const form = document.querySelector('#application-form');
+const input = document.querySelector('#location');
+const options = document.querySelector('#locations');
+let timer;
+const fixture = window.leverFixture = { submitted: 0, location: '', rejectEmail: false };
+const close = () => {
+  clearTimeout(timer);
+  options.hidden = true;
+  options.replaceChildren();
+  input.setAttribute('aria-expanded', 'false');
+};
+const open = () => {
+  clearTimeout(timer);
+  options.hidden = false;
+  options.replaceChildren();
+  input.setAttribute('aria-expanded', 'true');
+  if (!input.value) return;
+  timer = setTimeout(() => {
+    for (const label of ['Oakland, Iowa, United States', 'Oakland, California, United States']) {
+      const option = document.createElement('div');
+      option.role = 'option';
+      option.tabIndex = 0;
+      option.textContent = label;
+      option.addEventListener('click', () => {
+        input.value = fixture.location = label;
+        close();
+      });
+      options.append(option);
+    }
+  }, location.search === '?slow=1' ? 3000 : 90);
+};
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown') open();
+  if (event.key === 'Escape') close();
+});
+input.addEventListener('input', open);
+document.querySelector('#email').addEventListener('input', (event) => {
+  if (fixture.rejectEmail) {
+    event.target.value = '';
+    event.target.setAttribute('aria-invalid', 'true');
+  } else event.target.removeAttribute('aria-invalid');
+});
+document.querySelector('#project').addEventListener('change', (event) => {
+  const followUp = document.querySelector('#follow-up');
+  followUp.hidden = !event.target.value;
+  followUp.querySelector('textarea').required = !followUp.hidden;
+});
+form.addEventListener('submit', (event) => { event.preventDefault(); fixture.submitted++; });
+</script>

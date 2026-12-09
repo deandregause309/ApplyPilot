@@ -1,6 +1,6 @@
 import type { Confidence, Locator, ScannedField } from './field';
 import type { PlatformDetection } from './platform';
-import type { AdapterStatus } from './ats';
+import type { AdapterStatus, JobMetadata, JobTextMetadata } from './ats';
 
 export const maxFields = 400;
 export const scanSchemaVersion = 2;
@@ -20,6 +20,7 @@ export interface ApplicationDetection {
   confidence: Confidence;
   title: string | null;
   company: string | null;
+  location?: string | null;
   url: string | null;
 }
 
@@ -31,6 +32,9 @@ export interface ScanResult {
   application: ApplicationDetection;
   platform: PlatformDetection;
   adapter?: AdapterStatus;
+  /** Older Phase 8 content scripts may still send prose inside job during a reload. */
+  job?: JobMetadata & JobTextMetadata;
+  jobContext?: JobTextMetadata;
   mappingScope?: string;
   frames: ScanFrame[];
   sections: ScanSection[];

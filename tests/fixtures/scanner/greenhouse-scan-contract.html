@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Scanner contract fixture</title>
+<script type="application/ld+json">
+{
+  "@type": "JobPosting",
+  "title": "Fixture Engineer",
+  "hiringOrganization": {"name": "Fixture Employer", "description": "<p>Builds developer tools.</p>"},
+  "description": "<p>Build and maintain internal tools.</p>",
+  "qualifications": "<ul><li>Automated testing experience</li></ul>"
+}
+</script>
+<main>
+  <h1>Job application</h1>
+  <div class="job__description"><p>Visible posting description.</p></div>
+  <form id="application-form">
+    <label for="first_name">First name</label>
+    <input id="first_name" required>
+    <label for="last_name">Last name</label>
+    <input id="last_name" required>
+    <label for="email">Email</label>
+    <input id="email" type="email" required>
+    <label for="project">Describe a project you owned. Include the problem, the decisions you made, and the results.</label>
+    <textarea id="project" required></textarea>
+    <button type="submit">Submit application</button>
+  </form>
+</main>
+</html>

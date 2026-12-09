@@ -3,6 +3,9 @@ import { profileCompleteness } from '../../lib/profiles/completeness';
 import { emptyEducation, emptyEmployment, emptyProfile, emptySavedAnswer, type ApplicantProfile, type ProfileCollection } from '../../models/profile';
 import { createProfileRepository, decodeProfileImport } from '../../lib/profiles/repository';
 import { parseProfileCollection, validateProfile } from '../../lib/profiles/validation';
+import { profileContextRevision } from '../../models/profile';
+import { reviewSavedAnswer } from '../../core/classification/SavedAnswerContext';
+import { decodeSavedAnswers, encodeSavedAnswers } from '../../lib/profiles/answer-transfer';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 const profileData = (name = 'Engineering') => ({ ...emptyProfile(), name });
@@ -40,6 +43,73 @@ function first(collection: ProfileCollection): ApplicantProfile {
   if (!profile) throw new Error('Expected a profile in the collection');
   return profile;
 }
+describe('saved answer library storage', () => {
+  async function library() {
+    const { repo, area } = setup();
+    const profile = first(await repo.create(profileData()));
+    const answer = reviewSavedAnswer({
+      ...emptySavedAnswer(), question: 'Describe your React experience.', answer: 'I built a React dashboard.',
+    }, profile, 'none', 'MANUAL', 'PROFILE_SPECIFIC', true, timestamp);
+    return { repo, area, profile, answer };
+  }
+
+  it('persists a manual answer, handles duplicates explicitly, invalidates edits, and archives, restores and deletes', async () => {
+    const { repo, area, profile, answer } = await library();
+    const created = first(await repo.saveAnswers(profile.id, profile.updatedAt, [answer]));
+    expect(await createProfileRepository(area).getAnswer(profile.id, answer.id)).toMatchObject({
+      answer: answer.answer, library: { approved: true, profileId: profile.id },
+    });
+    expect(await repo.listAnswers(profile.id, 'dashboard', 'FRAMEWORK_EXPERIENCE')).toHaveLength(1);
+    expect(profileContextRevision(created)).toBe(profileContextRevision(profile));
+    const alternative = { ...answer, id: crypto.randomUUID(), question: 'Describe your React experience', answer: 'I tested React components.' };
+    await expect(repo.saveAnswers(profile.id, created.updatedAt, [alternative])).rejects.toThrow(/related saved answer/);
+    const withAlternative = first(await repo.saveAnswers(profile.id, created.updatedAt, [alternative], 'alternative'));
+    const edited = first(await repo.saveAnswers(profile.id, withAlternative.updatedAt, [{ ...answer, answer: 'I maintained a React dashboard.' }], 'update'));
+    expect(edited.savedAnswers[0]?.library).toMatchObject({ approved: false, reviewedAt: '' });
+    const disabled = first(await repo.changeAnswer(profile.id, answer.id, edited.updatedAt, 'disable'));
+    expect(disabled.savedAnswers[0]?.library?.enabled).toBe(false);
+    const archived = first(await repo.changeAnswer(profile.id, answer.id, disabled.updatedAt, 'archive'));
+    expect(archived.savedAnswers[0]?.library?.archived).toBe(true);
+    const restored = first(await repo.changeAnswer(profile.id, answer.id, archived.updatedAt, 'restore'));
+    expect(restored.savedAnswers[0]?.library?.archived).toBe(false);
+    expect(first(await repo.changeAnswer(profile.id, answer.id, restored.updatedAt, 'delete')).savedAnswers.map(({ id }) => id)).toEqual([alternative.id]);
+  });
+
+  it('round trips versioned data, rejects invalid, duplicate and cross-profile imports, and requires review', async () => {
+    const { repo, profile, answer } = await library();
+    let saved = first(await repo.saveAnswers(profile.id, profile.updatedAt, [answer]));
+    const json = await repo.exportAnswers(profile.id);
+    expect(JSON.parse(json)).toMatchObject({ schemaVersion: 1, profileId: profile.id, answers: [{ id: answer.id }] });
+    expect(json).not.toContain('legalFirstName');
+    expect(() => decodeSavedAnswers('invalid json', profile.id)).toThrow();
+    expect(() => decodeSavedAnswers(json.replace('"schemaVersion": 1', '"schemaVersion": 5'), profile.id)).toThrow();
+    expect(() => decodeSavedAnswers(json, crypto.randomUUID())).toThrow();
+    expect(() => decodeSavedAnswers(json.replaceAll('PROFILE_SPECIFIC', 'INVALID'), profile.id)).toThrow();
+    expect(() => decodeSavedAnswers(encodeSavedAnswers(profile.id, [answer, answer]), profile.id)).toThrow();
+    expect(() => decodeSavedAnswers(encodeSavedAnswers(profile.id, [{ ...answer, question: '' }]), profile.id)).toThrow();
+    await expect(repo.importAnswers(profile.id, saved.updatedAt, json)).rejects.toThrow(/existing answer ID/);
+    saved = first(await repo.changeAnswer(profile.id, answer.id, saved.updatedAt, 'delete'));
+    const restored = first(await repo.importAnswers(profile.id, saved.updatedAt, json));
+    expect(restored.savedAnswers[0]?.library).toMatchObject({ source: 'IMPORTED', approved: false, enabled: false, usageCount: 0 });
+  });
+
+  it('deduplicates automatic AI saves and verified reuse events while preserving alternatives', async () => {
+    const { repo, profile, answer } = await library();
+    const application = { ...answer, library: { ...answer.library!, source: 'AI_GENERATED' as const,
+      scope: 'APPLICATION_SPECIFIC' as const, applicationId: 'fixture-application' } };
+    const created = first(await repo.saveAnswers(profile.id, profile.updatedAt, [application], 'auto', true));
+    const repeated = first(await repo.saveAnswers(profile.id, created.updatedAt, [{ ...application, id: crypto.randomUUID() }], 'auto', true));
+    expect(repeated.savedAnswers).toHaveLength(1);
+    const version = repeated.savedAnswers[0]!.updatedAt;
+    const event = { answerId: answer.id, answerRevision: version, eventId: 'session.field' };
+    await Promise.all([repo.markAnswersUsed(profile.id, [event]), repo.markAnswersUsed(profile.id, [event])]);
+    await repo.markAnswersUsed(profile.id, [{ ...event, answerRevision: 'stale', eventId: 'stale.field' }]);
+    expect(await repo.getAnswer(profile.id, answer.id)).toMatchObject({ lastUsedAt: timestamp, library: { usageCount: 1 } });
+    expect((await repo.get(profile.id))?.updatedAt).toBe(repeated.updatedAt);
+    const protectedAnswer = { ...application, id: crypto.randomUUID(), question: 'Enter your social security number' };
+    await expect(repo.saveAnswers(profile.id, repeated.updatedAt, [protectedAnswer], 'alternative')).rejects.toThrow(/cannot be saved/);
+  });
+});
 
 describe('profile repository', () => {
   it('creates incomplete profiles with UUIDs, timestamps, and a single active profile', async () => {

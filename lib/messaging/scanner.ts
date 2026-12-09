@@ -1,6 +1,6 @@
 import { fieldTypes } from '../../models/field';
 import { maxFields, scanSchemaVersion, type ScanResult } from '../../models/scanner';
-import { adapterCapabilities, adapterLayouts, isAdapterPreferences, type AdapterPreferences } from '../../models/ats';
+import { adapterCapabilities, adapterIds, adapterLayouts, isAdapterPreferences, jobMetadataKeys, jobMetadataSources, jobTextKeys, jobTextLimit, type AdapterPreferences } from '../../models/ats';
 
 export type ScanAction = { action: 'scan' | 'latest' | 'clear' | 'remove-highlight' } |
   { action: 'automatic'; enabled: boolean } |
@@ -9,7 +9,9 @@ export type ScanRequest = ScanAction & {
   type: 'applypilot/scanner-request'; requestId: string; tabId: number; windowId: number;
 };
 export type ScanCommand = ScanAction & { type: 'applypilot/scanner-command'; requestId: string; preferences?: AdapterPreferences };
-export type ScanIssue = 'restricted' | 'permission' | 'tab-changed' | 'timeout' | 'stale' | 'not-visible' | 'failed';
+const issues = ['restricted', 'insecure-page', 'permission', 'tab-changed', 'timeout', 'stale', 'not-visible', 'failed', 'reconnect',
+  'invalid-response', 'scan-execution', 'content-unavailable'] as const;
+export type ScanIssue = (typeof issues)[number];
 export interface ScanReply {
   type: 'applypilot/scanner-reply';
   requestId: string;
@@ -17,11 +19,12 @@ export interface ScanReply {
   state: ScanState | null;
   issue: ScanIssue | null;
 }
-export interface ScanState { pageId: string; auto: boolean; latest: ScanResult | null }
-export interface ScanCommandReply extends ScanState { type: 'applypilot/scanner-state'; requestId: string; issue: ScanIssue | null }
+export interface ScanState { pageId: string; auto: boolean; latest: ScanResult | null; pageUrl?: string }
+export interface ScanCommandReply extends ScanState {
+  type: 'applypilot/scanner-state'; requestId: string; issue: ScanIssue | null; executionProtocol?: number;
+}
 export interface ScanUpdate { type: 'applypilot/scanner-update'; pageId: string }
 
-const issues = ['restricted', 'permission', 'tab-changed', 'timeout', 'stale', 'not-visible', 'failed'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isId = (value: unknown): value is string => typeof value === 'string' && uuid.test(value);
 function object(value: unknown): value is Record<string, unknown> {
@@ -54,19 +57,30 @@ export function isScanUpdate(value: unknown): value is ScanUpdate {
 function adapterStatus(value: unknown) {
   const strings = (items: unknown) => Array.isArray(items) && items.length < 20 &&
     items.every((item: unknown) => typeof item === 'string' && item.length <= 240);
-  return object(value) && (value.id === 'generic' || value.id === 'greenhouse') &&
+  return object(value) && adapterIds.some((id) => id === value.id) &&
     typeof value.version === 'string' && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value.version) &&
     adapterLayouts.some((layout) => layout === value.layout) && Array.isArray(value.capabilities) &&
     value.capabilities.every((item: unknown) => adapterCapabilities.some((capability) => capability === item)) &&
     strings(value.evidence) && strings(value.warnings) && typeof value.durationMs === 'number' &&
     Number.isFinite(value.durationMs) && value.durationMs >= 0;
 }
-function scanState(value: unknown): value is ScanState {
-  if (!object(value) || !isId(value.pageId) || typeof value.auto !== 'boolean') return false;
+function jobMetadata(value: unknown, keys: readonly string[]) {
+  return object(value) && Object.entries(value).every(([key, item]) =>
+    keys.includes(key) && object(item) &&
+    typeof item.value === 'string' && item.value.length <= (jobTextKeys.some((textKey) => textKey === key) ? jobTextLimit : 600) &&
+    jobMetadataSources.some((source) => source === item.source) &&
+    (item.confidence === 'medium' || item.confidence === 'high'));
+}
+const compatibleJobKeys = [...jobMetadataKeys, ...jobTextKeys];
+export function isScanState(value: unknown): value is ScanState {
+  if (!object(value) || !isId(value.pageId) || typeof value.auto !== 'boolean' ||
+    (value.pageUrl !== undefined && (typeof value.pageUrl !== 'string' || value.pageUrl.length > 2000))) return false;
   const { latest } = value;
   return latest === null || (object(latest) && latest.schemaVersion === scanSchemaVersion && isId(latest.id) &&
     typeof latest.scannedAt === 'string' && typeof latest.durationMs === 'number' &&
     (latest.adapter === undefined || adapterStatus(latest.adapter)) &&
+    (latest.job === undefined || jobMetadata(latest.job, compatibleJobKeys)) &&
+    (latest.jobContext === undefined || jobMetadata(latest.jobContext, jobTextKeys)) &&
     (latest.mappingScope === undefined || typeof latest.mappingScope === 'string' && latest.mappingScope.length <= 1400) &&
     object(latest.application) && object(latest.platform) && object(latest.counts) &&
     Array.isArray(latest.frames) && Array.isArray(latest.warnings) && Array.isArray(latest.sections) &&
@@ -75,17 +89,26 @@ function scanState(value: unknown): value is ScanState {
       typeof field.tagName === 'string' && typeof field.visible === 'boolean' &&
       (field.section === null || typeof field.section === 'string') &&
       (field.confidence === 1 || field.confidence === 0.75 || field.confidence === 0.5) &&
+      (field.multiline === undefined || (field.multiline === true && (field.type === 'textarea' || field.type === 'editable'))) &&
+      (field.file === undefined || field.type === 'file' && object(field.file) && typeof field.file.native === 'boolean' &&
+        typeof field.file.multiple === 'boolean' && (field.file.maxBytes === undefined ||
+          typeof field.file.maxBytes === 'number' && Number.isSafeInteger(field.file.maxBytes) && field.file.maxBytes > 0)) &&
+      (field.instructions === undefined || typeof field.instructions === 'string') &&
+      (field.invalid === undefined || field.invalid === true) &&
       fieldTypes.some((type) => type === field.type) && Array.isArray(field.locators) &&
       Array.isArray(field.options) && Array.isArray(field.warnings) && object(field.constraints)));
 }
 function issue(value: unknown) {
   return value === null || issues.some((item) => item === value);
 }
-export function isScanCommandReply(value: unknown): value is ScanCommandReply {
+export function isScanCommandEnvelope(value: unknown): value is Pick<ScanCommandReply, 'type' | 'requestId' | 'executionProtocol'> {
   return object(value) && value.type === 'applypilot/scanner-state' && isId(value.requestId) &&
-    issue(value.issue) && scanState(value);
+    (value.executionProtocol === undefined || typeof value.executionProtocol === 'number' && Number.isSafeInteger(value.executionProtocol));
+}
+export function isScanCommandReply(value: unknown): value is ScanCommandReply {
+  return object(value) && issue(value.issue) && isScanCommandEnvelope(value) && isScanState(value);
 }
 export function isScanReply(value: unknown): value is ScanReply {
   return object(value) && value.type === 'applypilot/scanner-reply' && isId(value.requestId) &&
-    browserId(value.tabId) && issue(value.issue) && (value.state === null || scanState(value.state));
+    browserId(value.tabId) && issue(value.issue) && (value.state === null || isScanState(value.state));
 }

@@ -1,6 +1,8 @@
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'wxt';
 import { createChromeDevRunner } from './scripts/chrome-dev-runner';
+import { readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 const devHost = '127.0.0.1';
 const devPort = 3000;
@@ -12,6 +14,16 @@ export default defineConfig({
     server: { host: devHost, port: devPort, origin: `http://${devHost}:${devPort}`, strictPort: true },
   },
   hooks: {
+    'build:publicAssets': async (_, files) => {
+      const pdf = resolve('node_modules/pdfjs-dist');
+      files.push({ absoluteSrc: resolve(pdf, 'legacy/build/pdf.worker.min.mjs'), relativeDest: 'pdf/pdf.worker.min.mjs' });
+      files.push({ absoluteSrc: resolve(pdf, 'LICENSE'), relativeDest: 'pdf/LICENSE' });
+      for (const directory of ['cmaps', 'standard_fonts']) {
+        for (const name of await readdir(resolve(pdf, directory))) {
+          files.push({ absoluteSrc: resolve(pdf, directory, name), relativeDest: `pdf/${directory}/${name}` });
+        }
+      }
+    },
     'server:created': (wxt) => {
       if (wxt.config.browser === 'chrome' && !wxt.config.webExt.config.disabled) {
         wxt.runner = createChromeDevRunner(wxt);
@@ -21,8 +33,9 @@ export default defineConfig({
   manifest: {
     name: 'ApplyPilot',
     description: 'A local workspace for job applications.',
-    minimum_chrome_version: '114',
-    permissions: ['storage', 'activeTab', 'scripting'],
+    minimum_chrome_version: '116',
+    permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications'],
+    optional_host_permissions: ['https://api.openai.com/*', 'http://127.0.0.1/*'],
     action: { default_title: 'Open ApplyPilot' },
   },
   vite: () => ({ plugins: [tailwindcss()] }),

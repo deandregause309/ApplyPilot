@@ -1,39 +1,39 @@
 import { useState } from 'react';
 import { busySession, failedOperation, sanitizedExecutionReport } from '../../lib/execution/ExecutionCoordinator';
-import { issueText, statusText, type ExecutionSession } from '../../models/execution';
+import { adapterHandlerIds, statusText, type ExecutionSession } from '../../models/execution';
 import type { ScanResult } from '../../models/scanner';
 import { inputClass, secondaryButton } from '../profiles/controls';
 
-export function ExecutionReport({ session, scan, stop, undo, rescan, highlight, detailed }: {
-  session: ExecutionSession; scan: ScanResult | null; stop: () => void; undo: () => void; rescan: () => void;
+const deliveryStatus = (acknowledged: boolean | null) => acknowledged === null ? 'Unconfirmed' : acknowledged ? 'Yes' : 'No';
+
+export function ExecutionReport({ session, scan, highlight, detailed }: {
+  session: ExecutionSession; scan: ScanResult | null;
   highlight: (id: string) => void; detailed: boolean;
 }) {
   const [filter, setFilter] = useState('all');
   const [message, setMessage] = useState('');
   const busy = busySession(session);
-  const success = session.results.filter((entry) => entry.status === 'FILLED').length;
-  const correct = session.results.filter((entry) => entry.status === 'ALREADY_CORRECT').length;
-  const failed = session.results.filter(failedOperation).length;
   const remaining = scan?.fields.filter((field) => field.required && field.hasValue === false) ?? [];
-  const canUndo = session.results.some((entry) => entry.undo && !session.restorations.some((item) => item.id === entry.id));
-  const name = {
-    VALIDATING: 'Checking autofill plan', RUNNING: 'Autofill in progress', CANCELLING: 'Stopping autofill',
-    CANCELLED: 'Autofill stopped', COMPLETED: 'Autofill finished', COMPLETED_WITH_ERRORS: 'Autofill finished with issues', FAILED: 'Autofill interrupted',
-    UNDOING: 'Restoring fields', UNDONE: 'Undo finished', PARTIALLY_UNDONE: 'Undo partially completed',
-  }[session.status];
-  return <section aria-labelledby="execution-report" className="mt-4 space-y-3 rounded-xl border border-sky-100 bg-slate-50 p-3 text-sm">
-    <h2 id="execution-report" className="font-semibold" role="status">{name}</h2>
-    <progress className="w-full accent-sky-800" aria-label="Autofill progress" value={session.results.length} max={session.operations.length} />
-    <p>{session.results.length} of {session.operations.length} checked · {success} filled · {correct} already correct · {failed} failed · {session.results.length - success - correct - failed} skipped</p>
-    {session.currentField && busy && <p className="wrap-anywhere text-slate-700">Current field: {session.currentField}</p>}
-    {session.issue && <p role="alert" className="text-rose-800">{issueText[session.issue]}</p>}
-    {busy && session.status !== 'UNDOING' && <button type="button" className={secondaryButton} disabled={session.status === 'CANCELLING'} onClick={stop}>Stop Autofill</button>}
+  const report = sanitizedExecutionReport(session, false);
+  const transfer = report.transfers[0];
+  return <section aria-labelledby="execution-details" className="space-y-2 border-t border-slate-200 pt-2 text-xs">
+    <h3 id="execution-details" className="font-semibold">Execution details</h3>
+    {report.failureCode && <p className="wrap-anywhere">{report.failureCode}</p>}
     {!busy && <>
-      <p>{session.newFields > 0 ? session.newFields + ' new fields detected. Review the new proposals below.' : 'Review the form before submitting it yourself.'}</p>
+      <p>{report.completed} of {report.total} operations returned a result · {report.failed} failed · {report.durationMs ?? 0} ms</p>
+      {report.filesSelected > 0 && <p>{report.filesSelected} file selections · {report.uploadsPending} uploads pending · {report.uploadsConfirmed} uploads confirmed</p>}
+      {transfer && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 wrap-anywhere">
+        <dt>Request ID</dt><dd>{transfer.requestId}</dd>
+        <dt>Command</dt><dd>{transfer.action}</dd>
+        <dt>{report.failureStage ? 'Last confirmed stage at failure' : 'Last confirmed stage'}</dt><dd>{transfer.stage}</dd>
+        <dt>Dispatched to tab</dt><dd>{deliveryStatus(transfer.dispatched)}</dd>
+        <dt>Content acknowledged</dt><dd>{deliveryStatus(transfer.contentAcknowledged)}</dd>
+        <dt>Handler started</dt><dd>{deliveryStatus(transfer.handlerStarted)}</dd>
+        {transfer.code && <><dt>Transport code</dt><dd>{transfer.code}</dd></>}
+        {report.recovery && <><dt>Recovery action</dt><dd>{report.recovery === 'rescan' ? 'Recheck form' : 'Reload panel'}</dd></>}
+      </dl>}
       {scan && <p>Required fields still empty in the latest scan: {remaining.length}</p>}
       <div className="flex flex-wrap gap-2">
-        {canUndo && <button type="button" className={secondaryButton} onClick={undo}>Undo Autofill</button>}
-        <button type="button" className={secondaryButton} onClick={rescan}>Rescan application</button>
         <button type="button" className={secondaryButton} onClick={async () => {
           try {
             await navigator.clipboard.writeText(JSON.stringify(sanitizedExecutionReport(session, detailed), null, 2));
@@ -41,16 +41,16 @@ export function ExecutionReport({ session, scan, stop, undo, rescan, highlight, 
           } catch { setMessage('Could not copy the report.'); }
         }}>Copy execution report</button>
       </div>
-      {canUndo && <p className="text-xs text-slate-600">Undo restores supported fields. Website requests, autosaves, and other effects may persist.</p>}
       {message && <p role="status">{message}</p>}
       <label className="block">Execution results
         <select className={inputClass} value={filter} onChange={(event) => setFilter(event.target.value)}>
-          <option value="all">All operations</option><option value="filled">Filled</option><option value="correct">Already correct</option>
+          <option value="all">All operations</option><option value="filled">Filled</option><option value="files">File attachments</option>
+          <option value="correct">Already correct</option>
           <option value="skipped">Skipped</option><option value="failed">Failed</option>
           <option value="review">Needs review ({session.deferred.filter((field) => field.reason === 'review').length})</option>
           <option value="unsupported">Unsupported ({session.deferred.filter((field) => field.reason === 'unsupported').length})</option>
           <option value="incomplete">Required and incomplete</option>
-          {scan?.adapter?.id === 'greenhouse' && <option value="greenhouse">Greenhouse-specific handlers</option>}
+          {scan?.adapter?.id !== 'generic' && <option value="specialized">Specialized handlers</option>}
         </select>
       </label>
       {filter === 'incomplete' ? <ul className="space-y-2">
@@ -60,8 +60,10 @@ export function ExecutionReport({ session, scan, stop, undo, rescan, highlight, 
         </li>)}
       </ul> : <ul className="space-y-2">
         {session.results.filter((result) => filter === 'all' || filter === 'filled' && result.status === 'FILLED' ||
+          filter === 'files' && session.operations.some(({ id, semantic }) => id === result.id &&
+            (semantic === 'RESUME_UPLOAD' || semantic === 'COVER_LETTER_UPLOAD')) ||
           filter === 'correct' && result.status === 'ALREADY_CORRECT' || filter === 'failed' && failedOperation(result) ||
-          filter === 'greenhouse' && result.handler?.startsWith('greenhouse-') ||
+          filter === 'specialized' && adapterHandlerIds.some((id) => id === result.handler) ||
           filter === 'review' && result.status === 'SKIPPED_REVIEW_REQUIRED' || filter === 'unsupported' && result.status === 'UNSUPPORTED' ||
           filter === 'skipped' && (result.status.startsWith('SKIPPED') || result.status === 'CANCELLED')).map((result) => {
           const entry = session.operations.find(({ id }) => id === result.id);

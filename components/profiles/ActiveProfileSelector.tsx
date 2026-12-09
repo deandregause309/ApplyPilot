@@ -18,18 +18,18 @@ export function ActiveProfileSelector({ state, onOpenProfiles }: { state: Profil
     }
   }
 
-  return <div className="mt-4">
-    <label htmlFor="active-profile" className="block text-sm font-semibold text-slate-900">Active profile</label>
-    <select id="active-profile" disabled={busy || Boolean(error) || !profiles.length} className={inputClass}
+  return <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2">
+    <label htmlFor="active-profile" className="text-xs font-semibold text-slate-900">Active profile</label>
+    <select id="active-profile" disabled={busy || Boolean(error) || !profiles.length} className={`${inputClass} mt-0 min-w-0 py-1.5`}
       value={collection?.activeProfileId ?? ''} onChange={(event) => void select(event.target.value)}>
       <option value="" disabled>{error ? 'Profiles unavailable' : !collection ? 'Loading profiles…' : profiles.length ? 'Select a profile' : 'No profiles available'}</option>
       {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
     </select>
     {error && <>
-      <p role="alert" className="mt-2 text-sm text-rose-800">{error}</p>
+      <p role="alert" className="col-span-2 mt-2 text-sm text-rose-800">{error}</p>
       <button type="button" className={`mt-2 ${secondaryButton}`} onClick={() => void refresh()}>Retry loading profiles</button>
     </>}
-    {actionError && <p role="alert" className="mt-2 text-sm text-rose-800">{actionError}</p>}
-    {collection && !error && !profiles.length && <button type="button" className={`mt-3 ${secondaryButton}`} onClick={onOpenProfiles}>Create profile</button>}
+    {actionError && <p role="alert" className="col-span-2 mt-2 text-sm text-rose-800">{actionError}</p>}
+    {collection && !error && !profiles.length && <button type="button" className={`${secondaryButton} col-span-2 mt-2 justify-self-start`} onClick={onOpenProfiles}>Create profile</button>}
   </div>;
 }

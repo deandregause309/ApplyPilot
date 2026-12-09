@@ -6,40 +6,69 @@ import type { ScanResult } from '../../models/scanner';
 import { blockedFields } from '../classification/SemanticFieldRegistry';
 import { manualOnly } from './ElementResolver';
 import { adapterFor } from '../ats/AdapterRegistry';
+import { isMultiline, validateFreeText } from '../classification/FreeText';
 import { callingCode } from '../ats/GreenhouseOptions';
+import { isProfessionalUrl, professionalUrlForLabel, professionalUrlWarning } from '../classification/ProfessionalUrl';
+import { aiEligible } from '../classification/ApplicationQuestions';
+import { attachmentCategory } from '../documents/Attachment';
 
 export interface PreparedOperation { operation: FillOperation; row: ExecutionRow; field: ScannedField }
 
 export function approvedOperation(entry: PlanEntry, field: ScannedField, override?: AnswerOverride, phoneCode?: string): PreparedOperation | null {
   const kind = fillKinds.find((candidate) => candidate === entry.operation);
   const reviewed = entry.reviewStatus === 'approved';
+  const ref = { id: field.id, fieldId: field.id, frameId: field.frameId };
+  const row = { ...ref, label: field.label ?? field.question ?? 'Unlabelled field', semantic: entry.semantic, required: field.required };
+  if (kind === 'ATTACH_FILE') {
+    const attachment = entry.attachment;
+    if (!attachment || !field.file?.native || !field.interactable || attachmentCategory(field) !== attachment.category ||
+      entry.status !== 'READY' || entry.validation !== 'valid' || !entry.selected || entry.scanId !== field.scanId ||
+      entry.fieldId !== field.id || entry.frameId !== field.frameId) return null;
+    return { operation: { ...ref, kind, reviewed: true, overwrite: field.hasValue === true, attachment,
+      value: { type: 'document', reference: attachment } }, field, row };
+  }
+  if ((entry.source === 'ai-generated' || entry.source === 'imported') && (!reviewed || !aiEligible(field, entry))) return null;
   if (!kind || !entry.selected || entry.status !== 'READY' || entry.validation !== 'valid' || entry.formatted === null ||
     entry.scanId !== field.scanId || entry.fieldId !== field.id || entry.frameId !== field.frameId ||
-    entry.semantic === 'UNKNOWN' || blockedFields.has(entry.original.semantic) || blockedFields.has(entry.semantic) || manualOnly(field) ||
-    !field.interactable || ((entry.review || entry.classification.sensitive || field.hasValue) && !reviewed) ||
-    (field.hasValue && !override?.overwrite)) return null;
+    (entry.semantic === 'UNKNOWN' && !(field.dropdown && reviewed) && (!isMultiline(field) || !reviewed && entry.source !== 'saved-answer')) ||
+    blockedFields.has(entry.original.semantic) || blockedFields.has(entry.semantic) || manualOnly(field) ||
+    (!field.interactable && !(entry.optionDiscovery && field.visible && field.tagName === 'select' && !field.readOnly)) ||
+    ((entry.review || entry.classification.sensitive || field.hasValue) && !reviewed) ||
+    (field.hasValue && !override?.overwrite && !field.dropdown?.multiple)) return null;
+  if (isMultiline(field) && entry.formatted !== '' && validateFreeText(entry.formatted, field.constraints)) return null;
+  const linkSemantic = professionalUrlForLabel(field.label) ?? (isProfessionalUrl(entry.original.semantic) ? entry.original.semantic : entry.semantic);
+  if (entry.formatted && professionalUrlWarning(entry.formatted, linkSemantic)) return null;
   let value: FillValue;
   if (entry.optionIds.length) {
     if (entry.optionIds.some((id) => !field.options.some((option) => option.id === id && !option.disabled))) return null;
-    value = { type: 'options', ids: entry.optionIds };
+    value = { type: 'options', ids: entry.optionIds, ...(entry.partialOptions ? { partial: true } : {}) };
   } else if (kind === 'SET_CHECKBOX' && typeof entry.raw === 'boolean') {
     value = { type: 'checked', checked: entry.raw };
-  } else if (kind === 'SELECT_CUSTOM_OPTION' && reviewed && field.optionsStatus === 'unresolved' &&
-    (typeof entry.raw === 'string' && entry.raw.length <= 180 ||
-      typeof entry.raw === 'boolean' && entry.classification.category === 'Employment eligibility' && field.adapter?.control === 'associated-combobox')) {
-    value = { type: 'search', answer: typeof entry.raw === 'boolean' ? entry.raw ? 'Yes' : 'No' : entry.raw, semantic: entry.semantic };
+  } else if (['SELECT_CUSTOM_OPTION', 'SELECT_OPTION', 'SELECT_MULTIPLE'].includes(kind) && reviewed &&
+    (entry.optionDiscovery || kind === 'SELECT_CUSTOM_OPTION' && field.optionsStatus === 'deferred')) {
+    const answers = (Array.isArray(entry.raw) ? entry.raw : [entry.raw]).flatMap((item) =>
+      typeof item === 'string' || typeof item === 'number' ? [String(item)] :
+        typeof item === 'boolean' && field.adapter?.control === 'associated-combobox' ? [item ? 'Yes' : 'No'] : []);
+    if (!answers.length || answers.length > 8 || answers.some((item) => !item.length || item.length > 180)) return null;
+    value = { type: 'search', answer: answers[0]!, semantic: entry.semantic, country: entry.optionCountry?.slice(0, 80),
+      ...(answers.length > 1 ? { additional: answers.slice(1) } : {}) };
   } else if (kind.startsWith('SET_') && kind !== 'SET_CHECKBOX' && entry.formatted.length <= 16000) {
     const code = field.adapter?.control === 'telephone' ? callingCode(phoneCode ?? '') : null;
     if (field.adapter?.control === 'telephone' && !code) return null;
-    value = { type: 'text', text: entry.formatted, ...(code ? { expectedCallingCode: code } : {}) };
+    value = { type: 'text', text: entry.formatted, ...(code ? { expectedCallingCode: code } : {}),
+      ...(entry.source === 'ai-generated' ? { documentContextRevision: entry.proposal?.documentRevision ?? '' } : {}),
+      ...(entry.savedAnswerId && entry.savedMatch && entry.savedAnswerRevision ? {
+        savedAnswer: { id: entry.savedAnswerId, match: entry.savedMatch, revision: entry.savedAnswerRevision },
+      } : {}) };
   } else return null;
-  const ref = { id: field.id, fieldId: field.id, frameId: field.frameId };
   return { operation: { ...ref, kind, value, reviewed, overwrite: Boolean(field.hasValue && override?.overwrite && reviewed) },
-    field, row: { ...ref, label: field.label ?? field.question ?? 'Unlabelled field', semantic: entry.semantic, required: field.required } };
+    field, row };
 }
 
 const prerequisites: Record<string, string[]> = {
   STATE: ['COUNTRY'], CITY: ['COUNTRY', 'STATE'],
+  CURRENT_LOCATION: ['COUNTRY', 'STATE'],
+  FIELD_OF_STUDY: ['EDUCATION_DEGREE'],
   EMPLOYMENT_END_DATE: ['EMPLOYMENT_START_DATE', 'CURRENTLY_EMPLOYED'],
   EMPLOYMENT_END_MONTH: ['EMPLOYMENT_START_YEAR', 'EMPLOYMENT_START_MONTH', 'CURRENTLY_EMPLOYED'],
   EMPLOYMENT_END_YEAR: ['EMPLOYMENT_START_YEAR', 'EMPLOYMENT_START_MONTH', 'CURRENTLY_EMPLOYED'],
@@ -50,13 +79,15 @@ const prerequisites: Record<string, string[]> = {
 
 export function orderOperations(operations: PreparedOperation[]) {
   const ordered: PreparedOperation[] = [];
-  const pending = operations.toSorted((left, right) => left.field.order - right.field.order);
+  const pending = operations.toSorted((left, right) => Number(left.operation.kind === 'ATTACH_FILE') -
+    Number(right.operation.kind === 'ATTACH_FILE') || left.field.order - right.field.order);
   while (pending.length) {
     const index = pending.findIndex((item) => {
       const local = prerequisites[item.row.semantic] ?? [];
       const specialized = adapterFor(item.field.adapter?.id).dependencies?.(item.field) ?? [];
       return !pending.some((other) => item.field.frameId === other.field.frameId && item.field.formId === other.field.formId &&
-        (local.includes(other.row.semantic) && item.field.sectionId === other.field.sectionId ||
+        (local.includes(other.row.semantic) && (item.field.sectionId === other.field.sectionId ||
+          ['STATE', 'CITY', 'CURRENT_LOCATION'].includes(item.row.semantic) && Boolean(item.field.formId)) ||
         specialized.includes(other.row.semantic)));
     });
     if (index < 0) return [...ordered, ...pending];

@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkPageConnection } from '../../lib/messaging/page-connection';
 import { isPageConnectionRequest, isPageConnectionResponse, isPagePing } from '../../lib/messaging/protocol';
+import { isSecureApplicationOrigin } from '../../lib/messaging/execution';
 
 describe('message protocol', () => {
+  it('permits execution on HTTPS and explicit loopback origins only', () => {
+    expect(isSecureApplicationOrigin('https://jobs.example.test')).toBe(true);
+    expect(isSecureApplicationOrigin('http://127.0.0.1:3000')).toBe(true);
+    expect(isSecureApplicationOrigin('http://[::1]:3000')).toBe(true);
+    expect(isSecureApplicationOrigin('http://jobs.example.test')).toBe(false);
+    expect(isSecureApplicationOrigin('http://localhost.example.test')).toBe(false);
+    expect(isSecureApplicationOrigin('https://name:password@jobs.example.test')).toBe(false);
+  });
   it('accepts a page check scoped to a real window ID', () => {
     expect(isPageConnectionRequest({ type: 'applypilot/check-page-connection', windowId: 7 })).toBe(true);
   });

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { isScanReply, isScanUpdate, type ScanAction, type ScanIssue, type ScanRequest, type ScanState } from '../../lib/messaging/scanner';
+import { traceScan } from '../../lib/messaging/ScanTrace';
+import { transportError } from '../../lib/messaging/ExecutionTrace';
 
 interface Target { tabId: number; windowId: number }
 
@@ -26,25 +28,34 @@ export function useScanner() {
       current.target?.tabId === target.tabId;
     const requestId = crypto.randomUUID();
     const request: ScanRequest = { type: 'applypilot/scanner-request', ...target, ...operation, requestId };
+    const trace = { requestId, tabId: target.tabId };
+    const start = performance.now();
     if (manual) {
       current.running = true;
       setBusy(true);
       setIssue(null);
     }
     try {
+      traceScan('panel-dispatch', { ...trace, type: request.type });
       const response: unknown = await browser.runtime.sendMessage(request);
       if (!stillCurrent()) return;
       if (!isScanReply(response) || response.requestId !== requestId || response.tabId !== target.tabId) {
-        setIssue('failed');
+        traceScan('panel-validation-failed', { ...trace, code: 'INVALID_SCAN_REPLY', durationMs: performance.now() - start });
+        setIssue('invalid-response');
         return;
       }
+      traceScan('panel-response-validated', { ...trace, type: response.type, pageId: response.state?.pageId,
+        scanId: response.state?.latest?.id, fieldCount: response.state?.latest?.counts.total, code: response.issue ?? undefined,
+        durationMs: performance.now() - start });
       const resolved = response.state ? { ...response.state, ...target } : null;
       setState(resolved);
       if (manual || response.issue) setIssue(response.issue);
       else setIssue((previous) => previous === 'permission' || previous === 'restricted' || previous === 'tab-changed' ? null : previous);
       return resolved;
-    } catch {
-      if (stillCurrent()) setIssue('failed');
+    } catch (error) {
+      const code = transportError(error);
+      traceScan('panel-transport-error', { ...trace, code, durationMs: performance.now() - start }, error);
+      if (stillCurrent()) setIssue(code === 'TARGET_GONE' ? 'tab-changed' : 'reconnect');
     } finally {
       if (manual && stillCurrent()) {
         current.running = false;
@@ -77,7 +88,12 @@ export function useScanner() {
     }
     function select(tabId: number, tabWindow: number) {
       reset({ tabId, windowId: tabWindow });
-      void dispatch({ action: 'latest' });
+      const revision = current.revision;
+      void dispatch({ action: 'latest' }).then((latest) => {
+        if (!disposed && revision === current.revision && !latest?.auto) {
+          void dispatch({ action: 'automatic', enabled: true });
+        }
+      });
     }
     const onActivated: Parameters<typeof browser.tabs.onActivated.addListener>[0] = (info) => {
       if (info.windowId === windowId) select(info.tabId, info.windowId);

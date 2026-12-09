@@ -1,6 +1,7 @@
 import { isSemanticField, semanticFields, type SemanticField } from '../../core/classification/SemanticFieldRegistry';
 import { defaultAnalysisSettings, type AnalysisSettings, type ApprovedMapping, type Classification } from '../../models/classification';
 import { fieldTypes } from '../../models/field';
+import { answerScopes, defaultSavedAnswerPreferences } from '../../models/saved-answer';
 
 export const analysisStorageKey = 'fieldAnalysis';
 export interface AnalysisData { version: 1; settings: AnalysisSettings; mappings: ApprovedMapping[] }
@@ -36,7 +37,15 @@ function readSettings(raw: unknown): AnalysisSettings {
   if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0.5 || threshold > 1 ||
     typeof automatic !== 'boolean' || typeof fuzzy !== 'boolean' || typeof reuseMappings !== 'boolean' ||
     typeof preservePopulated !== 'boolean') throw new Error('Invalid classification preferences.');
-  return { threshold, automatic, fuzzy, reuseMappings, preservePopulated };
+  const saved = { ...defaultSavedAnswerPreferences, ...(own(raw.savedAnswers) ? raw.savedAnswers : {}) };
+  const { enabled, exact, normalized, similar, autoSaveAI, defaultScope, freshnessDays } = saved;
+  if (typeof enabled !== 'boolean' || typeof exact !== 'boolean' || typeof normalized !== 'boolean' ||
+    typeof similar !== 'boolean' || typeof autoSaveAI !== 'boolean' ||
+    !answerScopes.includes(defaultScope) || !Number.isInteger(freshnessDays) || freshnessDays < 1 || freshnessDays > 3650) {
+    throw new Error('Invalid saved answer preferences.');
+  }
+  return { threshold, automatic, fuzzy, reuseMappings, preservePopulated,
+    savedAnswers: { enabled, exact, normalized, similar, autoSaveAI, defaultScope, freshnessDays } };
 }
 
 function readMapping(raw: unknown): ApprovedMapping {
@@ -81,6 +90,13 @@ export function createMappingRepository(storage: Storage, clock = () => new Date
   });
   return {
     read,
+    migrateRetiredPreferences() {
+      return storage.exclusive(async () => {
+        const raw = await storage.read();
+        if (!own(raw) || !own(raw.settings) || !Object.hasOwn(raw.settings, 'mockTextareaAnswers')) return;
+        await storage.write(readAnalysis(raw));
+      });
+    },
     subscribe: storage.subscribe,
     saveSettings(patch: Partial<AnalysisSettings>) { return update((data) => { data.settings = { ...data.settings, ...patch }; }); },
     resetSettings() { return update((data) => { data.settings = { ...defaultAnalysisSettings }; }); },

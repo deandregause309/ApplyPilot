@@ -1,0 +1,92 @@
+import type { AnswerOverride, AutofillPlan, PlanEntry } from '../../models/classification';
+import type { ScannedField } from '../../models/field';
+import type { ScanResult } from '../../models/scanner';
+import { manualOnly } from '../execution/ElementResolver';
+import { referenceContext } from './AliasRegistry';
+import { isMultiline, questionCategory } from './FreeText';
+import { normalizeText } from './TextNormalizer';
+import { traceScan } from '../../lib/messaging/ScanTrace';
+
+export const questionId = (fieldId: string) => fieldId;
+export const applicationId = (scan: ScanResult, pageId: string) => JSON.stringify([
+  pageId, scan.application.url, scan.platform.id, scan.mappingScope, scan.job?.postingId?.value,
+  ...(!scan.mappingScope && !scan.job?.postingId ? [scan.application.title, scan.application.company] : []),
+]);
+
+export function questionText(field: ScannedField) {
+  const question = field.question ?? field.label ?? field.accessibleName;
+  return [question, field.accessibleDescription, field.instructions].filter((text, index, values) => text && values.indexOf(text) === index).join('\n');
+}
+
+export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
+  const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
+  return isMultiline(field) && field.visible && field.interactable && !field.disabled && !field.readOnly &&
+    field.hasValue === false && !field.invalid && !field.adapter?.invalid && !manualOnly(field) &&
+    !entry?.original.sensitive && !entry?.classification.sensitive &&
+    entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&
+    !referenceContext.test(text) && !/\b(eligibility|work authori[sz]ation|sponsor(?:ship)?|visa|work permit|medical (?:history|condition)|health condition|criminal|salary|compensation|date of birth|years? (?:old|of age)|email address|phone number|(?:home|street|mailing) address|postal code|first name|last name|full name|permission|signature|identification|disclose|disclosure)\b/.test(text) &&
+    field.labelSource !== 'unknown' && field.labelSource !== 'attribute' && Boolean(questionText(field));
+}
+
+export function questionRevision(field: ScannedField) {
+  return JSON.stringify([field.frameId, field.formId, field.sectionId, field.type, field.tagName, field.role,
+    field.name, field.htmlId, field.label, field.question, field.accessibleName, field.accessibleDescription,
+    field.instructions, field.required, Object.entries(field.constraints).sort(([a], [b]) => a.localeCompare(b))]);
+}
+
+export interface ApplicationQuestion {
+  id: string;
+  fieldId: string;
+  frameId: string;
+  text: string;
+  originalQuestion: string;
+  helperText?: string;
+  instructions?: string;
+  category: ReturnType<typeof questionCategory>;
+  required: boolean;
+  constraints: ScannedField['constraints'];
+  section: string | null;
+  status: PlanEntry['status'] | 'unanswered';
+  approvedAnswer?: string;
+  aiEligible: boolean;
+  hasValue: boolean;
+  revision: string;
+}
+
+export function collectApplicationQuestions(scan: ScanResult, plan?: AutofillPlan): ApplicationQuestion[] {
+  if (plan && plan.scope.scanId !== scan.id) return [];
+  const entries = new Map(plan?.entries.map((entry) => [entry.fieldId, entry]));
+  const frames = new Set(scan.frames.filter(({ access }) => access === 'accessible').map(({ id }) => id));
+  return scan.fields.flatMap((field) => {
+    if (field.scanId !== scan.id || !frames.has(field.frameId) || !isMultiline(field) ||
+      !field.visible || !field.interactable || field.disabled || field.readOnly || field.hasValue !== false) return [];
+    try {
+      const entry = entries.get(field.id);
+      const text = questionText(field);
+      if (!text || manualOnly(field)) return [];
+      return [{
+        id: questionId(field.id), fieldId: field.id, frameId: field.frameId, text, category: questionCategory(text),
+        originalQuestion: field.question ?? field.label ?? field.accessibleName ?? text,
+        helperText: field.accessibleDescription ?? undefined,
+        instructions: field.instructions, required: field.required, constraints: field.constraints,
+        section: field.section, status: entry?.status ?? 'unanswered',
+        approvedAnswer: entry?.reviewStatus === 'approved' ? entry.formatted ?? undefined : undefined,
+        aiEligible: aiEligible(field, entry), hasValue: field.hasValue, revision: questionRevision(field),
+      }];
+    } catch (error) {
+      traceScan('question-collection-failed', { scanId: scan.id, frameId: field.frameId }, error);
+      return [];
+    }
+  });
+}
+
+export function scopedOverride(override: AnswerOverride | undefined, field: ScannedField, appId: string, profileId: string | null,
+  profileRevision: string | null, documentRevision?: string) {
+  const proposal = override?.proposal;
+  if (proposal && (proposal.questionId !== questionId(field.id) || proposal.fieldId !== field.id ||
+    proposal.applicationId !== appId || proposal.profileId !== profileId)) return undefined;
+  if ((override?.source === 'imported' || override?.source === 'ai-generated') &&
+    (!proposal || proposal.profileRevision !== profileRevision || proposal.documentRevision !== documentRevision || proposal.questionRevision !== questionRevision(field) ||
+      !aiEligible(field))) return undefined;
+  return override;
+}

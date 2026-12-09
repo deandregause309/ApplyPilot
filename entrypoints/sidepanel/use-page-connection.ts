@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import {
   isPageConnectionResponse,
@@ -80,5 +80,6 @@ export function usePageConnection() {
     };
   }, [attempt]);
 
-  return { status, refresh: () => setAttempt((previous) => previous + 1) };
+  const refresh = useCallback(() => setAttempt((previous) => previous + 1), []);
+  return { status, refresh };
 }

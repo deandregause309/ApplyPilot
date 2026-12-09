@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { adapterFor, resolveAdapter } from '../../core/ats/AdapterRegistry';
 import { adapterDiagnostics } from '../../core/ats/Diagnostics';
 import { greenhouseIdentifiers, greenhouseUrl } from '../../core/ats/GreenhouseDetection';
@@ -31,6 +31,17 @@ const fieldOptions = (...labels: string[]): FieldOption[] => labels.map((label, 
 const settings = { ...defaultAnalysisSettings, automatic: false };
 
 describe('ATS adapter resolution', () => {
+  it('keeps generic scanning available when specialized detection fails', () => {
+    const detector = vi.spyOn(adapterFor('greenhouse'), 'detect').mockImplementation(() => { throw new Error('Unavailable'); });
+    try {
+      const scanner = createFormScanner();
+      const html = '<h1>Job application</h1><form><label>Email <input type="email"></label><label>Name <input></label><button>Submit application</button></form>';
+      const generic = scanner.scan(page(html)).result;
+      expect(generic.fields).toHaveLength(2);
+      expect(generic.adapter).toMatchObject({ id: 'generic', warnings: [expect.stringContaining('universal scanner')] });
+      expect(scanner.scan(page(html), { ...defaultAdapterPreferences, fallback: false }).result.fields).toHaveLength(0);
+    } finally { detector.mockRestore(); }
+  });
   it('distinguishes recognized URL patterns and rejects lookalike hosts and text', () => {
     expect(greenhouseIdentifiers(new URL('https://job-boards.eu.greenhouse.io/company/jobs/0014?gh_jid=3'))).toEqual({ board: 'company', job: '0014' });
     expect(greenhouseIdentifiers(new URL('https://boards.greenhouse.io/embed/job_app?for=company&token=123'))).toEqual({ board: 'company', job: '123' });
@@ -65,7 +76,7 @@ describe('ATS adapter resolution', () => {
     const result = scanner.scan(page(modern, jobUrl + '?gh_src=PRIVATE')).result;
     expect(result.adapter).toMatchObject({ id: 'greenhouse', layout: 'modern-application' });
     expect(result.adapter).not.toHaveProperty('metadata');
-    expect(result.application).toMatchObject({ title: null, company: null });
+    expect(result.application).toMatchObject({ title: 'Fixture ATS Engineer', company: 'Fixture Careers', location: 'Oakland, California, United States' });
     expect(result.mappingScope).toBe(JSON.stringify([jobUrl, 'fixture', '601']));
     expect(scanner.scan(page(modern, origin + '/fixture/jobs/602')).result.mappingScope).not.toBe(result.mappingScope);
     expect(result.fields.some(({ htmlId }) => htmlId === 'outside')).toBe(false);
@@ -119,7 +130,23 @@ describe('ATS adapter resolution', () => {
     expect(JSON.stringify(adapterDiagnostics(scan, session, 1))).not.toMatch(/PRIVATE|Fixture Careers|greenhouse\.io|Oakland/);
   });
 
-  it('requires independent repeated record bindings and explicit approval for live eligibility choices', () => {
+  it('counts verified required values and flags skipped empty, unsupported, and invalid website fields', () => {
+    const scan = createFormScanner().scan(page(modern)).result;
+    const base = scan.fields.find(({ type }) => type === 'text')!;
+    scan.fields = [
+      { ...base, id: 'skipped', required: true, hasValue: false },
+      { ...base, id: 'unsupported', type: 'unsupported', required: true, hasValue: true },
+      { ...base, id: 'invalid', required: true, hasValue: true, invalid: true },
+      { ...base, id: 'actual', required: true, hasValue: true },
+    ];
+    const session = { scope: { scanId: 'previous' }, results: [{ fieldId: 'skipped', status: 'SKIPPED_EXISTING_VALUE' }],
+      deferred: [], restorations: [] } as unknown as ExecutionSession;
+    const readiness = assessReadiness(scan, session, new Set());
+    expect(readiness).toMatchObject({ required: 4, completed: 1, allDetectedComplete: false });
+    expect(readiness.issues.map(({ reason }) => reason)).toEqual(['Required field is empty', 'Required unsupported control', 'Invalid value']);
+  });
+
+  it('requires independent repeated record bindings and leaves eligibility dropdowns manual-only', () => {
     const eligibility = '<label for="question_eligibility">Are you authorized to work in the United States?</label>' +
       '<div class="select-shell"><span id="react-select-question_eligibility-live-region"></span>' +
       '<input id="question_eligibility" role="combobox" aria-autocomplete="list"></div>';
@@ -134,7 +161,7 @@ describe('ATS adapter resolution', () => {
     const auth = initial.entries.find(({ semantic }) => semantic === 'WORK_AUTHORIZATION')!;
     expect(schools.map(({ status }) => status)).toEqual(['MISSING_PROFILE_DATA', 'MISSING_PROFILE_DATA']);
     expect(new Set(schools.map(({ recordKey }) => recordKey)).size).toBe(2);
-    expect(auth).toMatchObject({ status: 'NEEDS_REVIEW', formatted: 'Yes' });
+    expect(auth).toMatchObject({ status: 'NEEDS_REVIEW', formatted: null });
     const final = buildAutofillPlan({ ...inputs, bindings: {
       [schools[0]!.recordKey!]: { kind: 'education', recordId: 'one' },
       [schools[1]!.recordKey!]: { kind: 'education', recordId: 'two' },
@@ -142,7 +169,6 @@ describe('ATS adapter resolution', () => {
     expect(final.entries.filter(({ semantic }) => semantic === 'EDUCATION_SCHOOL').map(({ formatted }) => formatted))
       .toEqual(['Fixture University', 'Sample University']);
     const approved = final.entries.find(({ fieldId }) => fieldId === auth.fieldId)!;
-    expect(approvedOperation(approved, scan.fields.find(({ id }) => id === auth.fieldId)!)?.operation.value)
-      .toEqual({ type: 'search', answer: 'Yes', semantic: 'WORK_AUTHORIZATION' });
+    expect(approvedOperation(approved, scan.fields.find(({ id }) => id === auth.fieldId)!)).toBeNull();
   });
 });

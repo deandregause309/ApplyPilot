@@ -1,34 +1,60 @@
-import { useEffect, useState } from 'react';
-import { planKey, planScope } from '../../core/classification/AutofillPlanBuilder';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { assessReadiness } from '../../core/ats/Readiness';
 import { orderOperations, preflight, type PreparedOperation } from '../../core/execution/Preflight';
 import { sanitizedScanJson } from '../../core/scanner/ScanResultNormalizer';
 import { busySession, createExecutionCoordinator, failedOperation } from '../../lib/execution/ExecutionCoordinator';
 import type { ScanIssue } from '../../lib/messaging/scanner';
+import { isSecureApplicationOrigin } from '../../lib/messaging/execution';
+import { traceAutofill } from '../../lib/messaging/AutofillTrace';
 import { readExecutionSettings } from '../../lib/storage/execution';
 import type { AutofillPlan } from '../../models/classification';
-import { defaultExecutionSettings, issueText, type DeferredField, type ExecutionSession } from '../../models/execution';
+import { defaultExecutionSettings, executionRecovery, issueText, type DeferredField, type ExecutionSession } from '../../models/execution';
 import type { ApplicantProfile } from '../../models/profile';
-import { AnalysisPanel } from '../classification/AnalysisPanel';
+import type { ScanResult } from '../../models/scanner';
+import { AnalysisPanel, type AnalysisRevision } from '../classification/AnalysisPanel';
 import type { AnalysisStorageState } from '../classification/use-analysis-storage';
-import { primaryButton, secondaryButton } from '../profiles/controls';
+import { secondaryButton, type Confirm } from '../profiles/controls';
+import { ActiveDocumentSelector } from '../resumes/ActiveDocumentSelector';
+import type { DocumentsState } from '../resumes/use-documents';
 import { ApplicationStatus } from './ApplicationStatus';
-import { DetectedFieldList } from './DetectedFieldList';
-import { ScanControls } from './ScanControls';
+import { AutofillActions } from './AutofillActions';
 import { useScanner } from './use-scanner';
 import { ExecutionReport } from './ExecutionReport';
 import { AdapterStatus, ApplicationReadiness } from './AdapterStatus';
+import { applicationId } from '../../core/classification/ApplicationQuestions';
+import { profileRepository } from '../../lib/storage/profiles';
+import { trackedJob } from '../../core/applications/identity';
+import { transition } from '../../core/applications/status';
+import { preparationTracker, recordExecution } from '../../lib/applications/preparation';
+import { activeDocument } from '../../models/document';
+import { CurrentApplication } from '../history/CurrentApplication';
+import { browser } from 'wxt/browser';
+import { readGenerationSession, watchGenerationSession } from '../../lib/storage/ai';
+import type { GenerationSession } from '../../core/ai/GenerationSession';
 
 const issues: Record<ScanIssue, string> = {
   restricted: 'Chrome does not allow access to this page.',
+  'insecure-page': issueText.INSECURE_PAGE,
   permission: 'Page access is unavailable. On a website, open ApplyPilot using its toolbar icon and try Scan Page.',
   'tab-changed': 'The active tab changed or is loading. Try again when it is ready.',
   timeout: 'The page did not respond in time. Try scanning again.',
+  reconnect: 'Refresh the application page, then reopen ApplyPilot from its toolbar icon.',
+  'content-unavailable': 'ApplyPilot’s scanner is unavailable on this tab. Refresh the page and try again.',
+  'invalid-response': 'ApplyPilot received an incompatible scan result. Refresh the page and try again.',
+  'scan-execution': 'ApplyPilot reached the page but could not read the form. Rescan after the application finishes loading.',
   stale: 'That field changed after the last scan. Rescan to find its current location.',
   'not-visible': 'This field has no visible location to highlight.',
   failed: 'The scanner could not complete the request. Try again.',
 };
-export function ScanInspector({ refreshConnection, profile, analysis }: {
-  refreshConnection: () => void; profile: ApplicantProfile | null; analysis: AnalysisStorageState;
+function newVisibleFields(scan: ScanResult | null | undefined, baseline: ReadonlyMap<string, boolean>) {
+  return scan?.fields.filter(({ visible, id, required }) =>
+    visible && (!baseline.has(id) || required && baseline.get(id) === false)) ?? [];
+}
+
+export function ScanInspector({ refreshConnection, profile, analysis, profileControl, documents, confirm, openHistory, openAISettings }: {
+  refreshConnection: () => void; profile: ApplicantProfile | null; analysis: AnalysisStorageState; profileControl: ReactNode;
+  documents: DocumentsState; confirm: Confirm; openHistory: (id?: string) => void;
+  openAISettings: () => void;
 }) {
   const { state, ready, busy, issue, dispatch } = useScanner();
   const [copyMessage, setCopyMessage] = useState('');
@@ -36,13 +62,46 @@ export function ScanInspector({ refreshConnection, profile, analysis }: {
   const [executionSettings, setExecutionSettings] = useState(defaultExecutionSettings);
   const [session, setSession] = useState<ExecutionSession | null>(null);
   const [engine] = useState(() => createExecutionCoordinator(setSession));
-  const [baseline, setBaseline] = useState<{ sessionId: string; ids: ReadonlySet<string> } | null>(null);
-  const [analysisTiming, setAnalysisTiming] = useState<{ scanId: string; duration: number } | null>(null);
+  const [baseline, setBaseline] = useState<{ sessionId: string; visible: ReadonlyMap<string, boolean> } | null>(null);
+  const [analysisRevision, setAnalysisRevision] = useState<AnalysisRevision | null>(null);
   const result = state?.latest;
-  const currentSession = session && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
-  const executing = busySession(session);
+  const trackingUrl = state?.pageUrl ?? result?.application.url;
+  const job = useMemo(() => result && trackingUrl ? trackedJob(result, trackingUrl, true) : undefined, [result, trackingUrl]);
+  const profileId = profile?.id;
+  const track = useMemo(() => job && profileId ? preparationTracker(job, profileId) : undefined, [job, profileId]);
+  const [background, setBackground] = useState<GenerationSession | null>(null);
+  const targetTab = state?.tabId;
+  const appIdentity = result && state ? applicationId(result, state.pageId) : undefined;
+  useEffect(() => {
+    if (targetTab === undefined || !profileId || !appIdentity) return;
+    let mounted = true;
+    let revision = 0;
+    let previouslyCompleted: number | null | undefined;
+    function refresh() {
+      const attempt = ++revision;
+      void readGenerationSession(targetTab!, profileId!).then((active) => {
+        if (!mounted || attempt !== revision) return;
+        setBackground(active && active.request.preferences.provider !== 'CHATGPT_ASSISTED' && active.request.scope.applicationId === appIdentity ? active : null);
+        const completion = active?.execution?.completedAt;
+        if (completion && completion !== previouslyCompleted) void dispatch({ action: 'latest' });
+        previouslyCompleted = completion;
+      }).catch(() => {});
+    }
+    const unsubscribe = watchGenerationSession(targetTab, profileId, refresh);
+    refresh();
+    return () => { mounted = false; unsubscribe(); };
+  }, [targetTab, profileId, appIdentity, dispatch]);
+  const localSession = session && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
+  const backgroundExecution = background?.request.scope.applicationId === appIdentity && background?.request.scope.profileId === profileId &&
+    background?.request.scope.tabId === targetTab ? background?.execution : undefined;
+  const currentSession = backgroundExecution && (!localSession || backgroundExecution.startedAt >= localSession.startedAt) ? backgroundExecution : localSession;
+  const recovery = executionRecovery(currentSession?.issue ?? null);
+  const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
+  const executing = busySession(session) || busySession(backgroundExecution ?? null);
+  const pageId = state?.pageId;
+  useEffect(() => { if (pageId) refreshConnection(); }, [pageId, refreshConnection]);
   const newFields = new Set(currentSession && baseline?.sessionId === currentSession.scope.sessionId && result?.id !== currentSession.scope.scanId ?
-    result?.fields.filter((field) => !baseline.ids.has(field.id)).map(({ id }) => id) : []);
+    newVisibleFields(result, baseline.visible).map(({ id }) => id) : []);
   useEffect(() => () => engine.stop(), [engine]);
   const reportTab = session?.tabId;
   const reportPage = session?.scope.pageId;
@@ -60,72 +119,175 @@ export function ScanInspector({ refreshConnection, profile, analysis }: {
   }
   const scan = async () => {
     setCopyMessage('');
+    setExecutionMessage('');
     await dispatch({ action: 'scan' });
     refreshConnection();
   };
   const highlight = (fieldId: string) => {
     if (result) void dispatch({ action: 'highlight', scanId: result.id, fieldId, scroll: true });
   };
-  async function execute(plan: AutofillPlan, operations: PreparedOperation[]) {
+  async function execute(plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void) {
     setExecutionMessage('');
-    if (!state || !result || !profile || engine.busy) return;
+    if (!state || !result || !profile || engine.busy || recoveryRequired) return;
     const origin = preflight(plan, result, state.tabId, state.pageId, profile);
-    if (!origin) { setExecutionMessage(issueText.STALE_PLAN); return; }
+    if (!origin) {
+      await dispatch({ action: 'scan' });
+      setExecutionMessage(issueText.STALE_SCAN);
+      return undefined;
+    }
+    if (!isSecureApplicationOrigin(origin)) {
+      setExecutionMessage(issueText.INSECURE_PAGE);
+      return;
+    }
+    const attachments = operations.filter(({ operation }) => operation.kind === 'ATTACH_FILE');
+    if (attachments.length) {
+      const filenames = attachments.map(({ operation }) => documents.snapshot.documents.find(({ id }) => id === operation.attachment?.documentId)?.filename)
+        .filter(Boolean).join(', ');
+      const replaces = attachments.some(({ operation }) => operation.overwrite);
+      const authorized = await confirm({
+        title: replaces ? 'Replace and attach documents?' : 'Attach documents to this application?',
+        detail: `${filenames} — ${origin}. The website may upload these files as soon as they are selected.${replaces ?
+          ' Existing selections will be replaced and cannot be restored using Undo.' : ''}`,
+        action: replaces ? 'Replace and autofill' : 'Attach and autofill',
+      });
+      if (!authorized || engine.busy) return;
+    }
     let settings;
     try { settings = await readExecutionSettings(); }
     catch { setExecutionMessage('Could not load autofill preferences. Try again.'); return; }
     if (engine.busy) return;
     setExecutionSettings(settings);
     const scope = { sessionId: crypto.randomUUID(), planId: plan.id, pageId: state.pageId, scanId: result.id, origin };
-    const ids = new Set(result.fields.map(({ id }) => id));
+    const visible = new Map(result.fields.filter((field) => field.visible).map(({ id, required }) => [id, required]));
     const byField = new Map(result.fields.map((field) => [field.id, field]));
     const deferred = plan.entries.flatMap(({ status, fieldId }): DeferredField[] => {
       if (!['NEEDS_REVIEW', 'AMBIGUOUS', 'UNSUPPORTED_FIELD'].includes(status)) return [];
       return [{ id: fieldId, label: byField.get(fieldId)?.label ?? 'Unlabelled field',
         reason: status === 'UNSUPPORTED_FIELD' ? 'unsupported' : 'review' }];
     });
-    setBaseline({ sessionId: scope.sessionId, ids });
-    const completed = await engine.start({ scope, tabId: state.tabId, windowId: state.windowId,
+    setBaseline({ sessionId: scope.sessionId, visible });
+    const aiFields = new Map(plan.entries.filter(({ source }) => source === 'ai-generated')
+      .map(({ fieldId, proposal }) => [fieldId, proposal?.requestId]));
+    const aiTextareas = operations.filter(({ operation }) => operation.kind === 'SET_TEXTAREA' && aiFields.has(operation.fieldId));
+    const fieldIds = aiTextareas.map(({ operation }) => operation.fieldId);
+    const generationRequestIds = [...new Set(fieldIds.flatMap((id) => aiFields.get(id) ?? []))];
+    const aiTrace = { tabId: state.tabId, requestId: scope.sessionId, fieldIds, generationRequestIds, count: fieldIds.length };
+    if (aiTextareas.length) traceAutofill('AI_TEXTAREA_FILL_STARTED', aiTrace);
+    const pending = engine.start({ scope, tabId: state.tabId, windowId: state.windowId,
       profileId: profile.id, profileUpdatedAt: profile.updatedAt, deferred }, orderOperations(operations), settings);
-    if (!completed || completed.issue) return;
+    track?.('AUTOFILL_STARTED', `start:${scope.sessionId}`);
+    const completed = await pending;
+    if (!completed) return;
+    if (track) recordExecution(track, completed, plan, operations, documents.snapshot.documents);
+    const verified = new Map(completed.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified')
+      .map(({ fieldId, id }) => [fieldId, id]));
+    if (aiTextareas.length) {
+      const fieldIds = aiTrace.fieldIds.filter((id) => verified.has(id));
+      traceAutofill('AI_TEXTAREA_VERIFIED', { ...aiTrace, fieldIds, count: fieldIds.length });
+      const success = !completed.issue && fieldIds.length === aiTextareas.length;
+      traceAutofill(success ? 'AUTOFILL_COMPLETED' : 'AUTOFILL_FAILED', { ...aiTrace, reason: completed.issue ?? completed.status });
+    }
+    const countedByWorker = new Set(operations.flatMap(({ operation }) =>
+      operation.value.type === 'text' && operation.value.savedAnswer ? [operation.fieldId] : []));
+    const reuseEvents = plan.entries.flatMap(({ fieldId, savedAnswerId, savedAnswerRevision }) => {
+      const id = verified.get(fieldId);
+      return savedAnswerId && savedAnswerRevision && id && !countedByWorker.has(fieldId) ? [{
+        answerId: savedAnswerId, answerRevision: savedAnswerRevision, eventId: `${scope.sessionId}.${id}`,
+      }] : [];
+    });
+    if (reuseEvents.length) await profileRepository.markAnswersUsed(profile.id, reuseEvents).catch(() => {});
+    if (completed.issue) {
+      if (['STALE_SCAN', 'STALE_PLAN', 'FIELD_UNAVAILABLE', 'FRAME_UNAVAILABLE'].includes(completed.issue)) await dispatch({ action: 'scan' });
+      return completed;
+    }
+    verifying?.();
     const refreshed = await dispatch({ action: 'latest' });
     const refreshedScan = refreshed?.pageId === scope.pageId ? refreshed.latest : null;
-    if (refreshedScan?.id !== scope.scanId) engine.setNewFields(refreshedScan?.fields.filter((field) => !ids.has(field.id)).length ?? 0);
+    if (refreshedScan && completed.status === 'COMPLETED') {
+      const checks = assessReadiness(refreshedScan, completed, new Set(newVisibleFields(refreshedScan, visible).map(({ id }) => id)));
+      if (checks.required > 0 && checks.allDetectedComplete && !checks.issues.length &&
+        refreshedScan.frames.every(({ access }) => access === 'accessible')) {
+        track?.('SCAN_COMPLETED', `readiness:${scope.sessionId}`, (record, events) => {
+          transition(record, 'READY_TO_SUBMIT', 'autofill', Date.now(), events);
+        });
+      }
+    }
+    if (refreshedScan?.id !== scope.scanId) engine.setNewFields(newVisibleFields(refreshedScan, visible).length);
     if (settings.highlightFailures && refreshedScan) {
       const failedIds = new Set(completed.results.filter(failedOperation).map(({ fieldId }) => fieldId));
       const field = refreshedScan.fields.find((item) => item.visible && (failedIds.has(item.id) || item.required && item.hasValue === false));
       if (field) void dispatch({ action: 'highlight', scanId: refreshedScan.id, fieldId: field.id, scroll: false });
     }
+    return completed;
   }
 
-  return <section aria-labelledby="application-detection" className="mt-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-    <h2 id="application-detection" className="font-semibold text-slate-900">Application detection</h2>
-    <ApplicationStatus result={result} restricted={issue === 'restricted'} />
-    <ScanControls ready={ready} busy={busy || executing} restricted={issue === 'restricted'} hasResult={Boolean(result)} automatic={state?.auto ?? false}
-      onScan={() => void scan()} onClear={() => {
-        setCopyMessage('');
-        void dispatch({ action: 'clear' });
-      }} onAutomaticChange={(enabled) => { void dispatch({ action: 'automatic', enabled }).then(refreshConnection); }} />
-    {issue && <p role="alert" className="mt-2 text-sm text-amber-950">{issues[issue]}</p>}
-    {executionMessage && <p role="alert" className="mt-2 text-sm text-rose-800">{executionMessage}</p>}
-    {result && <AdapterStatus scan={result} session={currentSession} classificationMs={
-      analysisTiming && [result.id, currentSession?.scope.scanId].includes(analysisTiming.scanId) ? analysisTiming.duration : null} />}
-    {currentSession && <ExecutionReport session={currentSession} scan={result ?? null} stop={engine.stop}
-      undo={() => void engine.undo().then(() => scan())} rescan={() => void scan()} highlight={highlight} detailed={executionSettings.detailedReports} />}
-    {!result && <button type="button" className={`mt-3 ${primaryButton}`} disabled>Autofill application</button>}
-    {result && <>
-      {currentSession && !executing && result.adapter?.id === 'greenhouse' && <ApplicationReadiness scan={result}
-        session={currentSession} newFields={newFields} highlight={highlight} />}
-      <AnalysisPanel key={planKey(planScope(result, state.tabId, state.pageId, profile))} scan={result}
-        page={{ tabId: state.tabId, documentId: state.pageId }} profile={profile} storage={analysis} execute={(plan, operations) => void execute(plan, operations)}
-        executing={executing || busy} newFields={newFields} onClassified={setAnalysisTiming}
-        retryFields={new Set(currentSession?.results.filter(failedOperation).map(({ fieldId }) => fieldId))} />
-      <DetectedFieldList result={result} highlight={(field) => void dispatch({ action: 'highlight', scanId: result.id, fieldId: field.id, scroll: true })} />
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" disabled={busy} className={secondaryButton} onClick={() => void dispatch({ action: 'remove-highlight' })}>Remove highlight</button>
-        <button type="button" className={secondaryButton} onClick={() => void copy()}>Copy Scan JSON</button>
-      </div>
-      {copyMessage && <p className="mt-2 text-xs text-slate-700" role="status">{copyMessage}</p>}
-    </>}
+  const readiness = result ? assessReadiness(result, currentSession, newFields) : null;
+  const restricted = issue === 'restricted' || issue === 'insecure-page';
+  const scanButton = { run: () => void scan(), disabled: !ready || busy || restricted || executing, busy, scanned: Boolean(result) };
+  return <section aria-labelledby="application-detection">
+    <ApplicationStatus result={result} restricted={restricted} busy={busy} ready={ready && !executing} profileControl={profileControl} />
+    {job && profile && pageId && <details className="mb-2 text-xs" aria-label="Application tracking controls">
+      <summary className="cursor-pointer font-medium">Application tracking</summary>
+      <CurrentApplication key={JSON.stringify([job.identity.key, profile.id, state?.tabId])}
+      job={job} pageId={pageId} profileId={profile.id} openHistory={openHistory} confirm={confirm}
+      resume={activeDocument(documents.snapshot, profile.id, 'RESUME')} />
+    </details>}
+    {profile && result?.application.status === 'detected' && <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}
+    {issue && <p role="alert" className="mb-2 text-xs text-amber-950">{issues[issue]}</p>}
+    {result?.warnings.map((warning) => <p key={warning} className="mb-2 text-xs text-amber-950">{warning}</p>)}
+    {executionMessage && <p role="alert" className="mb-2 text-xs text-rose-800">{executionMessage}</p>}
+    {newFields.size > 0 && <p className="mb-2 text-xs font-medium text-sky-800">{newFields.size} new fields detected or newly required.</p>}
+    {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
+      scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId }} profile={profile} storage={analysis} documents={documents}
+      execute={execute} executing={executing || busy}
+      recovery={recoveryRequired ? {
+        label: recovery === 'reopen-panel' ? 'Reload panel' : 'Recheck form',
+        run: recovery === 'reopen-panel' ? () => window.location.reload() : () => void scan(),
+      } : undefined}
+      session={currentSession} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} openAISettings={openAISettings} scanButton={scanButton}
+      trackPreparation={track} stop={() => {
+        if (currentSession && currentSession === backgroundExecution && background) {
+          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: background.request.requestId,
+            tabId: state.tabId, windowId: state.windowId, profileId }).catch(() => {});
+        } else engine.stop();
+      }} undo={() => {
+        if (currentSession && currentSession === backgroundExecution && background) {
+          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo', requestId: background.request.requestId,
+            tabId: state.tabId, windowId: state.windowId, profileId }).then((undone) => {
+            if (undone === true) void scan();
+            else setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');
+          }).catch(() => setExecutionMessage('Could not undo the generated answers. Review the application.'));
+          return;
+        }
+        void engine.undo().then((undone) => {
+        if (undone?.restorations.length && currentSession && undone.restorations.length > currentSession.restorations.length) {
+          track?.('AUTOFILL_UNDONE', `undo:${undone.scope.sessionId}:${undone.restorations.length}`, (record, events) => {
+            const execution = record.executions.find(({ id }) => id === undone.scope.sessionId);
+            if (execution) execution.undone = undone.status === 'UNDONE';
+            transition(record, 'IN_PROGRESS', 'autofill', Date.now(), events);
+          });
+        }
+        return scan();
+        });
+      }} reanalyze={() => void scan()}
+      remaining={readiness ? readiness.required - readiness.completed : 0} advanced={<>
+        <AdapterStatus scan={result} session={currentSession} analysis={analysisRevision?.scanId === result.id ? analysisRevision : null} />
+        {!executing && result.application.status !== 'none' && <ApplicationReadiness scan={result}
+          session={currentSession} newFields={newFields} highlight={highlight} />}
+        {currentSession && <ExecutionReport session={currentSession} scan={result} highlight={highlight} detailed={executionSettings.detailedReports} />}
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" disabled={busy || executing} className={secondaryButton}
+            onClick={() => void dispatch({ action: 'remove-highlight' })}>Remove highlight</button>
+          <button type="button" className={secondaryButton} onClick={() => void copy()}>Copy Scan JSON</button>
+          <button type="button" disabled={busy || executing} className={secondaryButton}
+            onClick={() => { setCopyMessage(''); void dispatch({ action: 'clear' }); }}>Clear Results</button>
+        </div>
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={state.auto} disabled={busy || executing}
+            onChange={(event) => void dispatch({ action: 'automatic', enabled: event.target.checked })} />
+          Scan automatically on this page
+        </label>
+        {copyMessage && <p className="text-xs text-slate-700" role="status">{copyMessage}</p>}
+      </>} /> : <AutofillActions session={null} blocked scan={scanButton} />}
   </section>;
 }

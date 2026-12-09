@@ -1,0 +1,153 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dropdown application fixture</title>
+<h1>Job application</h1>
+<h2 data-job-title>Fixture Engineer</h2>
+<p data-company-name>Dropdown Fixture</p>
+<form id="application">
+  <label>First name <input id="dropdown-first" required autocomplete="given-name"></label>
+  <label>Email <input id="dropdown-email" required type="email"></label>
+  <section aria-label="Contact information">
+    <label>Country <select id="dropdown-country" required>
+      <option value="" disabled selected>Select country</option>
+      <optgroup label="North America"><option value="US">USA</option><option value="CA">Canada</option></optgroup>
+    </select></label>
+    <label>State <select id="dropdown-state" required disabled><option value="">Select state</option></select></label>
+    <div data-combobox id="dropdown-city-widget">
+      <label for="dropdown-city">City</label>
+      <input id="dropdown-city" required role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off">
+      <button type="button" data-clear-selection aria-label="Clear selection" hidden>Clear city</button>
+    </div>
+  </section>
+  <section aria-label="Education">
+    <label>Highest completed degree <select id="dropdown-degree">
+      <option value="">Choose a degree</option><option value="ba">Bachelor’s Degree</option><option value="ms">Master’s Degree</option>
+    </select></label>
+  </section>
+  <section aria-label="Skills">
+    <label>Spoken languages <select id="dropdown-languages" multiple size="3">
+      <option selected>English</option><option>French</option><option disabled>German</option>
+    </select></label>
+    <div id="react-dropdown-fixture"></div>
+  </section>
+  <section aria-label="Job preferences">
+    <div data-dropdown id="dropdown-work-widget">
+      <label id="work-label">Preferred work arrangement</label>
+      <button id="dropdown-work" type="button" aria-labelledby="work-label" aria-haspopup="listbox" aria-controls="work-options" aria-expanded="false">Choose one</button>
+      <button type="button" data-clear-selection aria-label="Clear selection" hidden>Clear arrangement</button>
+    </div>
+  </section>
+  <label>Are you authorized to work in the United States? <select id="dropdown-protected">
+    <option value="">Select an option</option><option>Yes</option><option>No</option>
+  </select></label>
+  <label>Organization size <select id="dropdown-ambiguous">
+    <option value="">Select an option</option><optgroup label="Local"><option value="1">Small</option></optgroup>
+    <optgroup label="Global"><option value="2">Small</option></optgroup>
+  </select></label>
+  <button type="submit">Submit application</button>
+</form>
+<div role="listbox" aria-label="Unrelated preferences"><div role="option">Springfield, Washington, USA</div></div>
+<script>
+  window.dropdownFixture = { opens: 0, queries: 0, selections: 0, submissions: 0, unrelated: 0, rejectCity: false };
+  document.querySelector('[aria-label="Unrelated preferences"] [role=option]').onclick = () => window.dropdownFixture.unrelated++;
+  document.querySelector('#application').onsubmit = (event) => { event.preventDefault(); window.dropdownFixture.submissions++; };
+  const country = document.querySelector('#dropdown-country');
+  const state = document.querySelector('#dropdown-state');
+  let stateTimer;
+  country.addEventListener('change', () => {
+    clearTimeout(stateTimer);
+    state.disabled = true;
+    state.selectedIndex = 0;
+    const code = country.value;
+    stateTimer = setTimeout(() => {
+      state.replaceChildren(new Option('Select state', ''));
+      if (code === 'US') state.append(new Option('Washington, DC', 'DC'), new Option('Washington', 'WA'), new Option('California', 'CA'));
+      if (code === 'CA') state.append(new Option('Ontario', 'ON'), new Option('Québec', 'QC'));
+      state.disabled = !code;
+    }, 125);
+  });
+  const city = document.querySelector('#dropdown-city');
+  const clearCity = city.parentElement.querySelector('[data-clear-selection]');
+  let cityTimer;
+  function closeCity() {
+    clearTimeout(cityTimer);
+    document.querySelector('#portal-cities')?.remove();
+    city.setAttribute('aria-expanded', 'false');
+  }
+  city.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeCity(); });
+  city.addEventListener('input', () => {
+    window.dropdownFixture.queries++;
+    closeCity();
+    if (!city.value) return;
+    const menu = document.createElement('div');
+    menu.id = 'portal-cities';
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-busy', 'true');
+    menu.textContent = 'Loading suggestions';
+    document.body.append(menu);
+    city.setAttribute('aria-controls', menu.id);
+    city.setAttribute('aria-expanded', 'true');
+    window.dropdownFixture.opens++;
+    cityTimer = setTimeout(() => {
+      menu.replaceChildren();
+      const suggestions = ['Springfield, California, USA', 'Springfield, Washington, USA', 'Springfield, Ontario, Canada'];
+      for (const label of suggestions) {
+        const option = document.createElement('div');
+        option.setAttribute('role', 'option');
+        option.textContent = label;
+        option.onclick = () => {
+          window.dropdownFixture.selections++;
+          if (!window.dropdownFixture.rejectCity) {
+            city.value = label;
+            city.setAttribute('data-selected-label', label);
+            clearCity.hidden = false;
+          }
+          closeCity();
+        };
+        menu.append(option);
+      }
+      menu.removeAttribute('aria-busy');
+    }, 105);
+  });
+  clearCity.onclick = () => {
+    city.value = '';
+    city.removeAttribute('data-selected-label');
+    clearCity.hidden = true;
+    closeCity();
+  };
+  const work = document.querySelector('#dropdown-work');
+  const clearWork = work.parentElement.querySelector('[data-clear-selection]');
+  function closeWork() {
+    document.querySelector('#work-options')?.remove();
+    work.setAttribute('aria-expanded', 'false');
+  }
+  work.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeWork(); });
+  work.onclick = () => {
+    closeWork();
+    window.dropdownFixture.opens++;
+    const menu = document.createElement('div');
+    menu.id = 'work-options';
+    menu.setAttribute('role', 'listbox');
+    work.setAttribute('aria-expanded', 'true');
+    for (const label of ['Remote', 'Hybrid', 'On-site']) {
+      const option = document.createElement('div');
+      option.setAttribute('role', 'option');
+      option.textContent = label;
+      option.onclick = () => {
+        work.setAttribute('aria-valuetext', label);
+        work.textContent = label;
+        clearWork.hidden = false;
+        closeWork();
+      };
+      menu.append(option);
+    }
+    document.body.append(menu);
+  };
+  clearWork.onclick = () => {
+    work.removeAttribute('aria-valuetext');
+    work.textContent = 'Choose one';
+    clearWork.hidden = true;
+    closeWork();
+  };
+</script>
+<script src="/__applypilot/react-dropdown.js"></script>

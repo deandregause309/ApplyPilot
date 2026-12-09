@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ExecutionSettings as Settings } from '../../models/execution';
+import { defaultDropdownPreferences, type ExecutionSettings as Settings } from '../../models/execution';
 import { readExecutionSettings, saveExecutionSettings } from '../../lib/storage/execution';
 import { inputClass } from '../profiles/controls';
 
@@ -15,6 +15,12 @@ export function ExecutionSettings() {
     catch { setError(true); }
     finally { setSaving(false); }
   }
+  const dropdowns = settings?.dropdowns ?? defaultDropdownPreferences;
+  const choices = [
+    ['enabled', 'Enable dropdown autofill'], ['searchable', 'Enable searchable dropdowns'],
+    ['autocomplete', 'Enable autocomplete suggestions'], ['multiple', 'Enable multi-select'],
+    ['protectExisting', 'Keep existing dropdown selections'],
+  ] as const;
   return <section className="mt-5 space-y-3 rounded-xl border border-slate-200 bg-white p-4">
     <h2 className="font-semibold">Autofill execution</h2>
     {error && <p role="alert" className="text-sm text-red-800">Could not read or save execution preferences.</p>}
@@ -40,6 +46,14 @@ export function ExecutionSettings() {
         onChange={(event) => void update({ highlightFailures: event.target.checked })}/> Highlight the first incomplete field</label>
       <label className="flex gap-2"><input type="checkbox" checked={settings.detailedReports}
         onChange={(event) => void update({ detailedReports: event.target.checked })}/> Include per-operation statuses and timings in copied reports</label>
+      <fieldset className="space-y-2 border-t border-slate-200 pt-2">
+        <legend className="font-semibold">Dropdowns</legend>
+        {choices.map(([key, label]) => <label className="flex gap-2" key={key}>
+          <input type="checkbox" checked={dropdowns[key]} disabled={key !== 'enabled' && !dropdowns.enabled}
+            onChange={(event) => void update({ dropdowns: { ...dropdowns, [key]: event.currentTarget.checked } })} />{label}
+        </label>)}
+        <p className="text-xs text-slate-600">Review is required for dynamic searches and replacements. Choose ambiguous or protected answers on the website.</p>
+      </fieldset>
     </fieldset>}
   </section>;
 }

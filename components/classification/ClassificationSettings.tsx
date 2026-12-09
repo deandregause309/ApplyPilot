@@ -6,7 +6,6 @@ import { inputClass, secondaryButton, type Confirm } from '../profiles/controls'
 import type { AnalysisStorageState } from './use-analysis-storage';
 
 const toggles = {
-  automatic: 'Analyze automatically after scanning',
   fuzzy: 'Allow minor spelling matches',
   reuseMappings: 'Reuse approved site mappings',
   preservePopulated: 'Preserve populated website fields',

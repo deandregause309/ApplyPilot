@@ -1,10 +1,12 @@
 import type { AnalysisSettings, ApprovedMapping, Candidate, Classification, Strategy } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
+import { attachmentCategory } from '../documents/Attachment';
 import type { Platform } from '../../models/platform';
 import { adapterFor } from '../ats/AdapterRegistry';
 import { aliases, autocompleteFields, contextAliases, contextOf, referenceContext, restrictedQuestion } from './AliasRegistry';
 import { semanticFields, semanticIds, type SemanticField } from './SemanticFieldRegistry';
 import { includesPhrase, minorTypo, normalizeText } from './TextNormalizer';
+import { isMultiline, questionCategory } from './FreeText';
 
 const manualOnly = new Set<SemanticField>(['UNKNOWN', 'UNSUPPORTED', 'CUSTOM_QUESTION']);
 const index = new Map<string, SemanticField[]>();
@@ -31,6 +33,8 @@ export interface ClassificationContext {
   mappings: readonly ApprovedMapping[];
   neighborContext?: string;
   mappingScope?: string;
+  company?: string | null;
+  applicantContactName?: boolean;
 }
 
 const weakLabels = ['unknown', 'attribute', 'placeholder', 'title', 'adjacent', 'heading'];
@@ -38,7 +42,7 @@ const ambiguousAliases = new Set(['name', 'company', 'company name', 'title', 'j
 const siblingMeanings: SemanticField[][] = [
   ['FIRST_NAME', 'LEGAL_FIRST_NAME'], ['LAST_NAME', 'LEGAL_LAST_NAME'],
   ['CURRENT_COMPANY', 'EMPLOYMENT_COMPANY'], ['CURRENT_TITLE', 'EMPLOYMENT_TITLE'],
-  ['PERSONAL_WEBSITE_URL', 'LINKEDIN_URL', 'GITHUB_URL', 'PORTFOLIO_URL'],
+  ['PERSONAL_WEBSITE_URL', 'LINKEDIN_URL', 'GITHUB_URL', 'PORTFOLIO_URL', 'GITLAB_URL', 'PROFESSIONAL_BLOG_URL', 'OTHER_PROFESSIONAL_URL'],
 ];
 const alike = (a: SemanticField, b: SemanticField) => a === b || siblingMeanings.some((set) => set.includes(a) && set.includes(b));
 const conflicting = (a: SemanticField, b: SemanticField, aStrategy: Strategy, bStrategy: Strategy) =>
@@ -77,7 +81,11 @@ const contextSignal = (text: string) => {
 };
 
 const phrases: [SemanticField, RegExp, RegExp?][] = [
-  ['YEARS_OF_EXPERIENCE', /\b(years|how many years)\b.*\b(experience|worked professionally)\b/, /\b(required|minimum|in this specific|with this|using|with (?:react|java|python))\b/],
+  ['AGE_ELIGIBILITY', /^(?:are you|will you be|will you already be) (?:at least |over |aged |age )?\d{2}(?: years? (?:of age|old)| or older| years? or older)(?:\b|$)/,
+    /\b(?:and|not|under|verify|declare|certify)\b/],
+  ['WILLING_TO_WORK_OVERTIME', /\b(?:willing|able|available|prepared)\b.*\b(?:work|working) overtime\b/, /\b(?:not|without|weekends|holidays|and)\b/],
+  ['YEARS_OF_EXPERIENCE', /^(?:how many )?years of (?:(?:total|professional|work) )?experience(?: do you (?:have|possess))?$|^how many years have you worked professionally$/],
+  ['RELEVANT_EXPERIENCE', /\b(?:years?|how long)\b.*\b(?:experience|worked)\b/, /\b(?:required|minimum)\b/],
   ['WILLING_TO_RELOCATE', /\b(willing|prepared|open)\b.*\b(relocate|relocation)\b/, /\b(not|unable)\b/],
   ['WILLING_TO_TRAVEL', /\b(willing|prepared|open)\b.*\b(travel)\b/, /\b(not|unable|percent|percentage)\b/],
   ['EXPECTED_SALARY_MIN', /\b(minimum|lowest)\b.*\b(salary|compensation|pay)\b/],
@@ -93,18 +101,27 @@ function baseResult(field: ScannedField, identity: ReturnType<typeof fieldIdenti
   strategy: Strategy, candidates: Candidate[], explanation: string, ambiguous: boolean, warnings: string[]): Classification {
   const def = semanticFields[semantic];
   const margin = candidates.length > 1 ? Math.max(0, candidates[0]!.score - candidates[1]!.score) : score;
-  return { ...identity, fieldId: field.id, scanId: field.scanId, semantic, category: def.category, confidence: score,
+  const category = semantic === 'CUSTOM_QUESTION' && isMultiline(field) ? questionCategory(field.question ?? field.label) : def.category;
+  return { ...identity, fieldId: field.id, scanId: field.scanId, semantic, category, confidence: score,
     strategy, candidates, evidence: candidates[0]?.evidence ?? [], explanation, mapping: def.mapping,
     ambiguous, margin: Math.round(margin * 100) / 100, sensitive: def.sensitive, review: def.review || ambiguous || strategy === 'fuzzy', warnings };
 }
 
 export function classifyField(field: ScannedField, context: ClassificationContext): Classification {
   const identity = fieldIdentity(field, context.origin, context.platform, context.mappingScope);
+  if (field.type === 'file') {
+    const category = attachmentCategory(field);
+    const semantic = category === 'RESUME' ? 'RESUME_UPLOAD' : category === 'COVER_LETTER' ? 'COVER_LETTER_UPLOAD' :
+      /\b(?:document|certificate|passport|transcript|portfolio|identity)\b/.test(identity.label) ? 'OTHER_DOCUMENT_UPLOAD' : 'UNKNOWN_FILE_UPLOAD';
+    return baseResult(field, identity, semantic, category ? 0.96 : 0, category ? 'exact' : 'unresolved', [],
+      category ? 'The document label identifies the attachment.' : 'This document requires manual attachment.', false, []);
+  }
   const question = normalizeText(field.question);
   const accessibleName = normalizeText(field.accessibleName);
   const hints = [normalizeText(field.name), normalizeText(field.htmlId)];
   const authored = [question, identity.label, accessibleName].filter(Boolean);
-  const full = [...authored, ...hints, identity.context, normalizeText(field.autocomplete)].join(' ');
+  const full = [...authored, ...hints, identity.context, normalizeText(field.autocomplete),
+    ...(isMultiline(field) ? [normalizeText(field.accessibleDescription), normalizeText(field.instructions), normalizeText(field.placeholder)] : [])].join(' ');
   const explicitKind = contextOf(field.section);
   const sectionKind = explicitKind === 'general' ? contextOf(context.neighborContext ?? null) : explicitKind;
   const hardBlock = restrictedQuestion(full) ?? (field.adapter?.manual ? 'UNSUPPORTED' : null);
@@ -128,25 +145,44 @@ export function classifyField(field: ScannedField, context: ClassificationContex
 
   const autocomplete = field.autocomplete?.trim().toLowerCase().split(/\s+/).filter((token) => token !== 'webauthn').at(-1);
   let htmlSemantic = autocomplete && Object.hasOwn(autocompleteFields, autocomplete) ? autocompleteFields[autocomplete] : undefined;
+  const foreignName = (label: string) => /\bname\b/.test(label) &&
+    /\b(?:company|employer|school|university|college|institution|organization|business|emergency contact|manager|supervisor)\b/.test(label);
+  const applicantNameContext = !['employment', 'education', 'current'].includes(sectionKind) &&
+    ![...authored, ...hints].some(foreignName);
+  if (htmlSemantic === 'FULL_NAME' && !applicantNameContext) htmlSemantic = undefined;
   if (sectionKind === 'employment' && htmlSemantic === 'CURRENT_COMPANY') htmlSemantic = 'EMPLOYMENT_COMPANY';
   if (sectionKind === 'employment' && htmlSemantic === 'CURRENT_TITLE') htmlSemantic = 'EMPLOYMENT_TITLE';
   if (htmlSemantic) add(htmlSemantic, 0.95, 'autocomplete', 'Standard HTML autocomplete token.');
   const platformHint = context.platform === field.adapter?.id ? adapterFor(field.adapter.id).classificationHint?.(field) : undefined;
-  if (platformHint) add(platformHint, 0.89, 'context', 'Recognized a Greenhouse control identifier and application boundary.');
+  if (platformHint) add(platformHint, 0.89, 'context', field.adapter?.id === 'greenhouse'
+    ? 'Recognized a Greenhouse control identifier and application boundary.'
+    : 'Recognized a Lever control identifier and application boundary.');
 
   const scoped = contextAliases[sectionKind] as Partial<Record<string, SemanticField>>;
   const labels = [...new Set(authored)];
+  if (context.applicantContactName && applicantNameContext && identity.label === 'name' &&
+    !weakLabels.includes(field.labelSource) && field.type === 'text') {
+    add('FULL_NAME', 0.96, 'context', 'An isolated Name label shares the applicant form with a contact field.');
+  }
+  const company = normalizeText(context.company);
   for (const label of labels) {
     if (platformHint === 'PHONE_COUNTRY_CODE' && /^country(?: region)?$/.test(label)) continue;
     if (Object.hasOwn(scoped, label) && scoped[label]) add(scoped[label], explicitKind !== 'general' ? 0.97 : 0.85, 'context', 'Label and form context agree.');
     const signal = contextSignal(label);
     if (signal) add(signal, 0.94, 'context', 'Question wording identifies the requested eligibility information.');
+    if (/^(?:have you|were you|did you)\b/.test(label) && /\b(?:worked|work|employed|employee)\b/.test(label) &&
+      /\b(?:previously|ever|before|formerly)\b/.test(label) && !/\b(?:not|contractor|relative|family)\b/.test(label) &&
+      (/\b(?:here|with us|for us|this company|this employer|our company)\b/.test(label) || company && includesPhrase(label, company))) {
+      add('PREVIOUS_EMPLOYMENT_WITH_COMPANY', 0.9, 'context', 'The question asks about prior work for the applying company.');
+    }
     const strong = !weakLabels.includes(field.labelSource) || label === question || label === accessibleName;
     if (!ambiguousAliases.has(label)) {
       for (const semantic of index.get(label) ?? []) add(semantic, strong ? 0.96 : 0.77, strong ? 'exact' : 'keyword',
         strong ? 'Exact normalized label or alias.' : 'Exact match from a lower-priority label hint.');
     }
     for (const [semantic, match, exclude] of phrases) {
+      if (semantic === 'RELEVANT_EXPERIENCE' && candidates.has('YEARS_OF_EXPERIENCE')) continue;
+      if (field.adapter?.id === 'lever' && field.adapter.custom && ['YEARS_OF_EXPERIENCE', 'WILLING_TO_RELOCATE', 'AVAILABLE_START_DATE'].includes(semantic)) continue;
       if (match.test(label) && !exclude?.test(label)) add(semantic, strong ? 0.83 : 0.68, 'keyword', 'Recognized a field-specific phrase.');
     }
   }
@@ -184,7 +220,7 @@ export function classifyField(field: ScannedField, context: ClassificationContex
   const ranked = [...candidates.values()].sort((left, right) => right.score - left.score || left.semantic.localeCompare(right.semantic));
   const best = ranked[0];
   if (!best) {
-    const semantic = field.type === 'file' ? 'ADDITIONAL_DOCUMENT' : field.question || field.type === 'textarea' || identity.label.split(' ').length > 5 ? 'CUSTOM_QUESTION' : 'UNKNOWN';
+    const semantic = field.question || isMultiline(field) || identity.label.split(' ').length > 5 ? 'CUSTOM_QUESTION' : 'UNKNOWN';
     return baseResult(field, identity, semantic, 0, 'unresolved', [], 'No reliable classification evidence was found.', false, []);
   }
   const rival = ranked.find((item) => conflicting(best.semantic, item.semantic, best.strategy, item.strategy));

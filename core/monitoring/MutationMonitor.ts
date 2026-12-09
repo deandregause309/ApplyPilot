@@ -3,10 +3,11 @@ import { controlSelector } from '../scanner/LabelExtractor';
 
 const observed = ['id', 'class', 'style', 'name', 'type', 'for', 'form', 'role', 'required', 'disabled', 'readonly', 'open',
   'inert', 'hidden', 'src', 'srcdoc', 'placeholder', 'title', 'autocomplete', 'label', 'multiple', 'slot',
-  'min', 'max', 'step', 'minlength', 'maxlength', 'pattern', 'accept', 'contenteditable', 'aria-label', 'aria-labelledby',
+  'min', 'max', 'step', 'minlength', 'maxlength', 'data-max-words', 'data-question', 'pattern', 'accept', 'contenteditable', 'aria-label', 'aria-labelledby', 'aria-multiline',
   'aria-description', 'aria-describedby', 'aria-required', 'aria-disabled', 'aria-readonly', 'aria-hidden',
   'aria-expanded', 'aria-controls', 'aria-owns', 'aria-selected', 'aria-checked', 'aria-invalid', 'aria-errormessage'];
-const structural = controlSelector + ',iframe,form,fieldset,section,label,legend,option,[role="option"],details,h1,h2,h3,[data-question-label]';
+const labels = 'label,legend,option,[role="option"],[data-question-label],.application-label';
+const structural = controlSelector + ',iframe,form,fieldset,section,details,h1,h2,h3,' + labels;
 
 function generated(node: Node) {
   const element = node.nodeType === 1 ? node as Element : node.parentElement;
@@ -24,7 +25,9 @@ function relevant(record: MutationRecord) {
   if (record.type === 'childList') {
     const nodes = [...record.addedNodes, ...record.removedNodes];
     if (nodes.length && nodes.every(generated)) return false;
-    return nodes.some(hasCandidate) || Boolean(record.target.parentElement?.closest('label,legend,option,[role="option"]'));
+    const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
+    return nodes.some(hasCandidate) || Boolean(target?.closest(labels) ||
+      nodes.some((node) => node.nodeType === 3) && target?.closest('[id],textarea,[contenteditable]'));
   }
   const element = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
   return Boolean(element?.matches(structural) || element?.closest('label,legend,[role="option"],form,[role="form"]') ||

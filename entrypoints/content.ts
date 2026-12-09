@@ -2,8 +2,13 @@ import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isPagePing, type PagePong } from '../lib/messaging/protocol';
 import { isScanCommand, type ScanUpdate } from '../lib/messaging/scanner';
-import { executionReply, isExecutionCommand } from '../lib/messaging/execution';
+import { executionEnvelope, executionReply, isExecutionCommand } from '../lib/messaging/execution';
+import { executionStages, type ExecutionStage } from '../models/execution';
 import { createScanSession } from '../core/scanner/ScanSession';
+import { traceExecution } from '../lib/messaging/ExecutionTrace';
+import { traceScan } from '../lib/messaging/ScanTrace';
+import { observeApplications } from '../lib/applications/observation';
+import { normalizeApplicationUrl } from '../core/applications/identity';
 
 export default defineContentScript({
   matches: [
@@ -18,10 +23,11 @@ export default defineContentScript({
   main(ctx) {
     const world = globalThis as typeof globalThis & { applyPilotScanner?: object };
     if (world.applyPilotScanner) return;
+    const tracking = observeApplications(document);
     const session = createScanSession(document, (pageId) => {
       const update: ScanUpdate = { type: 'applypilot/scanner-update', pageId };
       void browser.runtime.sendMessage(update).catch(() => { /* The side panel may be closed. */ });
-    });
+    }, tracking.report);
     world.applyPilotScanner = session;
     const onMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (
       message: unknown,
@@ -32,18 +38,50 @@ export default defineContentScript({
       if (sender.id !== browser.runtime.id || sender.tab || sender.url !== browser.runtime.getURL('/background.js')) return;
 
       if (isPagePing(message)) sendResponse({ type: 'applypilot/page-pong' } satisfies PagePong);
-      else if (isScanCommand(message)) sendResponse(session.handle(message));
+      else if (isScanCommand(message)) {
+        const start = performance.now();
+        traceScan('content-received', { type: message.type, requestId: message.requestId, frameId: 0 });
+        const response = session.handle(message);
+        if (message.action === 'scan' || message.action === 'automatic' && message.enabled) tracking.refresh();
+        traceScan('content-serialize-response', { type: response.type, requestId: response.requestId, frameId: 0,
+          pageId: response.pageId, scanId: response.latest?.id, fieldCount: response.latest?.counts.total,
+          code: response.issue ?? undefined, durationMs: performance.now() - start });
+        sendResponse({ ...response, pageUrl: normalizeApplicationUrl(document.URL) });
+      }
       else if (isExecutionCommand(message)) {
-        void session.execute(message).then(sendResponse, () => sendResponse(executionReply(message.requestId, 'INVALID_REQUEST')));
+        let stage: ExecutionStage = 'CONTENT_RECEIVED';
+        const mark = (next: ExecutionStage) => {
+          if (executionStages.indexOf(next) >= executionStages.indexOf(stage)) stage = next;
+          traceExecution(message.requestId, next);
+        };
+        mark(stage);
+        void session.execute(message, mark).then(async (response) => {
+          if (message.action === 'check-file' && !response.issue && !response.result) {
+            const recorded: unknown = await browser.runtime.sendMessage({ type: 'applypilot/attachment-target', requestId: message.requestId })
+              .catch(() => false);
+            if (recorded !== true) { sendResponse(executionReply(message.requestId, 'DOCUMENT_CHANGED', null, { stage })); return; }
+          }
+          traceExecution(message.requestId, 'CONTENT_RESPONSE_SENT', response.issue ?? response.result?.status);
+          sendResponse({ ...response, delivery: { stage } });
+        }, () => {
+          traceExecution(message.requestId, 'CONTENT_RESPONSE_SENT', 'INTERNAL_ERROR');
+          sendResponse(executionReply(message.requestId, 'INTERNAL_ERROR', null, { stage }));
+        });
         return true;
       }
+      const invalid = executionEnvelope(message, 'applypilot/execution-command');
+      if (invalid) sendResponse(executionReply(invalid.requestId, invalid.compatible ? 'INVALID_PAYLOAD' : 'PROTOCOL_MISMATCH'));
     };
 
     browser.runtime.onMessage.addListener(onMessage);
     ctx.onInvalidated(() => {
-      browser.runtime.onMessage.removeListener(onMessage);
-      session.dispose();
-      if (world.applyPilotScanner === session) delete world.applyPilotScanner;
+      try {
+        if (browser.runtime.id) browser.runtime.onMessage.removeListener(onMessage);
+      } finally {
+        tracking.dispose();
+        session.dispose();
+        if (world.applyPilotScanner === session) delete world.applyPilotScanner;
+      }
     });
   },
 });

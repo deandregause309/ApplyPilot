@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "wxt -b chrome",
+    "codex:bridge": "node scripts/codex-bridge.mjs",
+    "dev:codex": "node scripts/dev-with-codex.mjs",
     "build": "wxt build -b chrome",
     "zip": "wxt zip -b chrome",
     "compile": "tsc --noEmit",
@@ -16,9 +18,13 @@
     "test": "vitest run --pool=threads",
     "test:browser": "node tests/e2e/profiles.mjs",
     "test:scanner": "node tests/e2e/scanner.mjs",
+    "test:e2e": "node scripts/test-browser.mjs",
+    "test:package": "node scripts/verify-package.mjs",
     "postinstall": "wxt prepare"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },
@@ -32,6 +38,7 @@
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "linkedom": "^0.18.15",
+    "react-select": "5.10.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0",

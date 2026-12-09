@@ -23,6 +23,8 @@ const direct = {
   YEARS_OF_EXPERIENCE: (p) => p.professional.yearsOfExperience, LINKEDIN_URL: (p) => p.professional.linkedInUrl,
   GITHUB_URL: (p) => p.professional.githubUrl, PORTFOLIO_URL: (p) => p.professional.portfolioUrl,
   PERSONAL_WEBSITE_URL: (p) => p.professional.websiteUrl,
+  GITLAB_URL: (p) => p.professional.gitLabUrl, PROFESSIONAL_BLOG_URL: (p) => p.professional.blogUrl,
+  OTHER_PROFESSIONAL_URL: (p) => p.professional.otherProfessionalUrl,
   TECHNICAL_SKILLS: (p) => p.skills.technical, PROGRAMMING_LANGUAGES: (p) => p.skills.programmingLanguages,
   FRAMEWORKS: (p) => p.skills.frameworks, TOOLS_AND_TECHNOLOGIES: (p) => p.skills.tools,
   SPOKEN_LANGUAGES: (p) => p.skills.spokenLanguages, CERTIFICATIONS: (p) => p.skills.certifications,
@@ -137,8 +139,22 @@ export function mapProfileField(profile: ApplicantProfile | null, semantic: Sema
   if (recordKind(semantic)) return recordValue(profile, semantic, binding);
   if (semanticFields[semantic].category === 'Employment eligibility') return eligibilityValue(profile, semantic, field);
   if (semantic === 'FULL_NAME') {
-    const { legalFirstName, middleName, legalLastName } = profile.personal;
-    return { value: legalFirstName && legalLastName ? [legalFirstName, middleName, legalLastName].filter(Boolean).join(' ') : null, source: 'derived' };
+    const { fullName, legalFirstName, middleName, legalLastName, nameSuffix } = profile.personal;
+    if (fullName?.trim()) return { value: fullName.trim(), source: 'profile' };
+    return { value: legalFirstName && legalLastName ? [legalFirstName, middleName, legalLastName, nameSuffix].filter(Boolean).join(' ') : null, source: 'derived' };
+  }
+  if (semantic === 'CURRENT_COMPANY' && !profile.professional.currentCompany.trim()) {
+    const current = profile.workExperience.filter(({ currentlyEmployed, endDate }) => currentlyEmployed && !endDate);
+    return { value: current.length === 1 ? current[0]?.company.trim() || null : null, source: 'derived' };
+  }
+  if (semantic === 'CURRENT_LOCATION') {
+    const { city, stateOrProvince, country } = profile.personal;
+    const wording = normalizeText(field.question ?? field.label);
+    const region = /\bcity and (?:state|province)\b/.test(wording);
+    const nation = /\bcity and country\b/.test(wording);
+    const complete = city && (!region || stateOrProvince) && (!(nation || field.adapter?.control === 'search-location') || country);
+    const parts = region ? [city, stateOrProvince] : nation ? [city, country] : [city, stateOrProvince, country];
+    return { value: complete ? parts.filter(Boolean).join(', ') : null, source: 'derived' };
   }
   if (semantic === 'EXPECTED_SALARY') {
     const { salaryMinimum, salaryMaximum } = profile.jobPreferences;

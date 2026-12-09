@@ -4,8 +4,10 @@ import { detectApplication } from '../detection/ApplicationDetector';
 import type { resolveAdapter } from '../ats/AdapterRegistry';
 import type { traverse } from './DOMTraverser';
 import type { createLocatorGenerator } from './SelectorGenerator';
+import { enrichJobMetadata } from '../ats/JobContext';
+import { traceScan } from '../../lib/messaging/ScanTrace';
 
-export function normalizeScanResult({ document, scanId, start, fields, sections, dom, candidateLimitReached, getLocators, integration }: {
+export function normalizeScanResult({ document, scanId, start, fields, sections, dom, candidateLimitReached, skippedFields = 0, getLocators, integration }: {
   document: Document;
   scanId: string;
   start: number;
@@ -13,15 +15,39 @@ export function normalizeScanResult({ document, scanId, start, fields, sections,
   sections: ScanSection[];
   dom: ReturnType<typeof traverse>;
   candidateLimitReached: boolean;
+  skippedFields?: number;
   getLocators: ReturnType<typeof createLocatorGenerator>;
   integration: ReturnType<typeof resolveAdapter>;
 }): ScanResult {
-  const { platform, status, forms, mappingScope } = integration;
+  const { platform, status, forms, mappingScope, job: adapterJob } = integration;
   const warnings: string[] = [];
+  let enrichment: ReturnType<typeof enrichJobMetadata> | undefined;
+  let jobContextIncomplete = false;
+  const jobContextFailure = (error: unknown) => {
+    if (!jobContextIncomplete) traceScan('job-context-failed', { scanId, code: 'JOB_CONTEXT_UNAVAILABLE' }, error);
+    jobContextIncomplete = true;
+  };
+  try {
+    enrichment = enrichJobMetadata(document, platform.id, adapterJob, jobContextFailure);
+  } catch (error) {
+    jobContextFailure(error);
+  }
+  if (jobContextIncomplete) warnings.push('Some job details could not be read. Detected fields are still available.');
+  const job = enrichment?.job ?? adapterJob;
+  const jobContext = enrichment?.jobContext;
+  if (skippedFields) warnings.push(`${skippedFields} form ${skippedFields === 1 ? 'field could' : 'fields could'} not be read. Check the form for missing fields.`);
   if (dom.truncated || fields.length === maxFields || candidateLimitReached) warnings.push('The scan reached its traversal or field limit.');
   if (dom.frames.some((frame) => !frame.accessible)) warnings.push('Some embedded frames were inaccessible and were skipped.');
   const requiredCount = fields.filter((field) => field.required).length;
   const application = detectApplication(document, fields, platform);
+  if (adapterJob && platform.id !== 'greenhouse') {
+    application.title = job?.title?.value ?? null;
+    application.company = job?.company?.value ?? null;
+  } else {
+    application.title = job?.title?.value ?? application.title;
+    application.company = job?.company?.value ?? application.company;
+  }
+  application.location = job?.location?.value ?? application.location ?? null;
   if (forms) {
     application.status = forms.size && fields.some((field) => field.visible) ? 'detected' : forms.size ? 'possible' : 'none';
     application.confidence = application.status === 'detected' ? 'high' : application.status === 'possible' ? 'medium' : 'low';
@@ -30,6 +56,8 @@ export function normalizeScanResult({ document, scanId, start, fields, sections,
     schemaVersion: scanSchemaVersion, id: scanId, scannedAt: new Date().toISOString(), durationMs: 0,
     application, platform, adapter: status, sections, fields, warnings,
     ...(mappingScope ? { mappingScope } : {}),
+    ...(job && Object.keys(job).length ? { job } : {}),
+    ...(jobContext && Object.keys(jobContext).length ? { jobContext } : {}),
     frames: [{ id: 'main', parentId: null, access: 'accessible', locator: null }, ...dom.frames.map(({ frame, parent, id, accessible }) => ({
       id, parentId: parent.frameId, access: accessible ? 'accessible' as const : 'inaccessible' as const,
       locator: getLocators(frame, parent.shadowPath, null, null)[0] ?? null,

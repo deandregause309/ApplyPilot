@@ -6,6 +6,11 @@ import { profileRepository } from '../../lib/storage/profiles';
 import { primaryButton, secondaryButton, TextField, type Confirm } from './controls';
 import { ProfileEditor } from './ProfileEditor';
 import { profileError, type ProfilesState } from './use-profiles';
+import { SavedAnswersPanel } from './SavedAnswersPanel';
+import { activeDocument } from '../../models/document';
+import { resumeAnswerContext } from '../../core/classification/SavedAnswerContext';
+import type { SavedAnswerPreferences } from '../../models/saved-answer';
+import type { DocumentsState } from '../resumes/use-documents';
 
 const updatedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
@@ -18,11 +23,16 @@ function downloadProfiles(json: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ProfilesPanel({ state, confirm, onDirtyChange }: {
+export function ProfilesPanel({ state, confirm, onDirtyChange, documents, savedPreferences }: {
   state: ProfilesState; confirm: Confirm; onDirtyChange: (dirty: boolean) => void;
+  documents: DocumentsState;
+  savedPreferences: SavedAnswerPreferences;
 }) {
   const { collection, error, busy, save, refresh } = state;
   const [editing, setEditing] = useState<ApplicantProfile | 'new'>();
+  const [libraryId, setLibraryId] = useState('');
+  const [libraryDirty, setLibraryDirty] = useState(false);
+  const libraryProfile = collection?.profiles.find((profile) => profile.id === (libraryId || collection.activeProfileId));
   const [renaming, setRenaming] = useState<ApplicantProfile>();
   const [name, setName] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -86,7 +96,10 @@ export function ProfilesPanel({ state, confirm, onDirtyChange }: {
     }
   }
 
-  const startEditor = (profile: ApplicantProfile | 'new') => {
+  const startEditor = async (profile: ApplicantProfile | 'new') => {
+    if (libraryDirty && !await confirm({ title: 'Discard saved answer edits?', detail: 'The current answer edits will be lost.', action: 'Discard edits' })) return;
+    setLibraryDirty(false);
+    onDirtyChange(false);
     setActionError('');
     setFeedback('');
     setRenaming(undefined);
@@ -110,7 +123,7 @@ export function ProfilesPanel({ state, confirm, onDirtyChange }: {
     {!editing && !collection && !error && <p role="status" className="mt-4 text-sm text-slate-600">Loading profiles…</p>}
     {!editing && collection && <div className="mt-5 space-y-4">
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={primaryButton} disabled={unavailable} onClick={() => startEditor('new')}>New profile</button>
+        <button type="button" className={primaryButton} disabled={unavailable} onClick={() => void startEditor('new')}>New profile</button>
         <button type="button" className={secondaryButton} disabled={unavailable} onClick={() => fileInput.current?.click()}>Import JSON</button>
         <button type="button" className={secondaryButton} disabled={unavailable || !collection.profiles.length} onClick={() => void exportProfiles()}>Export JSON</button>
         <input ref={fileInput} type="file" accept=".json,application/json" aria-label="Choose a profile JSON file" hidden onChange={(event) => {
@@ -159,7 +172,7 @@ export function ProfilesPanel({ state, confirm, onDirtyChange }: {
                 <button type="button" className={secondaryButton} disabled={busy} onClick={() => setRenaming(undefined)}>Cancel rename</button>
               </div>
             </form> : <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" className={secondaryButton} disabled={unavailable} onClick={() => startEditor(profile)}>Edit</button>
+              <button type="button" className={secondaryButton} disabled={unavailable} onClick={() => void startEditor(profile)}>Edit</button>
               <button type="button" className={secondaryButton} disabled={unavailable} onClick={() => { setName(profile.name); setRenaming(profile); }}>Rename</button>
               <button type="button" className={secondaryButton} disabled={unavailable} onClick={() => void mutate(() => profileRepository.duplicate(profile.id), 'Profile duplicated.')}>Duplicate</button>
               <button type="button" className={secondaryButton} disabled={unavailable || active}
@@ -173,6 +186,22 @@ export function ProfilesPanel({ state, confirm, onDirtyChange }: {
           </li>;
         })}
       </ul>
+      {libraryProfile && <>
+        {collection.profiles.length > 1 && <label className="block text-sm">Saved answers for applicant
+          <select className="ml-2 max-w-full rounded border border-slate-300 p-1" value={libraryProfile.id} onChange={async (event) => {
+            const id = event.currentTarget.value;
+            if (libraryDirty && !await confirm({ title: 'Discard saved answer edits?', detail: 'The current answer edits will be lost.', action: 'Discard edits' })) return;
+            setLibraryId(id);
+            setLibraryDirty(false);
+            onDirtyChange(false);
+          }}>
+            {collection.profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.name}</option>)}
+          </select>
+        </label>}
+        <SavedAnswersPanel key={libraryProfile.id} profile={libraryProfile} state={state} preferences={savedPreferences}
+          resumeContext={documents.loaded ? resumeAnswerContext(activeDocument(documents.snapshot, libraryProfile.id, 'RESUME')) : undefined}
+          confirm={confirm} onDirtyChange={(dirty) => { setLibraryDirty(dirty); onDirtyChange(dirty); }} />
+      </>}
     </div>}
   </>;
 }

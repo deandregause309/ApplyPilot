@@ -6,7 +6,9 @@ import { createExecutionSession } from '../../core/execution/ExecutionSession';
 import { approvedOperation, orderOperations, preflight } from '../../core/execution/Preflight';
 import { until, wait } from '../../core/execution/Waiting';
 import { createFormScanner } from '../../core/scanner/FormScanner';
-import { isExecutionCommand, isExecutionRequest } from '../../lib/messaging/execution';
+import { equivalentScan } from '../../core/scanner/ScanRevision';
+import { reviewAnswerIdentity } from '../../components/classification/ReviewRevision';
+import { executionOwner, executionProtocolVersion, isExecutionCommand, isExecutionRequest } from '../../lib/messaging/execution';
 import { defaultAnalysisSettings } from '../../models/classification';
 import { defaultExecutionSettings } from '../../models/execution';
 import { emptyProfile } from '../../models/profile';
@@ -36,8 +38,11 @@ describe('autofill trust boundaries and execution lifecycle', () => {
     const scope = { sessionId: id(), planId: id(), pageId: id(), scanId: id(), origin: 'https://example.test' };
     const ref = { id: id(), fieldId: id(), frameId: 'main', kind: 'SET_TEXT', reviewed: false, overwrite: false };
     const command = { type: 'applypilot/execution-command', owner: id(), requestId: id(), scope,
+      protocol: executionProtocolVersion, expiresAt: Date.now() + 5000,
       action: 'begin', approved: [ref], settings: defaultExecutionSettings };
     expect(isExecutionCommand(command)).toBe(true);
+    expect(isExecutionCommand({ ...command, protocol: executionProtocolVersion + 1 })).toBe(false);
+    expect(isExecutionCommand({ ...command, expiresAt: undefined })).toBe(false);
     expect(isExecutionCommand({ ...command, approved: [ref, ref] })).toBe(false);
     expect(isExecutionCommand({ ...command, settings: { ...defaultExecutionSettings, retries: 3 } })).toBe(false);
     expect(isExecutionCommand({ ...command, scope: { ...scope, origin: 'chrome://extensions' } })).toBe(false);
@@ -45,8 +50,13 @@ describe('autofill trust boundaries and execution lifecycle', () => {
     expect(isExecutionCommand({ ...command, action: 'step', operation: approved })).toBe(true);
     expect(isExecutionCommand({ ...command, action: 'step', operation: { ...approved, overwrite: true } })).toBe(false);
     expect(isExecutionCommand({ ...command, action: 'step', operation: { ...approved, frameId: 'unknown' } })).toBe(false);
-    expect(isExecutionRequest({ ...command, type: 'applypilot/execution-request', tabId: 1, windowId: 1,
-      profileId: id(), profileUpdatedAt: new Date().toISOString() })).toBe(true);
+    const request = { ...command, type: 'applypilot/execution-request', tabId: 1, windowId: 1,
+      profileId: id(), profileUpdatedAt: new Date().toISOString(), panelId: id() };
+    expect(isExecutionRequest(request)).toBe(true);
+    expect(isExecutionRequest({ ...request, panelId: undefined })).toBe(false);
+    expect(executionOwner(undefined, request.panelId)).toBe(request.panelId);
+    expect(executionOwner(command.owner, request.panelId)).toBe(command.owner);
+    expect(isExecutionCommand({ ...command, action: 'step', operation: { ...approved, value: { type: 'checked', checked: true } } })).toBe(false);
   });
 
   it('rejects stale plans and filters legal consent and uploads out of approved operations', () => {
@@ -88,23 +98,67 @@ describe('autofill trust boundaries and execution lifecycle', () => {
     expect(() => resolve.resolve(scan.result.fields[0]!.id)).toThrow('STALE_PLAN');
   });
 
+  it('keeps equivalent revisions and detects changed field structure, values, and DOM identity', () => {
+    const { document, scanner, scan } = fixture();
+    const input = document.querySelector<HTMLInputElement>('#first')!;
+    input.classList.add('cosmetic-class');
+    expect(equivalentScan(scan, scanner.scan(document))).toBe(true);
+    input.setAttribute('required', '');
+    const required = scanner.scan(document);
+    expect(equivalentScan(scan, required)).toBe(false);
+    expect(required.result.fields[0]?.id).toBe(scan.result.fields[0]?.id);
+    input.value = 'Typed by the applicant';
+    const populated = scanner.scan(document);
+    input.value = 'Newer applicant edit';
+    const edited = scanner.scan(document);
+    expect(edited.result.fields[0]?.valueRevision).not.toBe(populated.result.fields[0]?.valueRevision);
+    expect(JSON.stringify(edited.result)).not.toContain('Newer applicant edit');
+    expect(equivalentScan(populated, edited)).toBe(false);
+    input.replaceWith(input.cloneNode());
+    expect(equivalentScan(edited, scanner.scan(document))).toBe(false);
+  });
+
+  it('keeps the full authored wording of a long application question', () => {
+    const question = 'Describe how you handled this situation. ' + 'Include the decisions you owned and the constraints you considered. '.repeat(5) + 'What was the outcome?';
+    const { scan } = fixture('<label for="question">' + question + '</label><textarea id="question"></textarea>');
+    expect(scan.result.fields[0]?.question).toBe(question);
+  });
+
+  it('keeps proposal review for an equivalent answer and invalidates a changed answer or field requirement', () => {
+    const { document, scanner, scan } = fixture();
+    const { plan } = build(scan.result);
+    const initial = reviewAnswerIdentity(plan.entries[0]!, scan.result.fields[0]!);
+    const same = scanner.scan(document);
+    expect(reviewAnswerIdentity(build(same.result).plan.entries[0]!, same.result.fields[0]!)).toBe(initial);
+    expect(reviewAnswerIdentity({ ...plan.entries[0]!, raw: 'Other applicant', formatted: 'Other applicant' },
+      scan.result.fields[0]!)).not.toBe(initial);
+    document.querySelector('#first')!.setAttribute('required', '');
+    const changed = scanner.scan(document);
+    expect(reviewAnswerIdentity(build(changed.result).plan.entries[0]!, changed.result.fields[0]!)).not.toBe(initial);
+  });
+
   it('rejects stale, concurrent, unapproved, and replayed operations for a scoped session', async () => {
     const { document, scan, scanner } = fixture('<label>Upload resume<input type="file"></label>');
     const pageId = id();
     const scope = { sessionId: id(), planId: id(), pageId, scanId: scan.result.id, origin: 'https://jobs.example.test' };
     const field = scan.result.fields[0]!;
     const ref = { id: id(), fieldId: field.id, frameId: field.frameId, kind: 'SET_TEXT' as const, reviewed: true, overwrite: false };
-    const command = { type: 'applypilot/execution-command' as const, owner: id(), requestId: id(), scope };
+    const command = { type: 'applypilot/execution-command' as const, owner: id(), requestId: id(), scope,
+      protocol: executionProtocolVersion, expiresAt: Date.now() + 5000 };
     const approved = { ...ref, kind: 'SET_TEXT' as const, value: { type: 'text' as const, text: 'Synthetic' }, reviewed: true, overwrite: false };
     const session = createExecutionSession(document, { current: () => ({ pageId, scan }), rescan: () => scanner.scan(document), finish: () => {} });
     try {
+      expect((await session.handle({ ...command, expiresAt: Date.now(), action: 'begin',
+        approved: [ref], settings: defaultExecutionSettings })).issue).toBe('REQUEST_EXPIRED');
+      expect(session.running).toBe(false);
       expect((await session.handle({ ...command, action: 'step', operation: approved })).issue).toBe('STALE_PLAN');
       expect((await session.handle({ ...command, action: 'begin', approved: [ref], settings: defaultExecutionSettings })).issue).toBeNull();
+      expect((await session.handle({ ...command, owner: id(), action: 'step', operation: approved })).issue).toBe('STALE_PLAN');
       expect((await session.handle({ ...command, action: 'begin', approved: [ref], settings: defaultExecutionSettings })).issue).toBe('BUSY');
-      expect((await session.handle({ ...command, action: 'step', operation: { ...approved, id: id() } })).issue).toBe('INVALID_REQUEST');
-      expect((await session.handle({ ...command, action: 'step', operation: { ...approved, kind: 'SET_DATE' } })).issue).toBe('INVALID_REQUEST');
+      expect((await session.handle({ ...command, action: 'step', operation: { ...approved, id: id() } })).issue).toBe('NOT_APPROVED');
+      expect((await session.handle({ ...command, action: 'step', operation: { ...approved, kind: 'SET_DATE' } })).issue).toBe('NOT_APPROVED');
       expect((await session.handle({ ...command, action: 'step', operation: approved })).result?.status).toBe('UNSUPPORTED');
-      expect((await session.handle({ ...command, action: 'step', operation: approved })).issue).toBe('INVALID_REQUEST');
+      expect((await session.handle({ ...command, action: 'step', operation: approved })).issue).toBe('NOT_APPROVED');
       expect((await session.handle({ ...command, action: 'finish' })).issue).toBeNull();
       expect(session.running).toBe(false);
     } finally { session.dispose(); }

@@ -1,5 +1,7 @@
 import type { AdapterContext, AdapterDetectionResult } from './ATSAdapter';
 import { unrelatedForm } from '../detection/ApplicationDetector';
+import type { JobMetadata } from '../../models/ats';
+import { cleanText } from '../scanner/DOM';
 
 const hosts = new Set(['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io']);
 export function greenhouseUrl(value: string | null, base?: string) {
@@ -19,6 +21,31 @@ export function greenhouseIdentifiers(url: URL) {
   const board = match?.[1] ?? (embed ? url.searchParams.get('for') : boardPath.exec(url.pathname)?.[1]);
   const job = match?.[2] ?? url.searchParams.get('gh_jid') ?? (embed ? url.searchParams.get('token') : null);
   return { board: board && /^[\w-]{1,100}$/.test(board) ? board : null, job: job && /^\d{1,24}$/.test(job) ? job : null };
+}
+
+function greenhouseMetadata(document: Document, url: URL): JobMetadata {
+  const { board, job } = greenhouseIdentifiers(url);
+  if (!job) return {};
+  const metadata: JobMetadata = { postingId: { value: job, source: 'url', confidence: 'high' } };
+  if (board) metadata.board = { value: board, source: 'url', confidence: 'high' };
+  const application = new URL(url.origin + url.pathname);
+  if (embedPath.test(url.pathname)) {
+    if (board) application.searchParams.set('for', board);
+    application.searchParams.set('token', job);
+  } else if (!jobPath.test(url.pathname)) application.searchParams.set('gh_jid', job);
+  if (application.href.length <= 600) metadata.applicationUrl = { value: application.href, source: 'url', confidence: 'high' };
+  if (board) metadata.canonicalUrl = { value: `${url.origin}/${board}/jobs/${job}`, source: 'url', confidence: 'high' };
+  const logos = [...document.querySelectorAll('img[alt][src]')].slice(0, 35).flatMap((image) => {
+    if (image.closest('form')) return [];
+    try {
+      const source = new URL(image.getAttribute('src') ?? '', document.URL);
+      if (!/^s\d+-recruiting\.cdn\.greenhouse\.io$/.test(source.hostname)) return [];
+      const name = cleanText(image.getAttribute('alt')?.match(/^(.+)\s+logo$/i)?.[1], 600);
+      return name ? [name] : [];
+    } catch { return []; }
+  });
+  if (new Set(logos).size === 1) metadata.company = { value: logos[0]!, source: 'page-markup', confidence: 'medium' };
+  return metadata;
 }
 
 function mappingScope(url: URL | null | undefined) {
@@ -88,7 +115,7 @@ export function detectGreenhouse({ document, roots, frames }: AdapterContext): A
     (jobPath.test(url.pathname) || /job_app\/?$/.test(url.pathname)));
   if (inaccessible) warnings.push('Chrome cannot read an embedded Greenhouse application. Open the hosted application in its own tab.');
   const scope = { platform: { id: 'greenhouse' as const, confidence: own ? 'high' as const : 'medium' as const, evidence },
-    warnings };
+    warnings, job: url ? greenhouseMetadata(markedDocument ?? document, url) : undefined };
   if (ambiguous) {
     warnings.push('More than one Greenhouse application form was found. Open the intended application in its own tab.');
     return { ...scope, forms: new Set<Element>(), layout: 'unrecognized' };

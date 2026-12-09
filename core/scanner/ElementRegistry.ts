@@ -28,6 +28,7 @@ export function createElementRegistry() {
 
   return {
     idFor,
+    reuseId(element: Element, id: string) { ids.set(element, id); },
     groupId,
     replaceTargets(targets: Map<string, Element>) { currentTargets = targets; },
     clear() { currentTargets.clear(); },

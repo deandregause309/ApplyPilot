@@ -24,6 +24,7 @@ export const semanticFields = {
     PHONE: ['Phone','phone','personal.phone + countryCallingCode'], PHONE_COUNTRY_CODE: ['Phone country code','phone','personal.countryCallingCode'],
     ADDRESS_LINE_1: ['Address line 1','text','personal.addressLine1'], ADDRESS_LINE_2: ['Address line 2','text','personal.addressLine2'],
     CITY: ['City','text','personal.city'], STATE: ['State or province','text','personal.stateOrProvince'],
+    CURRENT_LOCATION: ['Current location','text','personal address components'],
     POSTAL_CODE: ['Postal code','text','personal.postalCode'], COUNTRY: ['Country','text','personal.country'],
   }),
   ...fields('Professional', {
@@ -31,6 +32,8 @@ export const semanticFields = {
     PROFESSIONAL_SUMMARY: ['Professional summary','long','professional.summary'], YEARS_OF_EXPERIENCE: ['Years of experience','number','professional.yearsOfExperience'],
     LINKEDIN_URL: ['LinkedIn URL','url','professional.linkedInUrl'], GITHUB_URL: ['GitHub URL','url','professional.githubUrl'],
     PORTFOLIO_URL: ['Portfolio URL','url','professional.portfolioUrl'], PERSONAL_WEBSITE_URL: ['Personal website URL','url','professional.websiteUrl'],
+    GITLAB_URL: ['GitLab URL','url','professional.gitLabUrl'], PROFESSIONAL_BLOG_URL: ['Professional blog URL','url','professional.blogUrl'],
+    OTHER_PROFESSIONAL_URL: ['Other professional link','url','professional.otherProfessionalUrl'],
   }),
   ...fields('Work experience', {
     EMPLOYMENT_COMPANY: ['Employment company','text','workExperience.company'], EMPLOYMENT_TITLE: ['Employment title','text','workExperience.jobTitle'],
@@ -70,17 +73,26 @@ export const semanticFields = {
     WILLING_TO_TRAVEL: ['Willing to travel','boolean','jobPreferences.willingToTravel'],
   }),
   ...fields('Employment eligibility', {
+    AGE_ELIGIBILITY: ['Minimum age eligibility','boolean'],
     WORK_AUTHORIZATION: ['Work authorization','boolean','eligibility.authorizedToWork'],
     CURRENT_SPONSORSHIP: ['Current visa sponsorship','boolean','eligibility.requiresSponsorshipNow'],
     FUTURE_SPONSORSHIP: ['Future visa sponsorship','boolean','eligibility.requiresSponsorshipInFuture'],
     COMBINED_SPONSORSHIP: ['Current or future sponsorship','boolean','eligibility sponsorship answers'],
     WORK_AUTHORIZATION_DETAILS: ['Work authorization details','long','eligibility.details'],
   }, true),
+  ...fields('Application questions', {
+    PREVIOUS_EMPLOYMENT_WITH_COMPANY: ['Previous employment with this company','boolean'],
+    WILLING_TO_WORK_OVERTIME: ['Willing to work overtime','boolean'],
+    RELEVANT_EXPERIENCE: ['Role-specific experience','number'],
+  }, false, true),
   ...fields('Documents', {
     RESUME: ['Resume','file'], COVER_LETTER: ['Cover letter','file'], ADDITIONAL_DOCUMENT: ['Additional document','file'],
+    RESUME_UPLOAD: ['Resume upload','file'], COVER_LETTER_UPLOAD: ['Cover letter upload','file'],
+    OTHER_DOCUMENT_UPLOAD: ['Other document upload','file'], UNKNOWN_FILE_UPLOAD: ['Unknown file upload','file'],
   }),
   ...fields('Other', {
     REFERRAL_SOURCE: ['Referral source','special'], CUSTOM_QUESTION: ['Custom question','special'],
+    ADDITIONAL_INFORMATION: ['Additional information','long'], COVER_LETTER_TEXT: ['Cover letter text','long'],
     UNKNOWN: ['Unknown','special'], UNSUPPORTED: ['Unsupported','special'],
   }),
   ...fields('Sensitive questions', {

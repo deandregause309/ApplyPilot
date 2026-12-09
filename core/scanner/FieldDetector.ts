@@ -4,6 +4,7 @@ import { unrelatedForm } from '../detection/ApplicationDetector';
 import { attr, authoredText, references, rootOf } from './DOM';
 import { traverse, type WalkRoot } from './DOMTraverser';
 import { formFor } from './SectionDetector';
+import { dropdownTrigger } from './Dropdown';
 
 type Detection = { element: Element; type: FieldType; source: ScannedField['source']; backing?: Element };
 const supportedInputs = new Set(['text', 'email', 'tel', 'number', 'url', 'date', 'month', 'time', 'search', 'radio', 'checkbox', 'file']);
@@ -28,7 +29,9 @@ export function detectField(element: Element): Detection | null {
     const input = element as HTMLInputElement;
     const type = input.type ?? 'text';
     if (['hidden', 'password', 'button', 'submit', 'reset', 'image'].includes(type)) return null;
-    if (role === 'combobox' && type !== 'file') return { element, type: 'combobox', source: 'aria' };
+    if (role === 'combobox' && type !== 'file' || (type === 'text' || type === 'search') && element.hasAttribute('list')) {
+      return { element, type: 'combobox', source: role === 'combobox' ? 'aria' : 'native' };
+    }
     if (type === 'text' && element.getAttribute('aria-haspopup') === 'dialog' &&
       references(element, 'aria-controls').some((control) => control.matches('[role="dialog"]') && control.querySelector('[role="grid"]'))) {
       return { element, type: 'date', source: 'heuristic' };
@@ -39,6 +42,13 @@ export function detectField(element: Element): Detection | null {
   if (tag === 'textarea') return { element, type: 'textarea', source: 'native' };
   if (tag === 'select') return { element, type: element.hasAttribute('multiple') ? 'multiselect' : 'select', source: 'native' };
   if (tag === 'button' && element.matches('[type="submit"],[type="reset"]')) return null;
+  if (element.matches(dropdownTrigger)) return { element, type: 'combobox', source: 'aria' };
+  if (role === 'textbox' && element.getAttribute('aria-multiline') === 'true') {
+    const plain = element.matches('[contenteditable="plaintext-only"],[contenteditable="true"],[contenteditable=""]') &&
+      !element.parentElement?.closest('[contenteditable]:not([contenteditable="false"])') &&
+      !element.querySelector(':scope > :not(br)');
+    return { element, type: plain ? 'editable' : 'unsupported', source: 'aria' };
+  }
   if (role && customRoles[role]) return { element, type: customRoles[role], source: 'aria' };
   if (element.matches('[contenteditable]:not([contenteditable="false"])') &&
       !element.parentElement?.closest('[contenteditable]:not([contenteditable="false"])') &&
@@ -46,8 +56,9 @@ export function detectField(element: Element): Detection | null {
     return { element, type: 'editable', source: 'editable' };
   }
   if (element.matches('label[for],button[type="button"],[role="button"]')) {
-    const linked = (tag === 'label' && rootOf(element).getElementById(element.getAttribute('for') ?? '')) ||
-      references(element, 'aria-controls').find((node) => node.matches('input[type="file"]'));
+    const controlled = references(element, 'aria-controls').filter((node) => node.matches('input[type="file"]'));
+    const linked = tag === 'label' ? rootOf(element).getElementById(element.getAttribute('for') ?? '') :
+      controlled.length === 1 ? controlled[0] : null;
     if (linked && linked.matches('input[type="file"]')) return { element, type: 'file', source: 'heuristic', backing: linked };
     if (tag !== 'label' && /\b(?:upload|attach|choose) (?:a |your )?(?:resume|résumé|cv|cover letter|file|document)\b/i.test(attr(element, 'aria-label') ?? authoredText(element, 80) ?? '')) {
       return { element, type: 'file', source: 'heuristic' };
@@ -84,7 +95,8 @@ export function discoverFields(document: Document, idFor: (element: Element) => 
       else represented.add(candidate.element);
     }
     if (candidate.type === 'file' && candidate.source === 'heuristic' && !candidate.backing) {
-      const local = candidate.element.parentElement?.querySelector('input[type="file"]');
+      const localFiles = candidate.element.parentElement?.querySelectorAll('input[type="file"]');
+      const local = localFiles?.length === 1 ? localFiles[0] : null;
       if (local && byElement.has(local) && ['hidden', 'backing'].includes(vision(local))) {
         represented.add(local);
         candidate.backing = local;

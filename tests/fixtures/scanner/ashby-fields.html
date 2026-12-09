@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Application fixture</title>
+<style>.required-marker::after { content: "*"; }</style>
+<section aria-labelledby="application-title">
+  <h1 id="application-title">Job application</h1>
+  <div class="field-entry">
+    <label for="applicant-name">Name</label>
+    <div><input id="applicant-name" name="candidate_name" placeholder="Type here..." required></div>
+  </div>
+  <div class="field-entry">
+    <label for="applicant-email">Email</label>
+    <div><input id="applicant-email" type="email" required></div>
+  </div>
+  <div class="field-entry">
+    <label class="required-marker" for="unassigned-location-id">Location</label>
+    <div><input role="combobox" aria-haspopup="listbox" aria-autocomplete="list" placeholder="Start typing..."><button type="button" aria-label="Show locations"></button></div>
+  </div>
+  <div class="field-entry">
+    <label for="applicant-linkedin">LinkedIn Profile</label>
+    <div><input id="applicant-linkedin" type="url" required></div>
+  </div>
+  <div class="field-entry">
+    <label for="registered-agent">What is a registered agent and why is it important?</label>
+    <div class="question-description"><p>Maximum of two sentences. Use plain text.</p></div>
+    <textarea id="registered-agent" required></textarea>
+  </div>
+  <div class="field-entry">
+    <label for="applicant-project">Describe a project you delivered.</label>
+    <textarea id="applicant-project" required></textarea>
+  </div>
+  <button type="submit" id="application-submit">Submit application</button>
+</section>
+<script>
+  document.querySelector('#application-submit').addEventListener('click', () => { document.body.dataset.submitted = 'yes'; });
+</script>
+</html>

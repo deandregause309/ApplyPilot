@@ -20,6 +20,8 @@ export function TextFields<T>({ value, onChange, fields }: {
 export function PersonalFields({ value, onChange }: { value: PersonalInformation; onChange: (value: PersonalInformation) => void }) {
   return <div className={fieldsGrid}><TextFields value={value} onChange={onChange} fields={[
     ['legalFirstName', 'Legal first name'], ['middleName', 'Middle name'], ['legalLastName', 'Legal last name'],
+    ['nameSuffix', 'Name suffix (optional)'],
+    ['fullName', 'Full legal name (optional, in your preferred order)'],
     ['preferredName', 'Preferred name'], ['email', 'Email address', 'email'], ['countryCallingCode', 'Country calling code', 'tel'],
     ['phone', 'Phone number', 'tel'], ['addressLine1', 'Address line 1'], ['addressLine2', 'Address line 2'], ['city', 'City'],
     ['stateOrProvince', 'State or province'], ['postalCode', 'Postal code'], ['country', 'Country'],
@@ -36,6 +38,7 @@ export function ProfessionalFields({ value, onChange }: { value: ProfessionalInf
       <NumberField label="Years of professional experience" value={value.yearsOfExperience} onChange={(yearsOfExperience) => onChange({ ...value, yearsOfExperience })} />
       <TextFields value={value} onChange={onChange} fields={[
         ['linkedInUrl', 'LinkedIn URL', 'url'], ['githubUrl', 'GitHub URL', 'url'], ['portfolioUrl', 'Portfolio URL', 'url'], ['websiteUrl', 'Personal website URL', 'url'],
+        ['gitLabUrl', 'GitLab URL', 'url'], ['blogUrl', 'Professional blog URL', 'url'], ['otherProfessionalUrl', 'Other professional link', 'url'],
       ]} />
     </div>
   </div>;

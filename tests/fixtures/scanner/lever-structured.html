@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Simulated Lever structured location</title>
+<!-- Synthetic fixture using the location markup and event contract observed on hosted pages. -->
+<div class="posting-header"><h2>Fixture structured location</h2></div>
+<form id="application-form" action="https://jobs.lever.co/fixture/01234567-89ab-cdef-0123-456789abcdef/apply">
+  <label>Full name <input name="name" required></label>
+  <label>Email <input name="email" type="email" required></label>
+  <ul>
+    <li class="application-question structured-contact-location-question">
+      <label>
+        <div class="application-label">Current location</div>
+        <div class="application-field">
+          <input class="location-input" data-qa="location-input" id="location-input" name="location" required>
+          <input id="selected-location" type="hidden">
+          <div class="dropdown-container" hidden>
+            <div class="dropdown-results"></div>
+          </div>
+        </div>
+      </label>
+    </li>
+    <li class="application-question resume">
+      <label>
+        <div class="application-label">Resume/CV <span class="required">✱</span></div>
+        <div class="application-field">
+          Attach resume/CV
+          <input name="resume" id="resume-upload-input" type="file" hidden>
+        </div>
+      </label>
+      <span class="resume-upload-oversize" hidden>File exceeds the maximum upload size of 100MB.</span>
+    </li>
+  </ul>
+  <div class="section application-form additional-cards">
+    <h4 data-qa="card-name">Technical screening</h4>
+    <ul><li class="application-question custom-question">
+      <div>
+        <div class="application-label">Would you like to interview in Java?</div>
+        <div class="application-field"><ul class="multiple-choice">
+          <li><label><input type="radio" name="cards[fixture][field0]" value="Yes">Yes</label></li>
+          <li><label><input type="radio" name="cards[fixture][field0]" value="No">No</label></li>
+        </ul></div>
+      </div>
+    </li></ul>
+  </div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+const input = document.querySelector('#location-input');
+const selected = document.querySelector('#selected-location');
+const popup = document.querySelector('.dropdown-container');
+const list = document.querySelector('.dropdown-results');
+let timer;
+window.structuredFixture = { submitted: 0 };
+const close = () => {
+  clearTimeout(timer);
+  popup.hidden = true;
+  list.replaceChildren();
+};
+input.addEventListener('input', () => { popup.hidden = false; });
+input.addEventListener('keydown', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    if (popup.hidden || !input.value) return;
+    const entries = location.search === '?no-match=1' ? ['Oakland, Iowa, United States'] :
+      ['Oakland, Iowa, United States', 'Oakland, California, United States'];
+    list.replaceChildren(...entries.map((name, index) => {
+      const option = document.createElement('div');
+      option.className = 'dropdown-location';
+      option.id = 'location-' + index;
+      option.textContent = name;
+      return option;
+    }));
+  }, location.search === '?slow=1' ? 3000 : 90);
+});
+input.addEventListener('blur', () => {
+  if (popup.hidden) return;
+  close();
+  input.value = '';
+  selected.value = '';
+});
+document.addEventListener('mousedown', (event) => {
+  if (!event.target.matches('.dropdown-location')) return;
+  const name = event.target.textContent;
+  input.value = name;
+  selected.value = JSON.stringify({ name });
+  close();
+});
+document.querySelector('form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  structuredFixture.submitted++;
+});
+</script>

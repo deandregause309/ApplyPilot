@@ -8,13 +8,14 @@ export const aliases: Partial<Record<SemanticField, readonly string[]>> = {
   LAST_NAME: ['surname', 'family name', 'applicant last name'],
   LEGAL_LAST_NAME: ['legal family name', 'legal surname', 'official last name'],
   PREFERRED_NAME: ['preferred first name', 'nickname', 'name you go by', 'chosen name'],
-  FULL_NAME: ['applicant full name', 'your full name', 'legal full name', 'full legal name', 'candidate name'],
+  FULL_NAME: ['your name', 'applicant name', 'applicant full name', 'your full name', 'legal name', 'legal full name', 'full legal name', 'candidate name'],
   EMAIL: ['email address', 'contact email', 'personal email', 'applicant email', 'primary email'],
   PHONE: ['phone number', 'mobile number', 'telephone', 'telephone number', 'cell phone', 'contact number', 'mobile phone', 'international phone number'],
   PHONE_COUNTRY_CODE: ['dialing code', 'dialling code', 'calling code', 'country calling code', 'international dial code', 'phone prefix'],
   ADDRESS_LINE_1: ['street address', 'address 1', 'street and number', 'primary address', 'mailing address line 1'],
   ADDRESS_LINE_2: ['address 2', 'apartment or suite', 'apartment suite unit', 'secondary address', 'apt suite'],
   CITY: ['town', 'city or town', 'municipality', 'city of residence', 'locality'],
+  CURRENT_LOCATION: ['current city and state', 'current city and province', 'current city and country', 'please confirm your current location', 'where are you currently located'],
   STATE: ['state', 'province', 'state province', 'region', 'state of residence'],
   POSTAL_CODE: ['zip', 'zip code', 'postcode', 'zip postal code', 'postal zip code'],
   COUNTRY: ['country of residence', 'residential country', 'country region', 'mailing country'],
@@ -23,9 +24,14 @@ export const aliases: Partial<Record<SemanticField, readonly string[]>> = {
   PROFESSIONAL_SUMMARY: ['career summary', 'professional bio', 'professional overview', 'profile summary'],
   YEARS_OF_EXPERIENCE: ['total years of experience', 'professional experience in years', 'years of professional experience', 'years experience'],
   LINKEDIN_URL: ['linkedin', 'linkedin profile', 'linkedin profile url', 'linkedin link'],
-  GITHUB_URL: ['github', 'github profile', 'github link', 'github profile url'],
+  GITHUB_URL: ['github', 'github profile', 'github link', 'github profile url', 'GitHub', 'GitHub profile', 'GitHub link', 'GitHub profile URL'],
   PORTFOLIO_URL: ['portfolio', 'link to your portfolio', 'portfolio website', 'work samples url'],
   PERSONAL_WEBSITE_URL: ['website', 'personal website', 'personal site', 'website url', 'personal homepage'],
+  GITLAB_URL: ['gitlab', 'gitlab profile', 'gitlab profile url', 'gitlab link'],
+  PROFESSIONAL_BLOG_URL: ['blog url', 'professional blog', 'blog link'],
+  OTHER_PROFESSIONAL_URL: ['other website', 'other website url', 'other url', 'other professional url'],
+  ADDITIONAL_INFORMATION: ['additional comments'],
+  COVER_LETTER_TEXT: ['cover letter', 'paste your cover letter', 'cover letter text'],
   EMPLOYMENT_COMPANY: ['employer name', 'previous employer', 'previous company', 'employer organization'],
   EMPLOYMENT_TITLE: ['position held', 'previous job title', 'employment job title', 'role held'],
   EMPLOYMENT_TYPE: ['employment type held', 'type of employment held', 'employment contract type'],
@@ -38,7 +44,8 @@ export const aliases: Partial<Record<SemanticField, readonly string[]>> = {
   EMPLOYMENT_DESCRIPTION: ['job description', 'description of employment', 'role description'],
   EMPLOYMENT_RESPONSIBILITIES: ['responsibilities', 'job duties', 'responsibilities and achievements', 'key accomplishments'],
   EDUCATION_SCHOOL: ['school', 'university', 'college', 'educational institution', 'school name', 'university name', 'school or institution'],
-  EDUCATION_DEGREE: ['degree', 'degree earned', 'degree type', 'academic qualification', 'type of degree'],
+  EDUCATION_DEGREE: ['degree', 'degree earned', 'degree type', 'academic qualification', 'type of degree', 'education level',
+    'highest completed degree', 'highest degree completed', 'highest degree', 'highest level of education'],
   FIELD_OF_STUDY: ['major', 'concentration', 'academic discipline', 'area of study', 'major field'],
   EDUCATION_START_DATE: ['date enrolled', 'enrollment date', 'matriculation date'],
   EDUCATION_END_DATE: ['graduation date', 'degree completion date', 'date graduated'],
@@ -54,7 +61,7 @@ export const aliases: Partial<Record<SemanticField, readonly string[]>> = {
   CERTIFICATIONS: ['professional certifications', 'licenses and certifications', 'certificates'],
   DESIRED_JOB_TITLE: ['preferred job title', 'desired position', 'target role', 'target job title'],
   DESIRED_EMPLOYMENT_TYPE: ['preferred employment type', 'desired contract type', 'employment type preference'],
-  PREFERRED_WORK_ARRANGEMENT: ['work arrangement', 'work model preference', 'remote hybrid or onsite', 'workplace preference'],
+  PREFERRED_WORK_ARRANGEMENT: ['work arrangement', 'work model preference', 'remote hybrid or onsite', 'workplace preference', 'workplace type'],
   PREFERRED_LOCATION: ['desired location', 'preferred job location', 'work location preference', 'locations of interest'],
   WILLING_TO_RELOCATE: ['open to relocation', 'relocation willingness', 'are you willing to relocate', 'would you relocate'],
   EXPECTED_SALARY: ['salary expectations', 'desired compensation', 'expected annual salary', 'compensation expectations', 'expected compensation', 'desired salary range'],
@@ -89,14 +96,14 @@ export const autocompleteFields: Partial<Record<string, SemanticField>> = {
 };
 
 export const referenceContext = /\b(reference|referee|recommender|supervisor contact|emergency contact|referrer contact|parent guardian)\b/;
-export const credentialQuestion = /\b(password|passcode|authentication token|social security|ssn|passport|drivers? license number|national id number|government id|security answer)\b/;
+export const credentialQuestion = /\b(password|passcode|authentication token|social security|ssn|passport|drivers? licen[cs]e number|national (?:id|identification)(?: number)?|government (?:id|identification)|security answer|identity verification|verify (?:your )?identity|captcha)\b/;
 export const sensitiveCategories = /\b(diversity|demographic|voluntary self identification|equal employment opportunity|eeo|self identification)\b/;
 export const restrictedQuestion = (text: string): SemanticField | null => {
   if (credentialQuestion.test(text)) return 'UNSUPPORTED';
   if (sensitiveCategories.test(text)) return 'VOLUNTARY_SELF_IDENTIFICATION';
-  if (/\b(race|ethnicity|gender|sex|pronouns|disability|disabled veteran|veteran|hispanic|latino|latina|citizen|citizenship|nationality|religion|marital status|date of birth|birth date|what is your age|age group|age range)\b/.test(text)) return 'DEMOGRAPHIC_QUESTION';
-  if (/\b(?:i agree|i consent|consent to|terms and conditions|privacy acknowledgement|privacy acknowledgment|accept the terms|acknowledge.{0,75}privacy (?:notice|policy)|privacy (?:notice|policy).{0,75}(?:consent|agree|acknowledge)|(?:agree|consent|permission|authorize|allow).{0,55}(?:personal data|application data|personal information|talent pool))\b/.test(text)) return 'CONSENT';
-  if (/\b(?:i (?:certify|declare|attest)|under penalty|criminal conviction|background check|legal declaration|electronic signature|sign this (?:application|document))\b/.test(text)) return 'LEGAL_DECLARATION';
+  if (/\b(race|ethnicity|gender|transgender|nonbinary|sex|sexual orientation|pronouns|disability|disabilities|disabled veteran|veteran|hispanic|latino|latina|citizen|citizenship|nationality|religion|marital status|date of birth|birth date|what is your age|age group|age range)\b/.test(text)) return 'DEMOGRAPHIC_QUESTION';
+  if (/\b(?:i agree|i consent|consent to|terms and conditions|privacy acknowledgement|privacy acknowledgment|accept the terms|acknowledge.{0,75}privacy (?:notice|policy)|privacy (?:notice|policy).{0,75}(?:consent|agree|acknowledge)|(?:agree|consent|permission|authorize|allow).{0,55}(?:personal data|application data|personal information|talent pool)|can contact me about future job opportunities|authorize sharing of)\b/.test(text)) return 'CONSENT';
+  if (/\b(?:i (?:certify|declare|attest|hereby confirm)|confirmation of information provided|under penalty|criminal conviction|background check|legal declaration|electronic signature|sign this (?:application|document))\b/.test(text)) return 'LEGAL_DECLARATION';
   return null;
 };
 

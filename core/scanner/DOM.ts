@@ -12,20 +12,21 @@ export function cleanText(value: string | null | undefined, limit = 180): string
 }
 
 export function word(value: string | null) {
-  return value?.replace(/\s*(?:\*+|\((?:optional|required)\))\s*$/i, '').trim() || null;
+  return value?.replace(/\s*(?:[*✱]+|\((?:optional|required)\))\s*$/i, '').trim() || null;
 }
 
 // Read authored text only. Do not include contents of controls, validation messages, or scripts.
-export function authoredText(element: Element | null, limit = 180): string | null {
+export function authoredText(element: Element | DocumentFragment | null, limit = 180): string | null {
   if (!element) return null;
   const excluded = 'input,textarea,select,script,style,template,[contenteditable],[role="alert"],[aria-live],[aria-hidden="true"],[data-applypilot-ui]';
-  if (element.matches('input,textarea,select,script,style,[contenteditable],[data-applypilot-ui]')) return null;
+  if ('matches' in element && element.matches('input,textarea,select,script,style,[contenteditable],[data-applypilot-ui]')) return null;
   const chunks: string[] = [];
   let length = 0;
   const stack = [...element.childNodes].reverse();
-  for (let visited = 0; stack.length && length < limit && visited < 240; visited++) {
+  for (let visited = 0; stack.length && length < limit && (limit === Infinity || visited < 240); visited++) {
     const node = stack.pop();
     if (node?.nodeType === 1 && !(node as Element).matches(excluded)) {
+      if ((node as Element).matches('br,p,div,li')) chunks.push(' ');
       for (const child of [...node.childNodes].reverse()) stack.push(child);
     } else if (node?.nodeType === 3) {
       const text = node.nodeValue?.slice(0, limit - length) ?? '';
@@ -34,6 +35,11 @@ export function authoredText(element: Element | null, limit = 180): string | nul
     }
   }
   return cleanText(chunks.join(''), limit);
+}
+
+export function editableText(element: Element): string {
+  if (element.childNodes.length === 1 && element.firstElementChild?.localName === 'br') return '';
+  return ((element as HTMLElement).innerText ?? element.textContent ?? '').replace(/\r\n?/g, '\n');
 }
 
 export function references(element: Element, attribute: string): Element[] {

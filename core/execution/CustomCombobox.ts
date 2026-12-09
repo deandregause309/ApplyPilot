@@ -1,9 +1,9 @@
 import type { FieldOption } from '../../models/field';
 import { matchOptions } from '../classification/OptionMatcher';
 import { normalizeText } from '../classification/TextNormalizer';
-import { authoredText, rootOf } from '../scanner/DOM';
+import { authoredText, cssString, rootOf, unique } from '../scanner/DOM';
 import { optionLabel, optionSignature } from '../scanner/OptionIdentity';
-import { ControlError, isInteractable } from './ElementResolver';
+import { ControlError, isInteractable, manualOnly } from './ElementResolver';
 import { liveValid, notify, realm, safeClick, setNative, type HandlerFactory } from './NativeControls';
 import { until } from './Waiting';
 
@@ -14,6 +14,7 @@ function popup(control: Element) {
   for (const id of ids.filter(Boolean).slice(0, 12)) {
     const scope = root.getElementById(id) ?? (root === control.ownerDocument ? null : control.ownerDocument.getElementById(id));
     if (!scope) continue;
+    if (!unique(rootOf(scope), '[id=' + cssString(id) + ']', scope)) throw new ControlError('AMBIGUOUS_TARGET');
     if (scope.matches('[role="listbox"]')) found.add(scope);
     else for (const node of scope.querySelectorAll('[role="listbox"]')) found.add(node);
   }
@@ -71,8 +72,10 @@ export const createCustomCombobox = (config: ComboboxOptions = {}): HandlerFacto
   const populated = (state: unknown) => typeof state === 'string' && Boolean(normalizeText(state)) &&
     !/^(?:please )?(?:select|choose|search)(?:$| (?:an?|your|one|for|option|value)\b)/.test(normalizeText(state));
   async function apply(signal: AbortSignal) {
-    const url = element.ownerDocument.URL;
-    const samePage = () => element.isConnected && element.ownerDocument.URL === url;
+    const owner = element.ownerDocument;
+    const frame = owner.defaultView?.frameElement as HTMLIFrameElement | null | undefined;
+    const url = owner.URL;
+    const samePage = () => element.isConnected && owner.URL === url && (!frame || frame.isConnected && frame.contentDocument === owner);
     const heldFocus = element.ownerDocument.activeElement as HTMLElement | null;
     const expanded = element.getAttribute('aria-expanded') === 'true';
     const previousSearch = search?.value;
@@ -94,13 +97,14 @@ export const createCustomCombobox = (config: ComboboxOptions = {}): HandlerFacto
         typed = true;
       }
       const match = await until(() => {
+        if (!samePage()) throw new ControlError('STALE_PLAN');
         const container = listbox();
         if (!container) return null;
         if (container.getAttribute('aria-multiselectable') === 'true') throw new ControlError('UNSUPPORTED');
         const optionsInList = container.querySelectorAll('[role="option"]');
-        if (config.match && optionsInList.length > 320) throw new ControlError('UNSUPPORTED');
+        if (optionsInList.length > 320) throw new ControlError('UNSUPPORTED');
         const nodes = [...optionsInList].filter((node) =>
-          node.closest('[role="listbox"]') === container && isInteractable(node)).slice(0, config.match ? 320 : 120);
+          node.closest('[role="listbox"]') === container && isInteractable(node));
         if (value.type === 'options') {
           const options = nodes.filter((node) => optionSignature(node) === signature);
           if (options.length > 1) throw new ControlError('AMBIGUOUS_TARGET');
@@ -115,7 +119,9 @@ export const createCustomCombobox = (config: ComboboxOptions = {}): HandlerFacto
       }, deadline, signal);
       if (!match) throw new ControlError('OPTION_NOT_FOUND');
       signal.throwIfAborted();
+      if (performance.now() >= deadline) throw new ControlError('TIMEOUT');
       if (!samePage()) throw new ControlError('STALE_PLAN');
+      if (manualOnly(field, label(match))) throw new ControlError('SKIPPED_REVIEW_REQUIRED');
       safeClick(match);
       chosen = true;
     } finally {

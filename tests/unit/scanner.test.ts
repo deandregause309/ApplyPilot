@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { parseHTML } from 'linkedom';
 import { describe, expect, it } from 'vitest';
-import { isScanCommand, isScanRequest } from '../../lib/messaging/scanner';
+import { isScanCommand, isScanCommandEnvelope, isScanCommandReply, isScanReply, isScanRequest } from '../../lib/messaging/scanner';
+import { createScanSession } from '../../core/scanner/ScanSession';
+import { buildJobContext } from '../../core/ats/JobContext';
 import { detectPlatform } from '../../core/detection/PlatformDetector';
 import { sanitizedScanJson } from '../../core/scanner/ScanResultNormalizer';
 import { createFormScanner } from '../../core/scanner/FormScanner';
@@ -14,6 +16,40 @@ function fixture(name: string, url = 'https://career.example.invalid/apply') {
 }
 
 describe('DOM form scanner', () => {
+  it('recovers a location label and textarea instructions from bounded field containers', () => {
+    const document = fixture('ashby-fields', 'https://jobs.ashbyhq.com/fixture/synthetic/application');
+    const link = document.getElementById('applicant-linkedin') as HTMLInputElement;
+    link.value = 'https://boards.greenhouse.io/synthetic/jobs/1234';
+    const { result } = createFormScanner().scan(document);
+    expect(result.platform.id).toBe('ashby');
+    expect(result.application.status).toBe('detected');
+    expect(result.fields.find(({ type }) => type === 'combobox')).toMatchObject({
+      label: 'Location', placeholder: 'Start typing...', type: 'combobox',
+    });
+    expect(result.fields.find(({ htmlId }) => htmlId === 'registered-agent')).toMatchObject({
+      question: 'What is a registered agent and why is it important?',
+      accessibleDescription: null, instructions: 'Maximum of two sentences. Use plain text.', constraints: { maxsentences: '2' },
+    });
+    expect(result.fields.find(({ htmlId }) => htmlId === 'applicant-linkedin')).toMatchObject({ hasValue: true, invalid: true });
+    expect(JSON.stringify(result)).not.toContain(link.value);
+  });
+
+  it('falls back safely when a neighboring label points to a different control', () => {
+    const { document } = parseHTML(`<form>
+      <div class="field"><label for="company">Company</label><div><input role="combobox" aria-label="Start typing..." placeholder="Start typing..."></div></div>
+      <input id="company" placeholder="Enter text..."><input title="Applicant site" placeholder="Type here...">
+      <textarea aria-describedby="instructions"></textarea><p id="instructions">Use plain text with one paragraph.</p>
+    </form>`);
+    Object.defineProperty(document, 'URL', { value: 'https://career.example.invalid/apply' });
+    const { result } = createFormScanner().scan(document);
+    expect(result.fields.find(({ type }) => type === 'combobox')).toMatchObject({ label: 'Start typing...', labelSource: 'placeholder' });
+    expect(result.fields.find(({ htmlId }) => htmlId === 'company')).toMatchObject({ label: 'Company', placeholder: 'Enter text...' });
+    expect(result.fields.find(({ label }) => label === 'Applicant site')).toMatchObject({ labelSource: 'title', placeholder: 'Type here...' });
+    expect(result.fields.find(({ type }) => type === 'textarea')).toMatchObject({
+      accessibleDescription: 'Use plain text with one paragraph.', constraints: {},
+    });
+  });
+
   it('produces structural metadata for the explicitly labelled first-name example', () => {
     const { document } = parseHTML(`
       <!doctype html>
@@ -82,7 +118,7 @@ describe('DOM form scanner', () => {
     const { result } = createFormScanner().scan(fixture('custom'));
     expect(result.fields).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Preferred team', type: 'multiselect', optionsStatus: 'available' }),
-      expect.objectContaining({ label: 'Preferred office', type: 'combobox', optionsStatus: 'unresolved' }),
+      expect.objectContaining({ label: 'Preferred office', type: 'combobox', optionsStatus: 'deferred' }),
       expect.objectContaining({ label: 'Start preference', type: 'radio' }),
       expect.objectContaining({ label: 'Preferred shifts', type: 'checkbox' }),
       expect.objectContaining({ label: 'Interview date', type: 'date' }),
@@ -156,6 +192,63 @@ describe('DOM form scanner', () => {
 });
 
 describe('scanner message guards', () => {
+  it('keeps Phase 8 job prose compatible with the Phase 7.2 worker and validates the new response on both hops', () => {
+    const document = fixture('greenhouse-scan-contract', 'https://job-boards.greenhouse.io/fixture/jobs/604');
+    const session = createScanSession(document, () => {});
+    const requestId = crypto.randomUUID();
+    const response = session.handle({ type: 'applypilot/scanner-command', action: 'scan', requestId });
+    const roundTrip = JSON.parse(JSON.stringify(response));
+    expect(isScanCommandReply(roundTrip)).toBe(true);
+    expect(roundTrip).toMatchObject({ issue: null, requestId, latest: {
+      application: { status: 'detected' }, counts: { total: 4, required: 4 },
+      job: { title: { value: 'Fixture Engineer' }, company: { value: 'Fixture Employer' } },
+      jobContext: { description: { value: 'Build and maintain internal tools.' }, companyDescription: { value: 'Builds developer tools.' } },
+      fields: expect.arrayContaining([expect.objectContaining({ type: 'textarea',
+        question: 'Describe a project you owned. Include the problem, the decisions you made, and the results.', constraints: {} })]),
+    } });
+    const { latest, pageId, auto } = roundTrip;
+    // Phase 7.2 validates this closed key set inside job and ignores additional top-level metadata.
+    const previousJobKeys = ['title', 'company', 'postingId', 'board', 'location', 'department', 'team',
+      'employmentType', 'workplaceType', 'applicationUrl', 'canonicalUrl'];
+    const acceptedByPreviousWorker = (job: Record<string, { value: string }>) =>
+      Object.entries(job).every(([key, item]) => previousJobKeys.includes(key) && typeof item.value === 'string' && item.value.length <= 600);
+    expect(acceptedByPreviousWorker(latest.job)).toBe(true);
+    const originalPhase8Job = { ...latest.job, ...latest.jobContext };
+    expect(acceptedByPreviousWorker(originalPhase8Job)).toBe(false);
+    const originalPhase8Scan = { ...latest, job: originalPhase8Job, jobContext: undefined };
+    expect(isScanCommandReply({ ...roundTrip, latest: originalPhase8Scan })).toBe(true);
+    expect(buildJobContext(originalPhase8Scan).description).toBe(buildJobContext(latest).description);
+    expect(isScanReply({ type: 'applypilot/scanner-reply', requestId, tabId: 5, issue: null, state: { pageId, auto, latest } })).toBe(true);
+    expect(isScanCommandReply({ ...roundTrip, latest: { ...latest, jobContext: { title: latest.job.title } } })).toBe(false);
+    expect(isScanCommandReply({ ...roundTrip, latest: { ...latest, jobContext: { description: { ...latest.jobContext.description, value: 'a'.repeat(12_001) } } } })).toBe(false);
+    expect(isScanCommandEnvelope({ ...roundTrip, executionProtocol: 0, latest: { schemaVersion: -1 } })).toBe(true);
+    session.dispose();
+  });
+
+  it('keeps the rest of the form when one control and structured job text cannot be read', () => {
+    const document = fixture('greenhouse-scan-contract', 'https://job-boards.greenhouse.io/fixture/jobs/604');
+    const element = document.getElementById('project')!;
+    const attribute = element.getAttribute.bind(element);
+    Object.defineProperty(element, 'getAttribute', { value(name: string) {
+      if (name === 'maxlength') throw new TypeError('Synthetic broken control');
+      return attribute(name);
+    } });
+    const create = document.createElement.bind(document);
+    Object.defineProperty(document, 'createElement', { value(name: string) {
+      if (name === 'template') throw new TypeError('Synthetic HTML parsing failure');
+      return create(name);
+    } });
+    const snapshot = createFormScanner().scan(document);
+    expect(snapshot.result).toMatchObject({
+      counts: { total: 3, required: 3 },
+      application: { status: 'detected', title: 'Fixture Engineer' },
+      jobContext: { description: { value: 'Visible posting description.', source: 'page-markup' } },
+      warnings: expect.arrayContaining([expect.stringContaining('Some job details could not be read'), expect.stringContaining('1 form field could not be read')]),
+    });
+    expect(snapshot.liveFields.size).toBe(3);
+    expect(snapshot.result.fields.map(({ htmlId }) => htmlId)).toEqual(['first_name', 'last_name', 'email']);
+  });
+
   it('requires correlation IDs and validates highlight, automatic mode, and tab parameters', () => {
     const requestId = crypto.randomUUID();
     const request = { type: 'applypilot/scanner-request', tabId: 5, windowId: 2, requestId };

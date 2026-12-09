@@ -1,5 +1,6 @@
 import type { ScanCommand, ScanCommandReply, ScanIssue } from '../../lib/messaging/scanner';
-import type { ExecutionCommand } from '../../lib/messaging/execution';
+import { executionProtocolVersion, executionReply, type ExecutionCommand } from '../../lib/messaging/execution';
+import type { ExecutionStage } from '../../models/execution';
 import { createExecutionSession } from '../execution/ExecutionSession';
 import type { ScanSnapshot } from '../execution/ElementResolver';
 import { createFieldHighlighter } from '../highlighting/FieldHighlighter';
@@ -7,8 +8,10 @@ import type { ScanResult } from '../../models/scanner';
 import { createMutationMonitor } from '../monitoring/MutationMonitor';
 import { createFormScanner } from './FormScanner';
 import { defaultAdapterPreferences } from '../../models/ats';
+import { equivalentScan } from './ScanRevision';
+import { traceScan } from '../../lib/messaging/ScanTrace';
 
-export function createScanSession(document: Document, notify: (pageId: string) => void) {
+export function createScanSession(document: Document, notify: (pageId: string) => void, observed?: (scan: ScanResult, pageId: string) => void) {
   const view = document.defaultView;
   const browserNavigation = (view as (Window & { navigation?: EventTarget }) | null)?.navigation;
   const scanner = createFormScanner();
@@ -23,8 +26,9 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   let preferences = defaultAdapterPreferences;
   const monitor = createMutationMonitor(document, () => {
     if (execution.running) return;
-    run();
-    notify(pageId);
+    const before = latest;
+    run(true);
+    if (before !== latest) notify(pageId);
   }, () => { if (execution.running) executionChanged = true; });
   const execution = createExecutionSession(document, {
     current: () => { checkRoute(); return { pageId, scan: snapshot }; },
@@ -50,16 +54,23 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     clear();
     return true;
   }
-  function run() {
+  function run(keepEquivalent = false, requestId?: string) {
     checkRoute();
     if (suspended) return false;
+    const start = performance.now();
+    traceScan('scanner-start', { requestId, pageId, frameId: 0 });
     try {
       const scan = scanner.scan(document, preferences);
+      traceScan('scanner-complete', { requestId, pageId, frameId: 0, scanId: scan.result.id,
+        fieldCount: scan.result.counts.total, durationMs: performance.now() - start });
+      if (auto) monitor.observe(scan.roots, scan.frames);
+      if (keepEquivalent && snapshot && equivalentScan(snapshot, scan)) return true;
       snapshot = scan;
       latest = scan.result;
-      if (auto) monitor.observe(scan.roots, scan.frames);
+      observed?.(latest, pageId);
       return true;
-    } catch {
+    } catch (error) {
+      traceScan('scanner-failed', { requestId, pageId, frameId: 0, durationMs: performance.now() - start }, error);
       clear();
       return false;
     }
@@ -87,8 +98,16 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   view?.addEventListener('pageshow', restore);
 
   return {
-    async execute(command: ExecutionCommand) {
-      const reply = await execution.handle(command);
+    async execute(command: ExecutionCommand, mark: (stage: ExecutionStage) => void) {
+      if (Date.now() >= command.expiresAt) return executionReply(command.requestId, 'REQUEST_EXPIRED');
+      if (command.action === 'begin' && !execution.running && pageId === command.scope.pageId &&
+        snapshot?.result.id === command.scope.scanId) {
+        const before = latest;
+        // Check the live form even if a mutation was queued inside the debounce window.
+        run(true);
+        if (before !== latest) notify(pageId);
+      }
+      const reply = await execution.handle(command, mark);
       if (command.action === 'begin' && !reply.issue && snapshot) {
         executionChanged = false;
         monitor.observe(snapshot.roots, snapshot.frames);
@@ -97,16 +116,17 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     },
     handle(command: ScanCommand): ScanCommandReply {
       let issue: ScanIssue | null = null;
-      if (checkRoute() && auto && command.action === 'latest') run();
+      if (checkRoute() && auto && command.action === 'latest') run(false, command.requestId);
       if (execution.running && ['scan', 'clear', 'automatic'].includes(command.action)) {
-        return { type: 'applypilot/scanner-state', requestId: command.requestId, issue: 'failed', pageId, auto, latest };
+        return { type: 'applypilot/scanner-state', requestId: command.requestId, issue: 'failed', pageId, auto, latest,
+          executionProtocol: executionProtocolVersion };
       }
       if ((command.action === 'scan' || command.action === 'automatic' && command.enabled) && command.preferences) {
         preferences = command.preferences;
       }
       switch (command.action) {
         case 'scan':
-          if (!run()) issue = 'failed';
+          if (!run(false, command.requestId)) issue = 'scan-execution';
           break;
         case 'clear':
           clear();
@@ -114,7 +134,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
         case 'automatic':
           auto = command.enabled;
           if (auto) {
-            if (!run()) issue = 'failed';
+            if (!run(false, command.requestId)) issue = 'scan-execution';
           } else monitor.stop();
           break;
         case 'highlight': {
@@ -131,7 +151,8 @@ export function createScanSession(document: Document, notify: (pageId: string) =
           break;
       }
       if (command.action !== 'latest' && command.action !== 'highlight' && command.action !== 'remove-highlight') notify(pageId);
-      return { type: 'applypilot/scanner-state', requestId: command.requestId, issue, pageId, auto, latest };
+      return { type: 'applypilot/scanner-state', requestId: command.requestId, issue, pageId, auto, latest,
+        executionProtocol: executionProtocolVersion };
     },
     dispose() {
       hide();

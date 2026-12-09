@@ -1,10 +1,16 @@
 import type { AnalysisSettings, AnswerOverride, ApprovedMapping, AutofillPlan, Classification, RecordBinding } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
-import type { ApplicantProfile } from '../../models/profile';
+import { profileContextRevision, type ApplicantProfile } from '../../models/profile';
 import type { ScanResult } from '../../models/scanner';
 import { classifyField, selectSemantic } from './FieldClassifier';
 import { recordKey, suggestRecordBinding } from './ProfileFieldMapper';
 import { resolveAnswer } from './AnswerResolver';
+import { applicationId, scopedOverride } from './ApplicationQuestions';
+import { normalizeText } from './TextNormalizer';
+import { contextOf, referenceContext } from './AliasRegistry';
+import { activeDocument } from '../../models/document';
+import { defaultSavedAnswerPreferences } from '../../models/saved-answer';
+import { profileAnswerContext, resumeAnswerContext } from './SavedAnswerContext';
 
 export function planScope(scan: ScanResult, tabId: number, documentId: string, profile: ApplicantProfile | null): AutofillPlan['scope'] {
   return { tabId, documentId, scanId: scan.id, profileId: profile?.id ?? null, profileUpdatedAt: profile?.updatedAt ?? null };
@@ -20,12 +26,15 @@ interface PlanInputs {
   profile: ApplicantProfile | null;
   settings: AnalysisSettings;
   mappings: ApprovedMapping[];
+  documents?: Parameters<typeof resolveAnswer>[0]['documents'] & { loaded?: boolean };
+  documentRevision?: string;
 }
 
 interface ReviewInputs {
   overrides?: Partial<Record<string, AnswerOverride>>;
   bindings?: Partial<Record<string, RecordBinding | null>>;
 }
+
 
 function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: ApprovedMapping[]) {
   let origin: string | null = null;
@@ -34,14 +43,29 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
     if (url.protocol === 'https:' || url.protocol === 'http:') origin = url.origin;
   } catch { /* No trustworthy origin is available for mapping reuse. */ }
   const scopeContext = new Map<string, Set<string>>();
+  const contacts = new Map<string, { bareNames: number; email: boolean; otherName: boolean }>();
   const contextKey = (field: ScanResult['fields'][number]) => {
     const boundary = field.sectionId ?? field.groupId;
     return boundary ? [field.frameId, field.formId ?? '', boundary].join(':') : null;
   };
   const fields = scan.fields.filter((field) => field.scanId === scan.id && scan.frames.some((frame) => frame.id === field.frameId && frame.access === 'accessible'));
+  const contactKey = (field: ScanResult['fields'][number]) => field.formId || field.sectionId
+    ? JSON.stringify([field.frameId, field.formId, field.formId ? null : field.sectionId]) : null;
   const mappingScope = scan.mappingScope;
-  if (scan.platform.id === 'greenhouse' && !mappingScope) origin = null;
+  if ((scan.platform.id === 'greenhouse' || scan.platform.id === 'lever') && !mappingScope) origin = null;
   for (const field of fields) {
+    const formKey = contactKey(field);
+    const applicantSection = ['general', 'preferences'].includes(contextOf(field.section));
+    if (formKey && field.visible && applicantSection && !referenceContext.test(normalizeText([field.section, field.label, field.name].join(' ')))) {
+      const contact = contacts.get(formKey) ?? { bareNames: 0, email: false, otherName: false };
+      const wording = normalizeText(field.label ?? field.accessibleName);
+      if (field.type === 'text' && wording === 'name') contact.bareNames++;
+      if (field.type === 'email' || /^(?:email|email address|contact email|applicant email)$/.test(wording)) contact.email = true;
+      if (/^(?:(?:(?:legal|applicant|candidate|your) )?(?:(?:first|last|given|family|full) name|surname|forename)|(?:applicant|candidate|your|legal|full legal|legal full) name)$/.test(wording)) {
+        contact.otherName = true;
+      }
+      contacts.set(formKey, contact);
+    }
     const key = contextKey(field);
     if (!key) continue;
     const label = field.label ?? '';
@@ -53,24 +77,40 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
   return fields.map((field) => {
     const key = contextKey(field);
     const neighbors = key ? scopeContext.get(key) : undefined;
-    const original = classifyField(field, { origin, platform: scan.platform.id, settings, mappings, mappingScope,
+    const formKey = contactKey(field);
+    const contact = formKey ? contacts.get(formKey) : undefined;
+    const original = classifyField(field, { origin, platform: scan.platform.id, settings, mappings, mappingScope, company: scan.application.company,
+      applicantContactName: scan.application.status === 'detected' && contact?.bareNames === 1 && contact.email && !contact.otherName,
       neighborContext: neighbors?.size === 1 ? [...neighbors][0] : undefined });
     return { field, original };
   });
 }
 
-function assemblePlan({ scan, tabId, documentId, profile, settings }: PlanInputs,
+function assemblePlan({ scan, tabId, documentId, profile, settings, documents, documentRevision }: PlanInputs,
   classified: { field: ScannedField; original: Classification }[], classificationMs: number,
   { overrides = {}, bindings = {} }: ReviewInputs): AutofillPlan {
   const scope = planScope(scan, tabId, documentId, profile);
   const started = performance.now();
+  const appId = applicationId(scan, documentId);
+  const savedContext = profile ? {
+    preferences: settings.savedAnswers ?? defaultSavedAnswerPreferences,
+    profileContext: profileAnswerContext(profile),
+    resumeContext: documents?.loaded === false ? undefined :
+      resumeAnswerContext(documents && activeDocument(documents.snapshot, profile.id, 'RESUME')),
+  } : undefined;
   const entries = classified.map(({ field, original }) => {
-    const override = overrides[field.id];
+    const override = scopedOverride(overrides[field.id], field, appId, scope.profileId, profile ? profileContextRevision(profile) : null, documentRevision);
     const classification = override?.semantic ? selectSemantic(original, override.semantic) : original;
     const key = recordKey(field, classification.semantic);
     const binding = key && Object.hasOwn(bindings, key) ? bindings[key] ?? null :
       field.adapter?.id === 'greenhouse' ? null : suggestRecordBinding(field, classification.semantic, profile);
-    const answer = resolveAnswer({ field, original, classification, profile, scan, settings, binding, override });
+    const parent = classification.semantic === 'STATE' ? 'COUNTRY' : classification.semantic === 'CITY' ? 'STATE' :
+      classification.semantic === 'FIELD_OF_STUDY' ? 'EDUCATION_DEGREE' : null;
+    const dependent = Boolean(parent && field.dropdown && field.formId && !classification.sensitive &&
+      classified.some((candidate) => candidate.field.id !== field.id && candidate.field.frameId === field.frameId &&
+        candidate.field.formId === field.formId && (parent !== 'EDUCATION_DEGREE' || candidate.field.sectionId === field.sectionId) &&
+        candidate.original.semantic === parent && candidate.field.dropdown && candidate.field.visible));
+    const answer = resolveAnswer({ field, original, classification, profile, scan, settings, binding, override, documents, savedContext, dependent });
     const reviewStatus = override?.review === 'rejected' || override?.skip ? 'rejected' as const :
       answer.status === 'READY' && override?.review === 'approved' ? 'approved' as const :
       answer.review ? 'pending' as const : 'not-required' as const;

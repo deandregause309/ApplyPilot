@@ -32,13 +32,22 @@ function jobPosting(document: Document) {
       const entries = Array.isArray(data) ? data : data && typeof data === 'object' && '@graph' in data && Array.isArray(data['@graph']) ? data['@graph'] : [data];
       const posting = entries.find((entry) => entry && (entry['@type'] === 'JobPosting' || Array.isArray(entry['@type']) && entry['@type'].includes('JobPosting')));
       if (!posting) continue;
+      const addresses = [posting.jobLocation].flat().flatMap((place) => {
+        const address = place?.address;
+        if (typeof address === 'string') return [address];
+        const country = address?.addressCountry;
+        const city = [address?.addressLocality, address?.addressRegion, typeof country === 'string' ? country : country?.name]
+          .filter((part) => typeof part === 'string' && part.trim()).join(', ');
+        return city ? [city] : [];
+      });
       return {
         title: typeof posting.title === 'string' ? cleanText(posting.title) : null,
         company: typeof posting.hiringOrganization?.name === 'string' ? cleanText(posting.hiringOrganization.name) : null,
+        location: cleanText(addresses.join(' / ')),
       };
     } catch { /* Malformed structured markup is common. */ }
   }
-  return { title: null, company: null };
+  return { title: null, company: null, location: null };
 }
 
 export function detectApplication(document: Document, fields: ScannedField[], platform: PlatformDetection): ApplicationDetection {
@@ -58,11 +67,15 @@ export function detectApplication(document: Document, fields: ScannedField[], pl
     (explicit && (visible.length > 0 || headingEvidence) ? 'possible' : 'none');
   const confidence = status === 'detected' ? 'high' : status === 'possible' ? 'medium' : 'low';
   const url = applicationUrl(document);
-  if (platform.id === 'greenhouse') return { status, confidence, title: null, company: null, url };
   const structured = jobPosting(document);
-  const titleMarker = document.querySelector('[data-job-title],[itemprop="title"][data-job-posting],[data-automation-id="jobPostingHeader"]');
-  const companyMarker = document.querySelector('[data-company-name],[itemprop="hiringOrganization"] [itemprop="name"]');
+  const greenhouse = platform.id === 'greenhouse';
+  const titleMarker = document.querySelector('[data-job-title],[itemprop="title"][data-job-posting],[data-automation-id="jobPostingHeader"]' +
+    (greenhouse ? ',#header .app-title,.job__title h1' : ''));
+  const companyMarker = document.querySelector('[data-company-name],[itemprop="hiringOrganization"] [itemprop="name"]' +
+    (greenhouse ? ',#header .company-name' : ''));
+  const locationMarker = greenhouse ? document.querySelector('#header .location,.job__location') : null;
   return {
     status, confidence, title: structured.title ?? authoredText(titleMarker), company: structured.company ?? authoredText(companyMarker), url,
+    location: structured.location ?? authoredText(locationMarker),
   };
 }

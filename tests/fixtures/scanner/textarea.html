@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Textarea fixture</title>
+  <script type="application/ld+json">{"@type":"JobPosting","title":"Fixture Engineer","hiringOrganization":{"name":"Fixture Labs"},"description":"<p>Build test tools.</p>","qualifications":"<p>Experience building test tools.</p>"}</script>
+</head>
+<body>
+  <h1>Job application</h1>
+  <form id="application">
+    <label>First name <input id="phase8-first" required></label>
+    <label>Last name <input id="phase8-last" required></label>
+    <label>Email <input id="phase8-email" type="email" required></label>
+    <label for="phase8-native" id="phase8-full">Describe a project.</label>
+    <textarea id="phase8-native" aria-label="Project experience" required></textarea>
+    <label>How do you approach planning? <textarea id="phase8-method" required></textarea></label>
+    <div id="fixture" data-textarea></div>
+    <label>Additional information <textarea id="phase8-optional"></textarea></label>
+    <label>What motivates you? <textarea id="phase8-limited" maxlength="35" minlength="4" aria-describedby="phase8-limit"></textarea></label>
+    <span id="phase8-limit">Maximum 5 words.</span>
+    <label>Existing statement <textarea id="phase8-existing">Entered on the website</textarea></label>
+    <label>Disabled statement <textarea id="phase8-disabled" disabled></textarea></label>
+    <label>What is your sexual orientation? <textarea id="phase8-sensitive"></textarea></label>
+    <div id="phase8-plain" role="textbox" contenteditable="plaintext-only" aria-multiline="true" aria-label="Plain multiline textbox"></div>
+    <div id="phase8-rich" role="textbox" contenteditable="true" aria-multiline="true" aria-label="Rich multiline textbox"><strong>Template</strong></div>
+    <div style="margin-top: 140vh">
+      <label>Offscreen question <textarea id="phase8-offscreen"></textarea></label>
+    </div>
+    <button>Submit application</button>
+  </form>
+  <iframe id="phase8-frame" title="Embedded application question"
+    srcdoc="<!doctype html><form><label>Frame application question <textarea id='phase8-frame-answer'></textarea></label></form>"></iframe>
+  <script>
+    document.querySelector('#phase8-full').append(' ' + 'Provide relevant context. '.repeat(345) + 'Keep this final instruction.');
+    document.querySelector('form').dataset.submissions = '0';
+    document.querySelector('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      event.currentTarget.dataset.submissions = String(Number(event.currentTarget.dataset.submissions) + 1);
+    });
+  </script>
+  <script src="/__applypilot/react-fixture.js"></script>
+</body>
+</html>

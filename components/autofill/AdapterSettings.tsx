@@ -23,6 +23,7 @@ export function AdapterSettings() {
   }
   const labels: Record<keyof AdapterPreferences, string> = {
     enabled: 'Enable specialized ATS adapters', greenhouse: 'Enable Greenhouse adapter',
+    lever: 'Enable Lever adapter',
     fallback: 'Use generic fallback for unrecognized layouts', diagnostics: 'Display adapter diagnostics',
   };
   return <fieldset disabled={!settings || saving} className="mt-5 space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-sm">

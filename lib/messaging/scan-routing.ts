@@ -1,6 +1,11 @@
 import { browser } from 'wxt/browser';
-import { isScanCommandReply, type ScanCommand, type ScanIssue, type ScanReply, type ScanRequest } from './scanner';
+import { isScanCommandEnvelope, isScanCommandReply, type ScanCommand, type ScanIssue, type ScanReply, type ScanRequest } from './scanner';
 import { readAdapterPreferences } from '../storage/adapters';
+import { executionProtocolVersion, isSecureApplicationOrigin } from './execution';
+import { transportError } from './ExecutionTrace';
+import { traceScan } from './ScanTrace';
+import { chatGptUrl } from '../../models/ai';
+import { normalizeApplicationUrl } from '../../core/applications/identity';
 
 class RequestTimeout extends Error {}
 
@@ -17,50 +22,80 @@ async function timed<T>(operation: Promise<T>): Promise<T> {
 
 export function restrictedPage(url: string | undefined) {
   return Boolean(url && (!/^https?:\/\//i.test(url) ||
+    url.startsWith(chatGptUrl) ||
     /^https:\/\/(?:chromewebstore\.google\.com(?:\/|$)|chrome\.google\.com\/webstore(?:\/|$))/i.test(url)));
 }
 
-export async function routeScan(request: ScanRequest): Promise<ScanReply> {
+export async function routeScan(request: ScanRequest, target: 'active' | 'scanned-tab' = 'active'): Promise<ScanReply> {
   const { tabId, requestId, windowId, ...operation } = request;
-  const reply = (issue: ScanIssue | null, state: ScanReply['state'] = null): ScanReply =>
-    ({ type: 'applypilot/scanner-reply', requestId, tabId, issue, state });
-  const active = async () => (await browser.tabs.query({ active: true, windowId }))[0];
+  const start = performance.now();
+  const scope = { requestId, tabId, frameId: 0 };
+  traceScan('worker-received', { ...scope, type: request.type });
+  const reply = (issue: ScanIssue | null, state: ScanReply['state'] = null): ScanReply => {
+    traceScan('worker-response', { ...scope, type: 'applypilot/scanner-reply', code: issue ?? undefined,
+      pageId: state?.pageId, scanId: state?.latest?.id, fieldCount: state?.latest?.counts.total, durationMs: performance.now() - start });
+    return { type: 'applypilot/scanner-reply', requestId, tabId, issue, state };
+  };
+  const targetTab = async () => target === 'scanned-tab' && request.action === 'latest' ?
+    await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
   const command: ScanCommand = { ...operation, type: 'applypilot/scanner-command', requestId };
-  const send = () => timed<unknown>(browser.tabs.sendMessage(tabId, command, { frameId: 0 }));
+  const send = (documentId?: string) => {
+    traceScan('worker-dispatch', { ...scope, type: command.type });
+    return timed<unknown>(browser.tabs.sendMessage(tabId, command, documentId ? { documentId } : { frameId: 0 }));
+  };
+  const stale = (value: unknown) => isScanCommandEnvelope(value) && value.requestId === requestId &&
+    value.executionProtocol !== executionProtocolVersion;
   try {
-    const before = await active();
-    if (before?.id !== tabId || before.status === 'loading') return reply('tab-changed');
+    const before = await targetTab();
+    if (before?.id !== tabId || before.windowId !== windowId || before.status === 'loading') return reply('tab-changed');
     if (restrictedPage(before.url)) return reply('restricted');
-    if (command.action === 'scan' || command.action === 'automatic' && command.enabled) {
+    if (before.url && !isSecureApplicationOrigin(new URL(before.url).origin)) return reply('insecure-page');
+    const userRequested = command.action === 'scan' || command.action === 'automatic' && command.enabled;
+    if (userRequested) {
       command.preferences = await readAdapterPreferences();
     }
     let response: unknown;
     try {
       response = await send();
     } catch (error) {
+      traceScan('worker-transport-error', { ...scope, code: transportError(error) }, error);
       if (error instanceof RequestTimeout) return reply('timeout');
-      const userRequested = command.action === 'scan' || (command.action === 'automatic' && command.enabled);
-      if (!userRequested) return reply(command.action === 'latest' && before.url ? null : 'permission');
-      if ((await active())?.id !== tabId) return reply('tab-changed');
+      if (transportError(error) === 'TARGET_GONE') return reply('tab-changed');
+      if (!userRequested) return reply(command.action === 'latest' && before.url ? null : 'content-unavailable');
+    }
+    const staleReceiver = stale(response);
+    if (staleReceiver && !userRequested) return reply('reconnect');
+    if (userRequested && (response == null || staleReceiver)) {
+      const current = await targetTab();
+      if (current?.id !== tabId || current.status === 'loading' || current.url !== before.url) return reply('tab-changed');
       try {
         const injected = await timed(browser.scripting.executeScript({ target: { tabId, frameIds: [0] },
           files: ['/content-scripts/content.js'] }));
         const documentId = injected[0]?.documentId;
-        response = documentId
-          ? await timed<unknown>(browser.tabs.sendMessage(tabId, command, { documentId }))
-          : await send();
+        response = await send(documentId);
       } catch (error) {
+        const code = transportError(error);
+        traceScan('worker-reconnect-error', { ...scope, code }, error);
         if (error instanceof RequestTimeout) return reply('timeout');
+        if (code === 'TARGET_GONE') return reply('tab-changed');
         if (/chrome:\/\/|extensions gallery|cannot be scripted|chrome web store/i.test(String(error))) return reply('restricted');
-        return reply('permission');
+        if (code === 'NO_RECEIVER' || code === 'CHANNEL_CLOSED') return reply('content-unavailable');
+        return reply(staleReceiver ? 'reconnect' : 'permission');
       }
     }
-    const after = await active();
-    if (after?.id !== tabId || after.status === 'loading' || before.url !== after.url) return reply('tab-changed');
-    if (!isScanCommandReply(response) || response.requestId !== requestId) return reply('failed');
+    const after = await targetTab();
+    if (after?.id !== tabId || after.windowId !== windowId || after.status === 'loading' || before.url !== after.url) return reply('tab-changed');
+    if (stale(response)) return reply('reconnect');
+    if (response == null) return reply('content-unavailable');
+    if (!isScanCommandReply(response) || response.requestId !== requestId) {
+      traceScan('worker-validation-failed', { ...scope, code: isScanCommandEnvelope(response) ? 'INVALID_STATE_OR_REQUEST' : 'INVALID_ENVELOPE' });
+      return reply('invalid-response');
+    }
     const { pageId, auto, latest, issue } = response;
-    return reply(issue, { pageId, auto, latest });
-  } catch {
+    traceScan('worker-response-validated', { ...scope, pageId, scanId: latest?.id, fieldCount: latest?.counts.total });
+    return reply(issue, { pageId, auto, latest, pageUrl: normalizeApplicationUrl(after.url ?? response.pageUrl) });
+  } catch (error) {
+    traceScan('worker-failed', scope, error);
     return reply('failed');
   }
 }

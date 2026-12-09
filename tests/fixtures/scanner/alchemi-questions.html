@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Alchemi-style application fixture</title>
+<main>
+  <h1 data-testid="job-title">Fixture Software Engineer</h1>
+  <p data-company-name>Alchemi</p>
+  <p data-job-description>Build dependable developer tools for a small engineering team.</p>
+  <form aria-label="Job application">
+    <label>Name <input id="candidate-name" required autocomplete="name"></label>
+    <label>Email <input id="candidate-email" required type="email"></label>
+    <label>LinkedIn Profile <input id="candidate-linkedin" type="url"></label>
+    <div class="field-entry">
+      <label for="why-alchemi">Why Alchemi?</label>
+      <div class="question-description">Tell us something specific to you, not something we already know about us.</div>
+      <textarea id="why-alchemi" required></textarea>
+    </div>
+    <label>What else are you weighing right now? <textarea id="current-considerations" required></textarea></label>
+    <label>What's the best thing you've built? Include a link if you can. <textarea id="best-project" required></textarea></label>
+    <button type="submit">Submit application</button>
+  </form>
+</main>
+<script>
+  const form = document.querySelector('form');
+  form.dataset.submissions = '0';
+  form.addEventListener('submit', (event) => { event.preventDefault(); form.dataset.submissions = '1'; });
+</script>
+</html>

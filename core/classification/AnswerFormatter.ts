@@ -3,6 +3,7 @@ import type { ScannedField } from '../../models/field';
 import type { ApplicantProfile } from '../../models/profile';
 import { semanticFields, type SemanticField } from './SemanticFieldRegistry';
 import { normalizeText } from './TextNormalizer';
+import { isMultiline, normalizeMultiline, validateFreeText } from './FreeText';
 
 const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const optionTypes = new Set(['select', 'radio', 'listbox', 'combobox', 'multiselect']);
@@ -74,6 +75,11 @@ function validatePattern(text: string, pattern: string) {
 }
 
 export function formatAnswer(raw: AnswerValue, field: ScannedField, semantic: SemanticField, profile: ApplicantProfile | null, manual = false): FormatResult {
+  if (isMultiline(field) && typeof raw === 'string') {
+    const value = normalizeMultiline(raw);
+    const warning = validateFreeText(value, field.constraints);
+    return warning ? { value: null, warning } : { value };
+  }
   let value = Array.isArray(raw) ? raw.join(', ') : typeof raw === 'boolean' ? raw ? 'Yes' : 'No' : String(raw).trim();
   let review: string | undefined;
   const format = semanticFields[semantic].format;
@@ -108,7 +114,7 @@ export function formatAnswer(raw: AnswerValue, field: ScannedField, semantic: Se
     try {
       const url = new URL(value);
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Unsupported URL');
-      value = url.href;
+      if (field.adapter?.id !== 'lever') value = url.href;
     } catch { return { value: null, warning: 'Enter an HTTP or HTTPS URL without credentials.' }; }
   }
   if (!manual && semantic.startsWith('EXPECTED_SALARY')) review = salaryWarning(field, profile) ?? review;

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Saved answer library fixture</title>
+  <script type="application/ld+json">{"@type":"JobPosting","title":"Fixture Engineer","hiringOrganization":{"name":"Library Fixture Labs"}}</script>
+</head>
+<body>
+  <h1>Job application for Fixture Engineer</h1>
+  <form id="application" data-submissions="0">
+    <label>First name <input id="library-first" required></label>
+    <label>Last name <input id="library-last" required></label>
+    <label>Email <input id="library-email" type="email" required></label>
+    <label>Describe a technical challenge. <textarea id="library-exact" required></textarea></label>
+    <label>What is a deadlock <textarea id="library-normalized"></textarea></label>
+    <label>Tell us about your React and TypeScript experience on team frontend projects. <textarea id="library-similar"></textarea></label>
+    <label>Why do you want to work at our company? <textarea id="library-company"></textarea></label>
+    <label>Additional information <textarea id="library-existing">Website draft</textarea></label>
+    <button>Submit application</button>
+  </form>
+  <script>
+    document.querySelector('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      event.currentTarget.dataset.submissions = String(Number(event.currentTarget.dataset.submissions) + 1);
+    });
+  </script>
+</body>
+</html>

@@ -3,6 +3,8 @@ import {
   emptyEducation, emptyEmployment, emptyProfile, emptySavedAnswer,
   type ApplicantProfile, type ProfileCollection, type ProfileData,
 } from '../../models/profile';
+import { answerCategories, answerScopes, answerSources, emptyLibraryMetadata } from '../../models/saved-answer';
+import { normalizeQuestion } from '../../core/classification/SavedAnswerContext';
 
 export class ProfileValidationError extends Error {
   constructor(readonly issues: readonly string[]) {
@@ -39,13 +41,13 @@ function readFields(value: unknown, shape: FieldShape, path: string, issues: str
     const record = isRecord(value) ? value : {};
     if (value !== undefined && !isRecord(value)) issues.push(`${path} must be an object.`);
     checkKeys(record, shape, path, issues);
-    return Object.fromEntries(Object.entries(shape).map(([key, field]) => [
+    return Object.fromEntries(Object.entries(shape).filter(([key]) => !['library', 'contextUpdatedAt'].includes(key) || Object.hasOwn(record, key)).map(([key, field]) => [
       key, readFields(Object.hasOwn(record, key) ? record[key] : undefined, field as FieldShape, `${path}.${key}`, issues),
     ]));
   }
   if (value === undefined) return shape;
   if (shape === null ? value === null || (typeof value === 'number' && Number.isFinite(value)) : typeof value === typeof shape) {
-    return typeof value === 'string' ? value.trim() : value;
+    return typeof value === 'string' && !/\.savedAnswers \d+\.(?:answer|question)$/.test(path) ? value.trim() : value;
   }
   issues.push(`${path} has an invalid value type.`);
   return shape;
@@ -61,8 +63,9 @@ const profileShape = {
   jobPreferences: { ...defaults.jobPreferences, desiredJobTitles: [''], employmentTypes: [''], workArrangements: [''], preferredLocations: [''] },
   workExperience: [{ ...emptyEmployment('') }],
   education: [{ ...emptyEducation('') }],
-  savedAnswers: [{ ...emptySavedAnswer('', ''), keywords: [''] }],
-  id: '', createdAt: '', updatedAt: '',
+  savedAnswers: [{ ...emptySavedAnswer('', ''), keywords: [''], companyScope: '', jobScope: '', lastUsedAt: '',
+    library: { ...emptyLibraryMetadata, usageEvents: [''] } }],
+  id: '', createdAt: '', updatedAt: '', contextUpdatedAt: '',
 } satisfies FieldShape;
 
 function validDate(value: string) {
@@ -120,7 +123,9 @@ export function validateProfile(data: ProfileData): string[] {
   if (professional.yearsOfExperience !== null && (!Number.isFinite(professional.yearsOfExperience) || professional.yearsOfExperience < 0)) {
     issue('Years of experience must be a non-negative number.');
   }
-  for (const [label, url] of [['LinkedIn', professional.linkedInUrl], ['GitHub', professional.githubUrl], ['Portfolio', professional.portfolioUrl], ['Personal website', professional.websiteUrl]]) {
+  for (const [label, url] of [['LinkedIn', professional.linkedInUrl], ['GitHub', professional.githubUrl], ['Portfolio', professional.portfolioUrl],
+    ['Personal website', professional.websiteUrl], ['GitLab', professional.gitLabUrl], ['Professional blog', professional.blogUrl],
+    ['Other professional link', professional.otherProfessionalUrl]]) {
     if (url && !validUrl(url)) issue(`${label} needs a valid HTTP or HTTPS URL.`);
   }
 
@@ -156,10 +161,24 @@ export function validateProfile(data: ProfileData): string[] {
   ] as const) checkChoice(answer, answers, label, issue);
 
   savedAnswers.forEach((answer, index) => {
+    if (answer.lastUsedAt && !validTimestamp(answer.lastUsedAt)) issue('A saved answer has an invalid last-used timestamp.');
     const label = `Saved answer ${index + 1}`;
     if (!answer.question.trim() || !answer.answer.trim()) issue(`${label} needs both a question and an answer.`);
     checkTags(answer.keywords, `${label} keywords`, issue);
     checkTimestamps(label, answer.createdAt, answer.updatedAt, issue);
+    if (answer.library) {
+      const meta = answer.library;
+      checkIdentifiers([meta.profileId], `${label} profile`, issue);
+      checkChoice(meta.source, answerSources, label, issue);
+      checkChoice(meta.scope, answerScopes, label, issue);
+      checkChoice(meta.semanticCategory, answerCategories, label, issue);
+      if (meta.normalizedQuestion !== normalizeQuestion(answer.question) ||
+        !Number.isSafeInteger(meta.usageCount) || meta.usageCount < 0 ||
+        meta.reviewedAt && !validTimestamp(meta.reviewedAt) || meta.approved && !meta.reviewedAt ||
+        meta.usageEvents.length > 128 || meta.usageEvents.some((event) => !/^[\w.-]{1,180}$/.test(event))) {
+        issue(`${label} has invalid library metadata.`);
+      }
+    }
   });
   return issues;
 }
@@ -170,6 +189,8 @@ export function parseProfile(value: unknown, label = 'Profile'): ApplicantProfil
   issues.push(...validateProfile(profile));
   checkIdentifiers([profile.id], label, (message) => issues.push(message));
   checkTimestamps(label, profile.createdAt, profile.updatedAt, (message) => issues.push(message));
+  if (profile.contextUpdatedAt && !validTimestamp(profile.contextUpdatedAt)) issues.push('The profile has an invalid context timestamp.');
+  if (profile.savedAnswers.some(({ library }) => library && library.profileId !== profile.id)) issues.push('A saved answer belongs to a different applicant.');
   if (issues.length) throw new ProfileValidationError(issues);
   return profile;
 }

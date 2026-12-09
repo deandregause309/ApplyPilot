@@ -58,7 +58,13 @@ export function enhanceGreenhouseField(field: ScannedField, candidate: FieldCand
   if (/^(?:resume|cover_letter)[_-]text$/.test(raw) ||
     /\b(?:voluntary self.identification|voluntary demographics?|equal employment opportunity|privacy (?:notice|policy|consent))\b/i.test(section)) data.manual = true;
   field.adapter = data;
-  if (greenhouseSelect(element)) field.hasValue = selectedGreenhouseValue(element) !== null;
+  if (greenhouseSelect(element)) {
+    field.hasValue = selectedGreenhouseValue(element) !== null;
+    if (field.optionsStatus === 'unresolved') {
+      field.optionsStatus = 'deferred';
+      field.warnings = field.warnings.filter((warning) => warning !== 'Options are not present in the DOM.');
+    }
+  }
   if (field.visible && (hasGreenhouseError(element) ||
     (field.hasValue && 'validity' in element && !(element as HTMLInputElement).validity?.valid))) data.invalid = true;
 }

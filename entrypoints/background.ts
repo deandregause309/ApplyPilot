@@ -4,19 +4,71 @@ import { isPageConnectionRequest } from '../lib/messaging/protocol';
 import { checkPageConnection } from '../lib/messaging/page-connection';
 import { routeScan } from '../lib/messaging/scan-routing';
 import { isScanRequest } from '../lib/messaging/scanner';
-import { isExecutionRequest } from '../lib/messaging/execution';
+import { executionEnvelope, executionOwner, executionReply, isExecutionRequest } from '../lib/messaging/execution';
 import { routeExecution } from '../lib/messaging/execution-routing';
+import { traceExecution } from '../lib/messaging/ExecutionTrace';
+import { mappingRepository } from '../lib/storage/classification';
+import { answerDraftPrefix, removeLegacyDrafts } from '../lib/storage/answer-draft-migration';
+import { removeGenerationSessions } from '../lib/storage/ai';
+import { receiveAttachmentTarget } from '../lib/messaging/attachment-target';
+import { isObservation, removeObservation, routeObservation } from '../lib/applications/observation-routing';
+import { initializeReminders } from '../lib/applications/reminders';
+import { isGenerationCommand, routeGeneration, stopGenerationForTab } from '../lib/messaging/ai-generation';
+import { installBackgroundAIRecovery } from '../lib/messaging/background-ai';
 
 export default defineBackground({
   type: 'module',
   main() {
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
+    initializeReminders();
+    installBackgroundAIRecovery();
+
+    void mappingRepository.migrateRetiredPreferences().catch(() => {});
+    void browser.storage.session.get(null).then(async (stored) => {
+      await Promise.all(Object.keys(stored).filter((key) => key.startsWith(answerDraftPrefix)).map((key) =>
+        navigator.locks.request(key, async () => {
+          const current = (await browser.storage.session.get(key))[key];
+          const migrated = removeLegacyDrafts(current);
+          if (current !== migrated) await browser.storage.session.set({ [key]: migrated });
+        })));
+    }).catch(() => {});
+    browser.tabs.onRemoved.addListener((tabId) => {
+      stopGenerationForTab(tabId);
+      void removeGenerationSessions(tabId).catch(() => {});
+      void removeObservation(tabId).catch(() => {});
+    });
+    browser.tabs.onUpdated.addListener((tabId, change) => {
+      if (change.status === 'loading' || change.url) stopGenerationForTab(tabId);
+    });
 
     browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-      if (sender.id !== browser.runtime.id || sender.url !== panelUrl) return;
-      if (isExecutionRequest(message)) {
-        void routeExecution(message, sender.documentId).then(sendResponse);
+      if (receiveAttachmentTarget(message, sender)) { sendResponse(true); return; }
+      if (isObservation(message)) {
+        void routeObservation(message, sender).then(sendResponse, () => sendResponse(false));
         return true;
+      }
+      if (sender.id !== browser.runtime.id || sender.url !== panelUrl) return;
+      if (isGenerationCommand(message)) {
+        void routeGeneration(message).then(sendResponse, (error: unknown) => {
+          if (import.meta.env.DEV) console.debug('[ApplyPilot AI command]', { action: message.action, error: error instanceof Error ? error.name : 'Unknown' });
+          sendResponse({ error: 'The background AI command failed. Reopen Autofill and retry.' });
+        });
+        return true;
+      }
+      if (isExecutionRequest(message)) {
+        traceExecution(message.requestId, 'WORKER_RECEIVED');
+        void routeExecution(message, executionOwner(sender.documentId, message.panelId)).catch(() =>
+          executionReply(message.requestId, 'INTERNAL_ERROR', null, { stage: 'WORKER_RECEIVED' })).then((response) => {
+          traceExecution(message.requestId, 'WORKER_RESPONSE_SENT', response.issue ?? response.result?.status);
+          sendResponse(response);
+        });
+        return true;
+      }
+      const invalidExecution = executionEnvelope(message, 'applypilot/execution-request');
+      if (invalidExecution) {
+        sendResponse(executionReply(invalidExecution.requestId, invalidExecution.compatible ? 'INVALID_PAYLOAD' : 'PROTOCOL_MISMATCH',
+          null, { stage: 'WORKER_RECEIVED' }));
+        return;
       }
       if (isScanRequest(message)) {
         void routeScan(message).then(sendResponse);
@@ -45,5 +97,6 @@ export default defineBackground({
     void browser.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch((error: unknown) => {
       console.error('ApplyPilot could not restrict access to local storage.', error);
     });
+    void browser.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
   },
 });

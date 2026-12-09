@@ -3,7 +3,12 @@ import { defaultAdapterPreferences, isAdapterPreferences, type AdapterPreference
 
 const key = 'preferences.adapters.v1';
 export function decodeAdapterPreferences(raw: unknown): AdapterPreferences {
-  return isAdapterPreferences(raw) ? raw : { ...defaultAdapterPreferences };
+  if (isAdapterPreferences(raw)) return raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && !Object.hasOwn(raw, 'lever')) {
+    const migrated = { ...raw, lever: defaultAdapterPreferences.lever };
+    if (isAdapterPreferences(migrated)) return migrated;
+  }
+  return { ...defaultAdapterPreferences };
 }
 export async function readAdapterPreferences() {
   return decodeAdapterPreferences((await browser.storage.local.get(key))[key]);

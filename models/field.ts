@@ -23,6 +23,19 @@ export interface FieldOption {
   disabled: boolean;
   selected: boolean | null;
   locator: Locator | null;
+  placeholder?: boolean;
+  group?: string;
+}
+
+export const dropdownKinds = ['native', 'native-multiple', 'aria-combobox', 'custom', 'listbox', 'searchable', 'autocomplete',
+  'react-select', 'unknown'] as const;
+export interface DropdownMetadata {
+  kind: typeof dropdownKinds[number];
+  multiple: boolean;
+  searchable: boolean;
+  autocomplete: boolean;
+  expanded: boolean;
+  selected: string[];
 }
 
 export interface ScannedField {
@@ -42,6 +55,7 @@ export interface ScannedField {
   autocomplete: string | null;
   accessibleName: string | null;
   accessibleDescription: string | null;
+  instructions?: string;
   required: boolean;
   disabled: boolean;
   readOnly: boolean;
@@ -50,14 +64,20 @@ export interface ScannedField {
   visibility: Visibility;
   interactable: boolean;
   hasValue: boolean | null;
-  optionsStatus: 'available' | 'unresolved' | 'not-applicable';
+  /** Opaque revision for an existing value. The value itself stays in the content script. */
+  valueRevision?: string;
+  optionsStatus: 'available' | 'deferred' | 'unresolved' | 'not-applicable';
   options: FieldOption[];
+  dropdown?: DropdownMetadata;
   selectedOptionIds: string[];
   groupId: string | null;
   section: string | null;
   sectionId: string | null;
   formId: string | null;
-  constraints: Partial<Record<'min' | 'max' | 'step' | 'minlength' | 'maxlength' | 'pattern' | 'accept', string>>;
+  constraints: Partial<Record<'min' | 'max' | 'step' | 'minlength' | 'maxlength' | 'maxwords' | 'maxsentences' | 'pattern' | 'accept', string>>;
+  invalid?: true;
+  multiline?: true;
+  file?: { native: boolean; multiple: boolean; maxBytes?: number };
   locators: Locator[];
   order: number;
   source: 'native' | 'aria' | 'editable' | 'heuristic';

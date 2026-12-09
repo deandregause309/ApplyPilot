@@ -124,7 +124,7 @@ async function openPanel(id) {
   const navigation = await send('Page.navigate', { url: `chrome-extension://${id}/sidepanel.html` }, sessionId);
   assert.equal(navigation.errorText, undefined);
   const ui = panel(send, sessionId);
-  await ui.visibleText('Application detection');
+  await ui.visibleText('Application');
   return { ui, sessionId };
 }
 
@@ -144,6 +144,19 @@ try {
   let id = await openBrowser();
   let { ui, sessionId } = await openPanel(id);
   await ui.click('Create profile');
+  const key = async (value, virtualCode) => {
+    const event = { key: value, code: value === ' ' ? 'Space' : value, windowsVirtualKeyCode: virtualCode };
+    await send('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown' }, sessionId);
+    await send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' }, sessionId);
+  };
+  await send('Page.bringToFront', {}, sessionId);
+  await eventually('profile tab after opening the editor', () => ui.evaluate(`document.querySelector('nav [aria-current=page]')?.textContent.trim() === 'Profiles'`));
+  await ui.evaluate(`document.querySelector('nav [aria-current=page]').focus()`);
+  await key('Tab', 9);
+  assert.equal(await ui.evaluate('document.activeElement.textContent.trim()'), 'Resumes');
+  await key(' ', 32);
+  await eventually('keyboard opens Resumes', () => ui.evaluate(`document.querySelector('main h1')?.textContent.trim() === 'Resumes'`));
+  await ui.click('Profiles');
   await ui.click('New profile');
   await ui.click('Save profile');
   await ui.visibleText('Profile name is required.');
@@ -188,7 +201,8 @@ try {
   await ui.fill('Current job title', 'Example Engineer');
   await ui.click('Autofill');
   await ui.visibleText('Leave without saving?');
-  await ui.evaluate(`document.querySelector('dialog[open] button').click()`);
+  await key('Escape', 27);
+  await eventually('Escape dismisses the confirmation', () => ui.evaluate(`!document.querySelector('dialog[open]')`));
   await ui.click('Save profile');
   await ui.visibleText('Example Engineer');
   await ui.click('Duplicate');

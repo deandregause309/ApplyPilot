@@ -3,23 +3,16 @@ import type { ScannedField } from '../../models/field';
 import { normalizeText } from '../classification/TextNormalizer';
 import { restrictedQuestion } from '../classification/AliasRegistry';
 import { excludedElement } from '../scanner/FieldDetector';
-import { captureFieldIdentity } from '../scanner/FieldIdentity';
+import { captureFieldIdentity, sameFieldIdentity } from '../scanner/FieldIdentity';
 import type { createFormScanner } from '../scanner/FormScanner';
 import { createVisibilityDetector } from '../scanner/VisibilityDetector';
+import { isMultiline } from '../classification/FreeText';
+import { protectedDropdown } from '../scanner/Dropdown';
 
 export type ScanSnapshot = ReturnType<ReturnType<typeof createFormScanner>['scan']>;
 export type LiveField = NonNullable<ReturnType<ScanSnapshot['liveFields']['get']>>;
-type FieldIdentity = ReturnType<typeof captureFieldIdentity>;
 export class ControlError extends Error {
   constructor(public readonly status: OperationStatus) { super(status); }
-}
-
-function sameIdentity(original: FieldIdentity, current: FieldIdentity) {
-  return original.root === current.root && original.documentUrl === current.documentUrl &&
-    original.form === current.form && original.section === current.section &&
-    original.label === current.label && original.question === current.question && original.sectionLabel === current.sectionLabel &&
-    original.tag === current.tag && original.type === current.type && original.role === current.role &&
-    original.id === current.id && original.name === current.name && original.autocomplete === current.autocomplete;
 }
 
 export const isConnected = (element: Element, document: Document) => {
@@ -40,9 +33,17 @@ export function isInteractable(element: Element) {
   return visibility === 'visible' || visibility === 'offscreen';
 }
 
+export function unresolvedCombobox(field: ScannedField) {
+  return field.dropdown?.kind === 'unknown' && !field.adapter?.control ||
+    field.type === 'combobox' && field.optionsStatus === 'unresolved' && !field.adapter?.control;
+}
+
 export function manualOnly(field: ScannedField, labels = '') {
-  return field.type === 'file' || field.type === 'unsupported' || Boolean(field.adapter?.manual) ||
-    restrictedQuestion(normalizeText([field.label, field.question, field.section, field.name, field.htmlId, field.autocomplete, labels].join(' '))) !== null;
+  const wording = normalizeText([field.label, field.question, field.section, field.name, field.htmlId, field.autocomplete, labels,
+    ...(isMultiline(field) ? [field.accessibleName, field.accessibleDescription, field.instructions, field.placeholder] : [])].join(' '));
+  return field.type === 'file' || field.type === 'unsupported' || unresolvedCombobox(field) || Boolean(field.adapter?.manual) ||
+    restrictedQuestion(wording) !== null || Boolean(field.dropdown && protectedDropdown(wording)) || isMultiline(field) &&
+    /\b(consent|attest|legally declare|voluntary disclosure|protected veteran|identify as|medical history|medical conditions?|diagnosis|genetic information|pregnancy status|national insurance number|taxpayer identification|alien registration)\b/.test(wording);
 }
 
 export function createElementResolver(document: Document, initial: ScanSnapshot, rescan: () => ScanSnapshot) {
@@ -58,7 +59,7 @@ export function createElementResolver(document: Document, initial: ScanSnapshot,
       const current = replacements.get(id) ?? original;
       if (isConnected(current.element, document)) {
         const actual = captureFieldIdentity(current.element, current.groupContainer);
-        if (!sameIdentity(expected, actual) || excludedElement(current.element)) throw new ControlError('STALE_PLAN');
+        if (!sameFieldIdentity(expected, actual) || excludedElement(current.element)) throw new ControlError('STALE_PLAN');
         if (current.optionElements.every((node) => isConnected(node, document))) return current;
       }
       // Replacing an indexed record can reuse the same IDs for different rows.
@@ -75,7 +76,7 @@ export function createElementResolver(document: Document, initial: ScanSnapshot,
       const live = [...rescan().liveFields.values()].filter((candidate) =>
         (found.has(candidate.element) || candidate.element === current.element) &&
         candidate.field.frameId === original.field.frameId && candidate.field.type === original.field.type &&
-        sameIdentity(expected, candidate.identity));
+        sameFieldIdentity(expected, candidate.identity));
       if (live.length !== 1) throw new ControlError(live.length ? 'AMBIGUOUS_TARGET' : 'TARGET_NOT_FOUND');
       replacements.set(id, live[0]!);
       return live[0]!;

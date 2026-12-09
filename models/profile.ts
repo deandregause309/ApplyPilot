@@ -9,6 +9,8 @@ export interface PersonalInformation {
   legalFirstName: string;
   middleName: string;
   legalLastName: string;
+  nameSuffix: string;
+  fullName: string;
   preferredName: string;
   email: string;
   phone: string;
@@ -28,6 +30,9 @@ export interface ProfessionalInformation {
   yearsOfExperience: number | null;
   linkedInUrl: string;
   githubUrl: string;
+  gitLabUrl: string;
+  blogUrl: string;
+  otherProfessionalUrl: string;
   portfolioUrl: string;
   websiteUrl: string;
 }
@@ -99,6 +104,10 @@ export interface SavedAnswer {
   keywords: string[];
   createdAt: string;
   updatedAt: string;
+  companyScope?: string;
+  jobScope?: string;
+  lastUsedAt?: string;
+  library?: import('./saved-answer').AnswerLibraryMetadata;
 }
 
 export interface ProfileData {
@@ -117,7 +126,10 @@ export interface ApplicantProfile extends ProfileData {
   id: string;
   createdAt: string;
   updatedAt: string;
+  contextUpdatedAt?: string;
 }
+
+export const profileContextRevision = (profile: ApplicantProfile) => profile.contextUpdatedAt || profile.updatedAt;
 
 export interface ProfileCollection {
   schemaVersion: 1;
@@ -129,12 +141,12 @@ export function emptyProfile(): ProfileData {
   return {
     name: '',
     personal: {
-      legalFirstName: '', middleName: '', legalLastName: '', preferredName: '', email: '',
+      legalFirstName: '', middleName: '', legalLastName: '', nameSuffix: '', fullName: '', preferredName: '', email: '',
       phone: '', countryCallingCode: '', addressLine1: '', addressLine2: '', city: '', stateOrProvince: '', postalCode: '', country: '',
     },
     professional: {
       currentJobTitle: '', currentCompany: '', summary: '', yearsOfExperience: null,
-      linkedInUrl: '', githubUrl: '', portfolioUrl: '', websiteUrl: '',
+      linkedInUrl: '', githubUrl: '', gitLabUrl: '', blogUrl: '', otherProfessionalUrl: '', portfolioUrl: '', websiteUrl: '',
     },
     workExperience: [],
     education: [],

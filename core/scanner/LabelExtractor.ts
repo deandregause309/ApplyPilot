@@ -2,25 +2,47 @@ import { attr, authoredText, cleanText, references, rootOf, word } from './DOM';
 import type { LabelSource } from '../../models/field';
 
 export const controlSelector = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="combobox"],[role="listbox"],[role="textbox"],[role="spinbutton"],[role="radio"],[role="checkbox"]';
-const wrapperSelector = '[data-question],[data-field],.field,.form-field,.form-group';
+const wrapperSelector = '[data-question],[data-field],.field,.form-field,.form-group,.application-question,.application-additional';
+const questionLimit = 8_000;
+const helpMarker = /(?:^|[-_])(?:description|instructions?|help|helper|hint)(?:$|[-_])/i;
+const genericPrompt = /^(?:start typing|type here|select(?: an? option)?|enter text|choose an? option)[\s.…:!?]*$/i;
+const meaningful = (text: string | null | undefined) => text && !genericPrompt.test(text) ? text : null;
 
-export function labelledText(element: Element) {
-  return cleanText(references(element, 'aria-labelledby').map((ref) => authoredText(ref)).filter(Boolean).join(' '));
+function isHelp(node: Element) {
+  return node.matches('[data-description],[data-help],[data-instructions]') ||
+    [...node.classList].some((token) => helpMarker.test(token));
+}
+
+function fieldContainer(element: Element) {
+  for (let node = element.parentElement, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+    if (node.matches('form,fieldset,section,body,[role="form"]')) break;
+    const controls = node.querySelectorAll(controlSelector);
+    if (controls.length !== 1 || controls[0] !== element) break;
+    const label = node.querySelector(':scope > label');
+    if (label) return { row: node, label };
+    if (node.matches(wrapperSelector)) return { row: node, label: null };
+  }
+  return null;
+}
+
+export function labelledText(element: Element, limit = questionLimit) {
+  return cleanText(references(element, 'aria-labelledby').map((ref) => authoredText(ref, limit)).filter(Boolean).join(' '), limit);
 }
 
 export function containerLabel(element: Element) {
-  return word(labelledText(element) ?? attr(element, 'aria-label') ??
-    authoredText(element.querySelector(':scope > legend')) ??
-    authoredText(element.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role="heading"])')));
+  return word(labelledText(element) ?? attr(element, 'aria-label', questionLimit) ??
+    authoredText(element.querySelector(':scope > legend'), questionLimit) ??
+    authoredText(element.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role="heading"])'), questionLimit));
 }
 
 export function createLabelExtractor() {
   const labelIndex = new WeakMap<Document | ShadowRoot, Map<string, HTMLLabelElement[]>>();
+  const directHeadings = new WeakMap<Element, Element | null>();
 
   function explicitLabels(element: Element) {
     if (!element.id) return [];
-    const nativeLabels = (element as HTMLInputElement).labels;
-    if (nativeLabels) return [...nativeLabels].filter((label) => label.hasAttribute('for'));
+    // Index explicit labels once per root. Re-reading the native labels collection
+    // for every control can repeat document-wide association work on large forms.
     const root = rootOf(element);
     let index = labelIndex.get(root);
     if (!index) {
@@ -34,48 +56,82 @@ export function createLabelExtractor() {
       labelIndex.set(root, index);
     }
     return (index.get(element.id) ?? []).filter((label) => {
-      const control = label.control ?? root.getElementById(element.id);
-      return control === element;
+      const control = label.control;
+      return control === element || (control == null && (control === undefined || !('labels' in element)) &&
+        root.getElementById(element.id) === element);
     });
   }
 
   return (element: Element, group?: Element | null) => {
+    const multiline = element.matches('textarea,[contenteditable][role="textbox"][aria-multiline="true"]');
+    const limit = multiline ? Infinity : questionLimit;
     const warnings: string[] = [];
-    const referenced = labelledText(element);
-    const aria = attr(element, 'aria-label');
-    const explicit = explicitLabels(element).map((label) => word(authoredText(label))).filter((label) => label !== null);
+    const referenced = labelledText(element, limit);
+    const aria = attr(element, 'aria-label', limit);
+    const explicit = explicitLabels(element).map((label) => word(authoredText(label, limit))).filter((label) => label !== null);
     const wrapper = element.closest('label:not([for])');
+    const applicationRow = element.closest('.application-question');
+    const applicationLabel = applicationRow?.querySelector(':scope > .application-label,:scope > :is(div,label) > .application-label') ?? null;
+    const applicationWording = word(authoredText(applicationLabel, limit));
     const wrapped = wrapper && (!wrapper.querySelector(controlSelector) || wrapper.querySelector(controlSelector) === element) ?
-      word(authoredText(wrapper)) : null;
+      (wrapper.contains(applicationLabel) ? applicationWording : word(authoredText(wrapper, limit))) : null;
     if (new Set(explicit).size > 1) warnings.push('Multiple explicit labels were found.');
     if (!referenced && element.hasAttribute('aria-labelledby')) warnings.push('The referenced accessible label could not be read.');
-    const native = explicit.length ? cleanText(explicit.join(' ')) : wrapped;
-    const accessibleName = word(referenced ?? aria ?? native ?? attr(element, 'title') ?? attr(element, 'placeholder'));
+    const native = explicit.length ? cleanText(explicit.join(' '), limit) : wrapped;
+    const title = attr(element, 'title', multiline ? Infinity : 180);
+    const placeholder = attr(element, 'placeholder', multiline ? Infinity : 180);
+    const container = fieldContainer(element);
+    const rowLabel = container?.label;
+    const labelFor = rowLabel?.getAttribute('for');
+    const labelTarget = labelFor && rootOf(element).getElementById(labelFor);
+    // Some inputs omit the ID expected by their label. Use the row relationship only
+    // when it contains one control and the label cannot point to a different element.
+    const nearbyLabel = rowLabel && !rowLabel.querySelector(controlSelector) &&
+      (!labelFor || labelFor === element.id || !element.id && (!labelTarget || labelTarget.contains(element))) ?
+      word(authoredText(rowLabel, limit)) : null;
+    // An unlinked combobox label can mark a required field using a visible CSS asterisk.
+    const marker = !native && nearbyLabel && rowLabel && element.getAttribute('role') === 'combobox' ?
+      rowLabel.ownerDocument.defaultView?.getComputedStyle?.(rowLabel, '::after')?.content : null;
+    const requiredByLabel = Boolean(marker && /^["']\s*[*∗✱]\s*["']$/.test(marker));
+    const accessibleName = word(meaningful(referenced) ?? meaningful(aria) ?? meaningful(native) ?? nearbyLabel ??
+      meaningful(title) ?? meaningful(placeholder));
     const descriptionRefs = references(element, 'aria-describedby');
-    const accessibleDescription = cleanText(descriptionRefs.map((ref) => authoredText(ref)).filter(Boolean).join(' ')) ??
-      attr(element, 'aria-description', 240);
+    const descriptionLimit = multiline ? Infinity : 180;
+    const accessibleDescription = cleanText(descriptionRefs.filter((ref) => !ref.matches('[role="alert"],[aria-live]'))
+      .map((ref) => authoredText(ref, descriptionLimit)).filter(Boolean).join(' '), descriptionLimit) ??
+      attr(element, 'aria-description', multiline ? Infinity : 240);
     const legend = group && containerLabel(group);
     const questionWrapper = element.closest(wrapperSelector);
-    const questionHeading = questionWrapper?.querySelector(':scope > :is([data-question-label],h2,h3,h4,legend,.question-label)');
-    const question = word(legend ?? authoredText(questionHeading ?? null) ?? attr(questionWrapper ?? element, 'data-question'));
+    const questionHeading = questionWrapper?.querySelector(':scope > :is([data-question-label],h2,h3,h4,legend,.question-label,.application-label)');
+    const question = word(legend ?? applicationWording ?? authoredText(questionHeading ?? null, limit) ??
+      attr(questionWrapper ?? element, 'data-question', limit));
     const row = element.parentElement;
     const prev = element.previousElementSibling;
-    const adjacent = row && prev && !descriptionRefs.includes(prev) && !prev.matches('label,[role="alert"],[aria-live]') && !prev.querySelector(controlSelector) &&
-      row.querySelectorAll(controlSelector).length === 1 ? word(authoredText(prev, 100)) : null;
-    const heading = row?.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role="heading"])');
+    const adjacent = row && prev && !descriptionRefs.includes(prev) && !isHelp(prev) &&
+      !prev.matches('label,[role="alert"],[aria-live]') && !prev.querySelector(controlSelector) &&
+      row.querySelectorAll(controlSelector).length === 1 ? word(authoredText(prev, multiline ? Infinity : 100)) : null;
+    if (row && !directHeadings.has(row)) directHeadings.set(row, row.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role="heading"])'));
+    const heading = row && directHeadings.get(row);
     const hint = (element.getAttribute('name') ?? element.id).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ');
     const candidates: [LabelSource, string | null | undefined][] = [
-      ['aria-labelledby', referenced], ['aria-label', aria], ['explicit-label', explicit.length ? native : null],
-      ['wrapped-label', wrapped], ['legend', legend], ['question', question],
-      ['heading', heading && row?.querySelectorAll(controlSelector).length === 1 ? authoredText(heading) : null],
-      ['adjacent', adjacent], ['placeholder', attr(element, 'placeholder')], ['title', attr(element, 'title')],
-      ['attribute', cleanText(hint)],
+      ['aria-labelledby', meaningful(referenced)], ['aria-label', meaningful(aria)], ['explicit-label', explicit.length ? meaningful(native) : null],
+      ['wrapped-label', meaningful(wrapped)], ['question', nearbyLabel], ['legend', legend], ['question', question],
+      ['heading', heading && row?.querySelectorAll(controlSelector).length === 1 ? authoredText(heading, multiline ? Infinity : 180) : null],
+      ['adjacent', meaningful(adjacent)], ['title', meaningful(title)], ['placeholder', meaningful(placeholder)],
+      ['attribute', cleanText(hint)], ['placeholder', placeholder],
     ];
     const [labelSource, label] = candidates.find(([, text]) => text) ?? ['unknown', null];
     if (labelSource === 'unknown') warnings.push('No field label was found.');
     if (labelSource === 'adjacent' || labelSource === 'attribute') warnings.push('The label was inferred from nearby text or an attribute.');
     if (element.getAttribute('aria-invalid') === 'true') warnings.push('The page marks this field invalid.');
-    return { label: word(label ?? null), labelSource, question: question ?? (label?.endsWith('?') ? word(label) : null),
-      accessibleName, accessibleDescription, warnings };
+    const instructions = multiline && container ? cleanText([...container.row.children].filter((node) =>
+      node !== rowLabel && node !== element && !descriptionRefs.includes(node) && !node.querySelector(controlSelector) &&
+      !node.matches('[hidden],[aria-hidden="true"],[role="alert"],[aria-live]') && (isHelp(node) || Boolean(nearbyLabel && node.matches('p,small'))),
+    ).map((node) => authoredText(node, Infinity)).filter(Boolean).join(' '), Infinity) : null;
+    const multilineQuestion = [question, native, meaningful(referenced), meaningful(aria), label].reduce<string | null>(
+      (longest, candidate) => candidate && candidate.length > (longest?.length ?? 0) ? candidate : longest, null);
+    return { label: word(label ?? null), labelSource, requiredByLabel,
+      question: multiline ? word(multilineQuestion) : question ?? (label?.endsWith('?') ? word(label) : null),
+      accessibleName, accessibleDescription, ...(instructions ? { instructions } : {}), warnings };
   };
 }

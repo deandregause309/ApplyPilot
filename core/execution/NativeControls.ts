@@ -1,10 +1,13 @@
 import type { FillOperation } from '../../models/execution';
-import { normalizeText } from '../classification/TextNormalizer';
-import { attr, parentOf, rootOf } from '../scanner/DOM';
+import { attr, authoredText, editableText, parentOf, references, rootOf } from '../scanner/DOM';
 import { createLabelExtractor } from '../scanner/LabelExtractor';
 import { optionLabel, optionSignature } from '../scanner/OptionIdentity';
 import { ControlError, isInteractable, manualOnly, type LiveField } from './ElementResolver';
 import { until, wait } from './Waiting';
+import { isMultiline, normalizeMultiline, validateFreeText } from '../classification/FreeText';
+import { multilineConstraints } from '../scanner/MetadataExtractor';
+import { professionalUrlForLabel, professionalUrlWarning } from '../classification/ProfessionalUrl';
+import { isPlaceholderOption } from '../scanner/Dropdown';
 
 type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 type State = string | { checked: boolean; indeterminate: boolean } | string[];
@@ -16,6 +19,10 @@ export interface Handler {
   apply(signal: AbortSignal): void | Promise<void>;
   restore?(state: State, signal: AbortSignal): void | Promise<void>;
   valid(): boolean;
+  labels?(): string[];
+  additive?: boolean;
+  partial?(): boolean;
+  canRestore?(state: State): boolean;
 }
 export type HandlerFactory = (field: LiveField, original: LiveField, operation: FillOperation, deadline: number) => Handler | null;
 export const sameState = (left: State, right: State) => JSON.stringify(left) === JSON.stringify(right);
@@ -39,6 +46,8 @@ export function notify(element: Element) {
 }
 
 export const liveValid = (element: Element) => element.getAttribute('aria-invalid') !== 'true' &&
+  !references(element, 'aria-errormessage').some((error) => error.getClientRects().length &&
+    !error.closest('[hidden],[aria-hidden="true"]') && Boolean(authoredText(error))) &&
   (!element.matches('input,select,textarea') || (element as Control).validity.valid);
 
 const textKinds = new Set(['SET_TEXT', 'SET_TEXTAREA', 'SET_CONTENTEDITABLE', 'SET_NUMBER', 'SET_DATE']);
@@ -46,7 +55,8 @@ export const textHandler: HandlerFactory = ({ element, field }, _original, opera
   if (!textKinds.has(operation.kind)) return null;
   if (!isInteractable(element)) throw new ControlError('TARGET_NOT_INTERACTABLE');
   if (operation.value.type !== 'text') throw new ControlError('UNSUPPORTED');
-  const desired = operation.value.text;
+  const multiline = isMultiline(field);
+  const desired = multiline ? normalizeMultiline(operation.value.text) : operation.value.text;
   const input = element as HTMLInputElement;
   const editable = element as HTMLElement;
   const isEditor = operation.kind === 'SET_CONTENTEDITABLE';
@@ -57,7 +67,13 @@ export const textHandler: HandlerFactory = ({ element, field }, _original, opera
       operation.kind === 'SET_DATE' ? ['date', 'month', 'time'].includes(input.type) : ['text', 'search', 'email', 'tel', 'url'].includes(input.type))) {
     throw new ControlError('UNSUPPORTED');
   }
-  const read = () => isEditor ? (editable.innerText ?? editable.textContent ?? '').replace(/\r\n/g, '\n') : input.value;
+  const read = () => {
+    if (!isEditor) return input.value;
+    return multiline ? editableText(editable) : (editable.innerText ?? editable.textContent ?? '').replace(/\r\n/g, '\n');
+  };
+  const linkSemantic = professionalUrlForLabel(field.label);
+  const invalidLink = (value: string) => value !== '' && linkSemantic &&
+    professionalUrlWarning(value.trim(), linkSemantic, element.ownerDocument.URL);
   function restore(value: State) {
     if (typeof value !== 'string' || !isInteractable(element)) throw new ControlError('TARGET_NOT_INTERACTABLE');
     if (isEditor) editable.innerText = value;
@@ -65,6 +81,15 @@ export const textHandler: HandlerFactory = ({ element, field }, _original, opera
     notify(element);
   }
   function apply() {
+    if (invalidLink(desired)) throw new ControlError('VALIDATION_FAILED');
+    if (multiline) {
+      const labels = createLabelExtractor()(element);
+      if (manualOnly({ ...field, ...labels, placeholder: attr(element, 'placeholder', Infinity) })) {
+        throw new ControlError('SKIPPED_REVIEW_REQUIRED');
+      }
+      if ((desired === '' && (!operation.overwrite || field.required || element.matches('[required],[aria-required="true"]'))) ||
+        (desired !== '' && validateFreeText(desired, multilineConstraints(element, labels)))) throw new ControlError('VALIDATION_FAILED');
+    }
     if (!isEditor) {
       const probe = input.cloneNode(false) as HTMLInputElement;
       setNative(probe, 'value', desired);
@@ -78,7 +103,7 @@ export const textHandler: HandlerFactory = ({ element, field }, _original, opera
     }
     restore(desired);
   }
-  return { read, desired, apply, restore, valid: () => liveValid(element), populated: (value) => value !== '',
+  return { read, desired, apply, restore, valid: () => liveValid(element) && !invalidLink(read()), populated: (value) => value !== '',
     matches: (value) => {
       if (typeof value !== 'string') return false;
       if (value === desired) return true;
@@ -147,8 +172,6 @@ const checkboxHandler: HandlerFactory = (live, _original, operation) => {
     populated: (state) => typeof state === 'object' && !Array.isArray(state) && (state.checked || state.indeterminate) };
 };
 
-const placeholder = (label: string) => !label || /^(select|choose|please select|please choose)(?: an?)?(?: one| option| value)?$/.test(label);
-const labelOf = (node: Element) => normalizeText(optionLabel(node));
 type ChoiceState = { node: Element; index: number; signature: string };
 const choiceHandler: HandlerFactory = (live, original, operation) => {
   if (!['SELECT_OPTION', 'SELECT_RADIO', 'SELECT_MULTIPLE', 'SET_CHECKBOX'].includes(operation.kind) || operation.value.type !== 'options') return null;
@@ -163,7 +186,7 @@ const choiceHandler: HandlerFactory = (live, original, operation) => {
     live.field.type === 'radio' && operation.kind !== 'SELECT_RADIO' ||
     live.field.type === 'checkbox' && operation.kind !== 'SET_CHECKBOX') throw new ControlError('UNSUPPORTED');
   const nodes = select ? [...select.options] : listbox ? [...listbox.querySelectorAll('[role="option"]')] : live.optionElements;
-  if (!nodes.length || nodes.length > 300) throw new ControlError('OPTION_NOT_FOUND');
+  if (!nodes.length || nodes.length > 320) throw new ControlError('OPTION_NOT_FOUND');
   if (nativeRadio) {
     const target = nodes[0] as HTMLInputElement;
     const members = [...rootOf(target).querySelectorAll<HTMLInputElement>('input[type="radio"]')]
@@ -191,9 +214,15 @@ const choiceHandler: HandlerFactory = (live, original, operation) => {
     if (matched && matched.length > 1) throw new ControlError('AMBIGUOUS_TARGET');
     const node = matched?.[0]?.node;
     if (!key || !node || node.matches(':disabled,[aria-disabled="true"]') || node.closest('optgroup[disabled]') ||
-      (select && (!(node as HTMLOptionElement).value || placeholder(labelOf(node))))) throw new ControlError('OPTION_NOT_FOUND');
+      (select && isPlaceholderOption(node, optionLabel(node))) || operation.kind !== 'SET_CHECKBOX' && manualOnly(live.field, optionLabel(node) ?? '')) throw new ControlError('OPTION_NOT_FOUND');
     return key;
-  }).sort();
+  });
+  const additive = Boolean((select?.multiple || listbox && live.field.dropdown?.multiple) && !operation.overwrite);
+  if (additive) for (const [index, item] of original.field.options.entries()) {
+    const signature = original.optionSignatures[index];
+    if (signature && !item.placeholder && original.field.selectedOptionIds.includes(item.id) && !keys.includes(signature)) keys.push(signature);
+  }
+  keys.sort();
   if ((operation.kind === 'SELECT_OPTION' || operation.kind === 'SELECT_RADIO') && keys.length !== 1) throw new ControlError('OPTION_NOT_FOUND');
   const selected = (node: Element) => select ? (node as HTMLOptionElement).selected :
     listbox ? node.getAttribute('aria-selected') === 'true' : checked(node);
@@ -209,7 +238,7 @@ const choiceHandler: HandlerFactory = (live, original, operation) => {
     });
     if (select) {
       if (!isInteractable(select) || next.some(({ node }) => node.matches(':disabled,[aria-disabled="true"]') &&
-        !((node as HTMLOptionElement).value === '' && restore))) throw new ControlError('TARGET_NOT_INTERACTABLE');
+        !(restore && isPlaceholderOption(node, optionLabel(node))) && !(additive && (node as HTMLOptionElement).selected))) throw new ControlError('TARGET_NOT_INTERACTABLE');
       if (select.multiple) for (const option of select.options) {
         const wanted = next.some(({ node }) => node === option);
         if (wanted !== option.selected) setNative(option, 'selected', wanted);
@@ -219,6 +248,12 @@ const choiceHandler: HandlerFactory = (live, original, operation) => {
     } else if (live.field.type === 'checkbox') {
       if (restore) for (const node of nodes) setChecked(node, next.some((item) => item.node === node));
       else for (const { node } of next) setChecked(node, true);
+    } else if (listbox && live.field.dropdown?.multiple) {
+      for (const node of nodes) {
+        if (selected(node) === next.some((choice) => choice.node === node)) continue;
+        if (!canClickChoice(node)) throw new ControlError('TARGET_NOT_INTERACTABLE');
+        safeClick(node);
+      }
     } else if (next[0]) {
       if (!selected(next[0].node)) {
         if (!canClickChoice(next[0].node)) throw new ControlError('TARGET_NOT_INTERACTABLE');
@@ -233,11 +268,15 @@ const choiceHandler: HandlerFactory = (live, original, operation) => {
   }
   return {
     read, desired: keys, matches, apply: () => write(keys), valid: () => liveValid(element) && nodes.every((node) => node.getAttribute('aria-invalid') !== 'true'),
+    additive, partial: () => operation.value.type === 'options' && operation.value.partial === true,
+    labels: select || listbox ? () => nodes.filter((node) => selected(node) && !isPlaceholderOption(node, optionLabel(node)))
+      .map((node) => optionLabel(node) ?? '') : undefined,
     populated: (state) => Array.isArray(state) && state.some((key) => {
       const node = byKey.get(key)?.[0]?.node;
-      return node && (!select || ((node as HTMLOptionElement).value !== '' && !placeholder(labelOf(node))));
+      return node && (!select || !isPlaceholderOption(node, optionLabel(node)));
     }),
-    restore: listbox || (!select && live.field.type === 'radio' && !nativeRadio && !read().length) ? undefined : (state) => write(state, true),
+    restore: listbox && !live.field.dropdown?.multiple || (!select && live.field.type === 'radio' && !nativeRadio && !read().length) ?
+      undefined : (state) => write(state, true),
   };
 };
 

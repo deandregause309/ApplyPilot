@@ -1,12 +1,20 @@
-import { executionReply, type ExecutionCommand } from '../../lib/messaging/execution';
-import type { ExecutionScope, ExecutionSettings, FillOperation, OperationApproval, OperationResult, OperationStatus } from '../../models/execution';
+import { executionReply, sameAttachment, type ExecutionCommand } from '../../lib/messaging/execution';
+import type { ExecutionScope, ExecutionSettings, ExecutionStage, FillOperation, OperationApproval, OperationResult, OperationStatus } from '../../models/execution';
+import { defaultDropdownPreferences } from '../../models/execution';
 import { classifyField } from '../classification/FieldClassifier';
 import { defaultAnalysisSettings } from '../../models/classification';
-import { customCombobox } from './CustomCombobox';
-import { ControlError, createElementResolver, manualOnly, type ScanSnapshot } from './ElementResolver';
+import { observableDropdown } from './ObservableDropdown';
+import { dependentNativeSelect } from './DependentSelect';
+import { ControlError, createElementResolver, manualOnly, type LiveField, type ScanSnapshot } from './ElementResolver';
 import { nativeHandlers, sameState, verifyHandler, type Handler, type HandlerFactory } from './NativeControls';
 import { wait } from './Waiting';
 import { adapterFor } from '../ats/AdapterRegistry';
+import { readControlState } from '../scanner/ControlState';
+import { attachmentTarget, fileHandler } from './FileAttachment';
+import { uploadStatus } from '../scanner/UploadStatus';
+import { committedLabels, isPlaceholderOption, placeholderLabel } from '../scanner/Dropdown';
+import { optionLabel } from '../scanner/OptionIdentity';
+import type { SemanticField } from '../classification/SemanticFieldRegistry';
 
 const idleMs = 30_000;
 const undoMs = 15 * 60_000;
@@ -18,12 +26,40 @@ interface Active {
   scope: ExecutionScope;
   controller: AbortController;
   resolve: ReturnType<typeof createElementResolver>;
+  dependencies: Map<string, string[]>;
   approved: Map<string, OperationApproval>;
   attempted: Set<string>;
   settings: ExecutionSettings;
   undo: Map<string, RestorePoint>;
   busy: boolean;
   finished: boolean;
+  finishPending: boolean;
+}
+
+const downstream: Partial<Record<SemanticField, SemanticField[]>> = {
+  COUNTRY: ['STATE', 'CITY', 'CURRENT_LOCATION'], STATE: ['CITY', 'CURRENT_LOCATION'], EDUCATION_DEGREE: ['FIELD_OF_STUDY'],
+};
+
+function relatedDropdowns(scan: ScanSnapshot) {
+  const candidates = scan.result.fields.filter((field) => field.dropdown && field.formId && field.visible)
+    .map((field) => ({ field, semantic: classifyField(field, { origin: null, platform: 'generic', mappings: [], settings: defaultAnalysisSettings }).semantic }));
+  return new Map(candidates.filter(({ semantic }) => downstream[semantic]).map(({ field, semantic }) => [field.id,
+    candidates.filter((item) => field.frameId === item.field.frameId && field.formId === item.field.formId &&
+      downstream[semantic]?.includes(item.semantic) &&
+      (semantic === 'EDUCATION_DEGREE' ? field.sectionId !== null && field.sectionId === item.field.sectionId :
+        item.field.disabled || item.semantic === 'STATE'))
+      .map((item) => item.field.id)]));
+}
+
+function populatedDropdown({ element }: LiveField) {
+  if (element.localName === 'select') return Array.from((element as HTMLSelectElement).selectedOptions)
+    .some((node) => !isPlaceholderOption(node, optionLabel(node)));
+  if (committedLabels(element).length || element.querySelector('[role="option"][aria-selected="true"]')) return true;
+  if (element.localName === 'input') {
+    const value = (element as HTMLInputElement).value.trim();
+    return Boolean(value && !placeholderLabel(value));
+  }
+  return false;
 }
 
 export function createExecutionSession(document: Document, sources: {
@@ -31,7 +67,7 @@ export function createExecutionSession(document: Document, sources: {
   rescan: () => ScanSnapshot;
   finish: (rescan: boolean) => void;
 }, adapters: readonly HandlerFactory[] = []) {
-  const handlers = [...adapters, ...nativeHandlers, customCombobox];
+  const handlers = [fileHandler, ...adapters, dependentNativeSelect, ...nativeHandlers, observableDropdown];
   let active: Active | null = null;
   let expires: ReturnType<typeof setTimeout> | undefined;
   function dispose() {
@@ -49,12 +85,31 @@ export function createExecutionSession(document: Document, sources: {
   }
   const origin = () => document.location?.origin;
   const scoped = (scope: ExecutionScope) => sources.current().pageId === scope.pageId && origin() === scope.origin;
-  function handler(session: Active, operation: FillOperation, deadline: number, selected: (id: OperationResult['handler']) => void) {
+  function hasDependentSelection(session: Active, fieldId: string) {
+    return (session.dependencies.get(fieldId) ?? []).some((id) => {
+      try { return populatedDropdown(session.resolve.resolve(id)); }
+      catch (error) {
+        return error instanceof ControlError && error.status === 'TARGET_NOT_FOUND' ? Boolean(session.resolve.original(id)?.field.hasValue) : true;
+      }
+    });
+  }
+  function finish(session: Active) {
+    if (active !== session) return;
+    if (!session.finished) {
+      session.finished = true;
+      session.controller = new AbortController();
+      sources.finish(session.settings.rescan);
+    }
+    arm(undoMs);
+  }
+  function handler(session: Active, operation: FillOperation, deadline: number, selected: (id: OperationResult['handler']) => void,
+    resolved?: () => void) {
     if (!scoped(session.scope) || document.visibilityState === 'hidden') throw new ControlError('STALE_PLAN');
     const original = session.resolve.original(operation.fieldId);
     if (!original) throw new ControlError('TARGET_NOT_FOUND');
     const current = session.resolve.resolve(operation.fieldId);
-    if (manualOnly(current.field)) throw new ControlError(['file', 'unsupported'].includes(current.field.type) ? 'UNSUPPORTED' : 'SKIPPED_REVIEW_REQUIRED');
+    resolved?.();
+    if (operation.kind !== 'ATTACH_FILE' && manualOnly(current.field)) throw new ControlError(['file', 'unsupported'].includes(current.field.type) ? 'UNSUPPORTED' : 'SKIPPED_REVIEW_REQUIRED');
     for (const { id, create } of adapterFor(original.field.adapter?.id).handlers ?? []) {
       const result = create(current, original, operation, deadline);
       if (result) {
@@ -77,7 +132,7 @@ export function createExecutionSession(document: Document, sources: {
     const start = performance.now();
     const startedAt = Date.now();
     return (status: OperationStatus, attempts = 0, verificationMs = 0, handler: OperationResult['handler'] = null): OperationResult => {
-      const success = ['FILLED', 'ALREADY_CORRECT', 'RESTORED'].includes(status);
+      const success = ['FILLED', 'PARTIALLY_SELECTED', 'FILE_SELECTED', 'UPLOAD_PENDING', 'UPLOAD_CONFIRMED', 'ALREADY_CORRECT', 'RESTORED'].includes(status);
       return {
         sessionId: session.scope.sessionId, id: operation.id, fieldId: operation.fieldId, frameId: operation.frameId,
         status, handler, startedAt, completedAt: Date.now(), durationMs: performance.now() - start,
@@ -89,48 +144,84 @@ export function createExecutionSession(document: Document, sources: {
       };
     };
   }
-  async function step(session: Active, operation: FillOperation) {
+  async function step(session: Active, operation: FillOperation, expiresAt: number, mark: (stage: ExecutionStage) => void) {
+    mark('HANDLER_STARTED');
     const signal = session.controller.signal;
     const result = measure(session, operation);
     const original = session.resolve.original(operation.fieldId);
     if (!original || original.field.frameId !== operation.frameId) return result('STALE_PLAN');
-    if (manualOnly(original.field)) return result(['file', 'unsupported'].includes(original.field.type) ? 'UNSUPPORTED' : 'SKIPPED_REVIEW_REQUIRED');
+    if (operation.kind !== 'ATTACH_FILE' && manualOnly(original.field)) return result(['file', 'unsupported'].includes(original.field.type) ? 'UNSUPPORTED' : 'SKIPPED_REVIEW_REQUIRED');
     const originalClassification = classifyField(original.field, { origin: session.scope.origin, platform: 'generic',
       mappings: [], settings: defaultAnalysisSettings });
+    if (original.field.dropdown && originalClassification.category === 'Employment eligibility') return result('SKIPPED_REVIEW_REQUIRED');
     if (originalClassification.sensitive && !operation.reviewed) return result('SKIPPED_REVIEW_REQUIRED');
-    const deadline = performance.now() + session.settings.operationTimeout;
+    const deadline = performance.now() + Math.min(session.settings.operationTimeout, expiresAt - Date.now());
     let handlerId: OperationResult['handler'] = null;
-    const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
+    const resolve = (track = false) => handler(session, operation, deadline, (id) => { handlerId = id; },
+      track ? () => mark('FIELD_RESOLVED') : undefined);
     let attempts = 0;
     let verificationMs = 0;
     let before: Snapshot | undefined;
     let wrote = false;
     let status: OperationStatus = 'FAILED';
+    let selectedLabels: string[] | undefined;
     const retryable = ['TARGET_NOT_FOUND', 'TARGET_NOT_INTERACTABLE', 'VERIFICATION_FAILED'];
     while (attempts <= session.settings.retries) {
       attempts++;
       try {
         signal.throwIfAborted();
         if (performance.now() >= deadline) { status = 'TIMEOUT'; break; }
-        const current = resolve();
+        const current = resolve(true);
         const observed = current.read();
+        const dropdown = original.field.dropdown;
+        const preferences = session.settings.dropdowns ?? defaultDropdownPreferences;
+        if (dropdown && (!preferences.enabled || dropdown.searchable && !preferences.searchable ||
+          dropdown.autocomplete && !preferences.autocomplete || dropdown.multiple && !preferences.multiple)) {
+          status = 'UNSUPPORTED';
+          break;
+        }
+        if (dropdown && operation.overwrite && preferences.protectExisting) { status = 'SKIPPED_EXISTING_VALUE'; break; }
+        if (attempts === 1 && (operation.overwrite || dropdown && current.additive && original.field.hasValue) &&
+          (original.valueState === null || readControlState(session.resolve.resolve(operation.fieldId)) !== original.valueState)) {
+          status = 'TARGET_VALUE_CHANGED';
+          break;
+        }
         if (current.matches(observed)) {
-          status = current.valid() ? (wrote ? 'FILLED' : 'ALREADY_CORRECT') : 'VALIDATION_FAILED';
+          status = current.valid() ? (current.partial?.() ? 'PARTIALLY_SELECTED' : wrote ? 'FILLED' : 'ALREADY_CORRECT') : 'VALIDATION_FAILED';
+          if (status !== 'VALIDATION_FAILED') selectedLabels = current.labels?.();
+          if (status !== 'VALIDATION_FAILED') mark('VALUE_VERIFIED');
           break;
         }
         if (before !== undefined && !sameState(before, observed)) break;
-        if (current.populated(observed) && (!operation.overwrite || !original.field.hasValue)) {
+        if (current.populated(observed) && (!original.field.hasValue || !operation.overwrite && !current.additive) ||
+          hasDependentSelection(session, operation.fieldId)) {
           status = 'SKIPPED_EXISTING_VALUE';
           break;
         }
         before = observed;
         signal.throwIfAborted();
+        if (Date.now() >= expiresAt || performance.now() >= deadline) { status = 'TIMEOUT'; break; }
         wrote = true;
+        mark('DOM_WRITE_STARTED');
         await current.apply(signal);
+        mark('DOM_WRITE_COMPLETED');
         const verifyStart = performance.now();
-        const verified = await verifyHandler(resolve, Math.min(deadline, verifyStart + session.settings.verificationTimeout), signal);
+        const verified = await verifyHandler(() => resolve(), Math.min(deadline, verifyStart + session.settings.verificationTimeout), signal);
         verificationMs += performance.now() - verifyStart;
-        status = verified === 'verified' ? 'FILLED' : verified === 'invalid' ? 'VALIDATION_FAILED' : 'VERIFICATION_FAILED';
+        status = verified === 'verified' ? operation.kind === 'ATTACH_FILE' ? 'FILE_SELECTED' : 'FILLED' :
+          verified === 'invalid' ? 'VALIDATION_FAILED' : 'VERIFICATION_FAILED';
+        if (status === 'FILLED' && original.field.dropdown) {
+          const final = resolve();
+          selectedLabels = final.labels?.();
+          if (final.partial?.()) status = 'PARTIALLY_SELECTED';
+        }
+        if (status === 'FILE_SELECTED' && operation.value.type === 'document' && operation.value.payload) {
+          const live = session.resolve.resolve(operation.fieldId);
+          const upload = live.fileInput && uploadStatus(live.fileInput, live.target, operation.value.payload.filename);
+          if (upload === 'confirmed') status = 'UPLOAD_CONFIRMED';
+          if (upload === 'pending') status = 'UPLOAD_PENDING';
+        }
+        if (verified === 'verified') mark('VALUE_VERIFIED');
       } catch (error) {
         status = statusOf(error, signal);
       }
@@ -143,30 +234,42 @@ export function createExecutionSession(document: Document, sources: {
       try {
         const current = resolve();
         const after = current.read();
-        if (current.restore && !sameState(before, after) && current.matches(after)) {
-          session.undo.set(operation.id, { operation, before, after });
+        if (current.restore && current.canRestore?.(before) !== false && !sameState(before, after) && current.matches(after)) {
+          const value = operation.value;
+          const forUndo = value.type === 'document' && value.payload ?
+            { ...operation, value: { ...value, payload: { ...value.payload, base64: '' } } } : operation;
+          session.undo.set(operation.id, { operation: forUndo, before, after });
         }
       } catch { /* An unverified or replaced field is unavailable for undo. */ }
     }
-    return result(status, attempts, verificationMs, handlerId);
+    const labels = selectedLabels?.filter((label) => label.trim()).slice(0, 24).map((label) => label.slice(0, 180));
+    return { ...result(status, attempts, verificationMs, handlerId), ...(labels?.length ? { selectedLabels: labels } : {}) };
   }
-  async function undo(session: Active, operationId: string) {
+  async function undo(session: Active, operationId: string, expiresAt: number, mark: (stage: ExecutionStage) => void) {
+    mark('HANDLER_STARTED');
     const point = session.undo.get(operationId);
     if (!point) return null;
     const { operation, before, after } = point;
     const result = measure(session, operation);
-    const deadline = performance.now() + session.settings.verificationTimeout;
+    const isDropdown = Boolean(session.resolve.original(operation.fieldId)?.field.dropdown);
+    const deadline = performance.now() + Math.min(isDropdown ? session.settings.operationTimeout : session.settings.verificationTimeout,
+      expiresAt - Date.now());
     const signal = session.controller.signal;
     let handlerId: OperationResult['handler'] = null;
     const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
     try {
       const current = resolve();
-      if (!sameState(current.read(), after) || !current.restore) return result('UNDO_CONFLICT');
+      mark('FIELD_RESOLVED');
+      if (!sameState(current.read(), after) || !current.restore || hasDependentSelection(session, operation.fieldId)) return result('UNDO_CONFLICT');
       signal.throwIfAborted();
+      if (Date.now() >= expiresAt || performance.now() >= deadline) return result('TIMEOUT');
+      mark('DOM_WRITE_STARTED');
       await current.restore(before, signal);
+      mark('DOM_WRITE_COMPLETED');
       const started = performance.now();
       const verified = await verifyHandler(resolve, deadline, signal, (state) => sameState(before, state));
       if (!verified) return result('VERIFICATION_FAILED', 1, performance.now() - started);
+      mark('VALUE_VERIFIED');
       session.undo.delete(operationId);
       return result('RESTORED', 1, performance.now() - started, handlerId);
     } catch (error) { return result(statusOf(error, signal), 1); }
@@ -174,21 +277,25 @@ export function createExecutionSession(document: Document, sources: {
   return {
     get running() { return Boolean(active && !active.finished); },
     dispose,
-    async handle(command: ExecutionCommand) {
+    async handle(command: ExecutionCommand, mark: (stage: ExecutionStage) => void = () => {}) {
       const reply = (issue?: Parameters<typeof executionReply>[1], result?: OperationResult | null) =>
         executionReply(command.requestId, issue, result);
-      if (!scoped(command.scope)) return reply('STALE_PLAN');
+      if (Date.now() >= command.expiresAt) return reply('REQUEST_EXPIRED');
+      if (!scoped(command.scope)) return reply('DOCUMENT_CHANGED');
       if (command.action === 'begin') {
         const scan = sources.current().scan;
         if (active?.busy || (active && !active.finished)) return reply('BUSY');
         if (!scan || scan.result.id !== command.scope.scanId ||
-          Date.now() - Date.parse(scan.result.scannedAt) > planLifetimeMs) return reply('STALE_PLAN');
-        if (command.approved.some(({ fieldId, frameId }) => scan.liveFields.get(fieldId)?.field.frameId !== frameId ||
-          !scan.result.frames.some((frame) => frame.id === frameId && frame.access === 'accessible'))) return reply('INVALID_REQUEST');
+          Date.now() - Date.parse(scan.result.scannedAt) > planLifetimeMs) return reply('STALE_SCAN');
+        if (command.approved.some(({ frameId }) =>
+          !scan.result.frames.some((frame) => frame.id === frameId && frame.access === 'accessible'))) return reply('FRAME_UNAVAILABLE');
+        if (command.approved.some(({ fieldId, frameId }) =>
+          scan.liveFields.get(fieldId)?.field.frameId !== frameId)) return reply('FIELD_UNAVAILABLE');
         dispose();
         active = { owner: command.owner, scope: command.scope, controller: new AbortController(),
           resolve: createElementResolver(document, scan, sources.rescan), approved: new Map(command.approved.map((ref) => [ref.id, ref])),
-          attempted: new Set(), settings: command.settings, undo: new Map(), finished: false, busy: false };
+          dependencies: relatedDropdowns(scan),
+          attempted: new Set(), settings: command.settings, undo: new Map(), finished: false, busy: false, finishPending: false };
         arm(idleMs);
         return reply();
       }
@@ -201,31 +308,52 @@ export function createExecutionSession(document: Document, sources: {
         if (!session.finished) session.controller.abort();
         return reply();
       }
-      if (session.busy) return reply('BUSY');
       if (command.action === 'finish') {
-        if (!session.finished) {
-          session.finished = true;
-          session.controller = new AbortController();
-          sources.finish(session.settings.rescan);
-        }
-        arm(undoMs);
+        if (session.busy && session.finished) return reply('BUSY');
+        if (session.busy) {
+          session.finishPending = true;
+          session.controller.abort();
+        } else finish(session);
         return reply();
       }
+      if (session.busy) return reply('BUSY');
       if (command.action === 'undo' && session.finished) {
         session.busy = true;
-        try { return reply(null, await undo(session, command.operationId)); }
-        finally { session.busy = false; arm(undoMs); }
+        try { return reply(null, await undo(session, command.operationId, command.expiresAt, mark)); }
+        finally {
+          session.busy = false;
+          if (active === session) arm(undoMs);
+        }
       }
-      if (command.action !== 'step' || session.finished) return reply('INVALID_REQUEST');
+      if (command.action !== 'step' && command.action !== 'check-file' || session.finished) return reply('NOT_APPROVED');
       const allowed = session.approved.get(command.operation.id);
       if (!allowed || allowed.fieldId !== command.operation.fieldId || allowed.frameId !== command.operation.frameId ||
         allowed.kind !== command.operation.kind || allowed.reviewed !== command.operation.reviewed || allowed.overwrite !== command.operation.overwrite ||
-        session.attempted.has(allowed.id)) return reply('INVALID_REQUEST');
+        !sameAttachment(allowed.attachment, command.operation.attachment) || session.attempted.has(allowed.id)) return reply('NOT_APPROVED');
+      if (command.action === 'check-file') {
+        const operation = command.operation;
+        const result = measure(session, operation);
+        try {
+          const original = session.resolve.original(operation.fieldId);
+          if (!original || document.visibilityState === 'hidden' || session.controller.signal.aborted) return reply(null, result('STALE_PLAN'));
+          const live = session.resolve.resolve(operation.fieldId);
+          const input = attachmentTarget(live, original, operation);
+          if (input.ownerDocument.location?.origin !== session.scope.origin) return reply(null, result('UNSUPPORTED'));
+          if (input.files?.length && (!operation.overwrite || input.multiple)) return reply(null, result('SKIPPED_EXISTING_VALUE'));
+          if (uploadStatus(input, live.target) && !input.files?.length) return reply(null, result('SKIPPED_EXISTING_VALUE'));
+          if (operation.overwrite && (original.valueState === null || !input.files?.length ||
+            readControlState(live) !== original.valueState)) return reply(null, result('TARGET_VALUE_CHANGED'));
+          return reply();
+        } catch (error) { return reply(null, result(statusOf(error, session.controller.signal))); }
+      }
       session.attempted.add(allowed.id);
       session.busy = true;
       arm(idleMs);
-      try { return reply(null, await step(session, command.operation)); }
-      finally { session.busy = false; }
+      try { return reply(null, await step(session, command.operation, command.expiresAt, mark)); }
+      finally {
+        session.busy = false;
+        if (session.finishPending) finish(session);
+      }
     },
   };
 }
