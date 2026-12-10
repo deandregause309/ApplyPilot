@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { defaultGenerationPreferences, generationProviders, openAIModelPattern, writingLanguages, writingLengths, writingStyles,
+import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, writingLanguages, writingLengths, writingStyles,
   type GenerationPreferences } from '../../models/ai';
 import type { GenerationSession } from '../../core/ai/GenerationSession';
 
@@ -12,9 +12,12 @@ const sessionKey = (tabId: number, profileId: string) => sessionPrefix + tabId +
 export function decodeGenerationPreferences(raw: unknown): GenerationPreferences {
   const stored = raw && typeof raw === 'object' ? raw as Partial<GenerationPreferences> : {};
   return {
-    provider: generationProviders.find((provider) => provider === stored.provider) ?? defaultGenerationPreferences.provider,
+    provider: 'OLLAMA_LOCAL',
     autoFillDrafts: stored.autoFillDrafts !== false,
-    model: typeof stored.model === 'string' && openAIModelPattern.test(stored.model) ? stored.model : defaultGenerationPreferences.model,
+    model: stored.provider === 'OLLAMA_LOCAL' && typeof stored.model === 'string' && isLocalOllamaModel(stored.model) ? stored.model : defaultGenerationPreferences.model,
+    endpoint: typeof stored.endpoint === 'string' ? ollamaEndpoint(stored.endpoint) ?? defaultGenerationPreferences.endpoint : defaultGenerationPreferences.endpoint,
+    timeoutSeconds: typeof stored.timeoutSeconds === 'number' && Number.isInteger(stored.timeoutSeconds) &&
+      stored.timeoutSeconds >= 5 && stored.timeoutSeconds <= 240 ? stored.timeoutSeconds : defaultGenerationPreferences.timeoutSeconds,
     includeResume: stored.includeResume !== false,
     includeJobDescription: stored.includeJobDescription !== false,
     language: writingLanguages.find((item) => item === stored.language) ?? defaultGenerationPreferences.language,
@@ -30,6 +33,14 @@ export function decodeGenerationPreferences(raw: unknown): GenerationPreferences
 
 export async function readGenerationPreferences() {
   return decodeGenerationPreferences((await browser.storage.local.get(preferencesKey))[preferencesKey]);
+}
+
+export async function migrateGenerationPreferences() {
+  await navigator.locks.request(preferencesKey, async () => {
+    const stored = (await browser.storage.local.get(preferencesKey))[preferencesKey] as Partial<GenerationPreferences> | undefined;
+    if (stored && stored.provider !== 'OLLAMA_LOCAL') await browser.storage.local.set({ [preferencesKey]: decodeGenerationPreferences(stored) });
+  });
+  await browser.storage.session.remove([credentialKey, bridgeKey]);
 }
 
 export async function saveGenerationPreferences(patch: Partial<GenerationPreferences>) {
@@ -51,27 +62,9 @@ export async function pendingAutomaticSessions() {
   return Object.entries(values).flatMap(([key, value]) => {
     if (!key.startsWith(sessionPrefix)) return [];
     const session = value as GenerationSession;
-    return session?.request?.preferences && session.request.preferences.provider !== 'CHATGPT_ASSISTED' && typeof session.windowId === 'number' &&
+    return session?.request?.preferences?.provider === 'OLLAMA_LOCAL' && typeof session.windowId === 'number' &&
       ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(session.status) ? [session] : [];
   });
-}
-
-export async function readCodexBridgeToken(): Promise<string | undefined> {
-  const value: unknown = (await browser.storage.session.get(bridgeKey))[bridgeKey];
-  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
-}
-
-export async function setCodexBridgeToken(token: string) {
-  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Enter the pairing token printed by the Codex bridge.');
-  await browser.storage.session.set({ [bridgeKey]: token });
-}
-
-export function watchGenerationCredentials(changed: () => void) {
-  const listener: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
-    if (area === 'session' && (Object.hasOwn(changes, bridgeKey) || Object.hasOwn(changes, credentialKey))) changed();
-  };
-  browser.storage.onChanged.addListener(listener);
-  return () => browser.storage.onChanged.removeListener(listener);
 }
 
 export function watchGenerationSession(tabId: number, profileId: string, changed: () => void) {
@@ -96,19 +89,6 @@ export async function updateGenerationSession(tabId: number, profileId: string, 
   });
 }
 
-export const validOpenAIKey = (key: string) => /^sk-[A-Za-z0-9_-]{12,500}$/.test(key);
-export async function readOpenAIKey(): Promise<string | undefined> {
-  const value: unknown = (await browser.storage.session.get(credentialKey))[credentialKey];
-  return typeof value === 'string' && validOpenAIKey(value) ? value : undefined;
-}
-
-export async function setOpenAIKey(value: string) {
-  const key = value.trim();
-  if (!key) return browser.storage.session.remove(credentialKey);
-  if (!validOpenAIKey(key)) throw new Error('Enter a valid OpenAI API key.');
-  return browser.storage.session.set({ [credentialKey]: key });
-}
-
 export async function saveGenerationSession(next: GenerationSession, expectedRequestId?: string) {
   const { tabId, profileId } = next.request.scope;
   const key = sessionKey(tabId, profileId);
@@ -118,7 +98,7 @@ export async function saveGenerationSession(next: GenerationSession, expectedReq
       throw new Error('The active request changed. Reopen the panel before continuing.');
     }
     if (!expectedRequestId && current?.request.requestId !== next.request.requestId &&
-      current?.request.preferences.provider !== 'CHATGPT_ASSISTED' && current &&
+      current?.request.preferences.provider === 'OLLAMA_LOCAL' &&
       ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(current.status)) {
       throw new Error('An AI request is already in progress. Wait for it or cancel it before retrying.');
     }

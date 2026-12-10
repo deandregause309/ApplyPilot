@@ -9,12 +9,14 @@ import { routeExecution } from '../lib/messaging/execution-routing';
 import { traceExecution } from '../lib/messaging/ExecutionTrace';
 import { mappingRepository } from '../lib/storage/classification';
 import { answerDraftPrefix, removeLegacyDrafts } from '../lib/storage/answer-draft-migration';
-import { removeGenerationSessions } from '../lib/storage/ai';
+import { migrateGenerationPreferences, readGenerationPreferences, removeGenerationSessions } from '../lib/storage/ai';
 import { receiveAttachmentTarget } from '../lib/messaging/attachment-target';
 import { isObservation, removeObservation, routeObservation } from '../lib/applications/observation-routing';
 import { initializeReminders } from '../lib/applications/reminders';
 import { isGenerationCommand, routeGeneration, stopGenerationForTab } from '../lib/messaging/ai-generation';
 import { installBackgroundAIRecovery } from '../lib/messaging/background-ai';
+import { checkOllama } from '../core/ai/Ollama';
+import { defaultGenerationPreferences } from '../models/ai';
 
 export default defineBackground({
   type: 'module',
@@ -22,6 +24,7 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
+    void migrateGenerationPreferences().catch(() => {});
 
     void mappingRepository.migrateRetiredPreferences().catch(() => {});
     void browser.storage.session.get(null).then(async (stored) => {
@@ -48,6 +51,15 @@ export default defineBackground({
         return true;
       }
       if (sender.id !== browser.runtime.id || sender.url !== panelUrl) return;
+      if (message && typeof message === 'object' && 'type' in message && message.type === 'applypilot/ollama-connection') {
+        void readGenerationPreferences().then(async ({ endpoint, model, timeoutSeconds }) => ({
+          model, ...await checkOllama({ endpoint, model, timeoutSeconds }),
+        })).then(sendResponse, () => sendResponse({
+          model: defaultGenerationPreferences.model, state: 'error', models: [],
+          message: 'The Local AI worker could not read its settings. Reopen ApplyPilot and try Test Connection again.',
+        }));
+        return true;
+      }
       if (isGenerationCommand(message)) {
         void routeGeneration(message).then(sendResponse, (error: unknown) => {
           if (import.meta.env.DEV) console.debug('[ApplyPilot AI command]', { action: message.action, error: error instanceof Error ? error.name : 'Unknown' });
@@ -57,10 +69,11 @@ export default defineBackground({
       }
       if (isExecutionRequest(message)) {
         traceExecution(message.requestId, 'WORKER_RECEIVED');
-        void routeExecution(message, executionOwner(sender.documentId, message.panelId)).catch(() =>
+        const owner = executionOwner(sender.documentId, message.panelId);
+        void routeExecution(message, owner).catch(() =>
           executionReply(message.requestId, 'INTERNAL_ERROR', null, { stage: 'WORKER_RECEIVED' })).then((response) => {
           traceExecution(message.requestId, 'WORKER_RESPONSE_SENT', response.issue ?? response.result?.status);
-          sendResponse(response);
+          sendResponse({ ...response, owner });
         });
         return true;
       }

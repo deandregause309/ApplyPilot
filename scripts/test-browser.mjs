@@ -4,7 +4,8 @@ import process from 'node:process';
 const modes = [
   ['Profiles and clean install', 'tests/e2e/profiles.mjs'],
   ['Scanner and execution', 'tests/e2e/scanner.mjs'],
-  ['AI and saved answers', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_AI_ANSWERS'],
+  ['Local AI', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_AI_ANSWERS'],
+  ['Saved answers', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_SAVED_ANSWERS'],
   ['Documents and attachment', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_DOCUMENTS'],
   ['Application tracker', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_TRACKING'],
   ['Universal dropdowns', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_DROPDOWNS'],

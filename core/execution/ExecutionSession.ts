@@ -18,6 +18,9 @@ import type { SemanticField } from '../classification/SemanticFieldRegistry';
 
 const idleMs = 30_000;
 const undoMs = 15 * 60_000;
+// Chrome can schedule each verification sample up to a second later in an inactive tab.
+const backgroundVerificationMs = 2400;
+const backgroundOperationMs = 3500;
 export const planLifetimeMs = 30 * 60_000;
 type Snapshot = ReturnType<Handler['read']>;
 interface RestorePoint { operation: FillOperation; before: Snapshot; after: Snapshot }
@@ -34,6 +37,7 @@ interface Active {
   busy: boolean;
   finished: boolean;
   finishPending: boolean;
+  backgroundText?: true;
 }
 
 const downstream: Partial<Record<SemanticField, SemanticField[]>> = {
@@ -69,11 +73,13 @@ export function createExecutionSession(document: Document, sources: {
 }, adapters: readonly HandlerFactory[] = []) {
   const handlers = [fileHandler, ...adapters, dependentNativeSelect, ...nativeHandlers, observableDropdown];
   let active: Active | null = null;
+  let previous: { session: Active; expiresAt: number } | undefined;
   let expires: ReturnType<typeof setTimeout> | undefined;
   function dispose() {
     clearTimeout(expires);
     active?.controller.abort();
     active = null;
+    previous = undefined;
   }
   function arm(duration: number) {
     clearTimeout(expires);
@@ -104,7 +110,9 @@ export function createExecutionSession(document: Document, sources: {
   }
   function handler(session: Active, operation: FillOperation, deadline: number, selected: (id: OperationResult['handler']) => void,
     resolved?: () => void) {
-    if (!scoped(session.scope) || document.visibilityState === 'hidden') throw new ControlError('STALE_PLAN');
+    const backgroundText = session.backgroundText && !operation.overwrite &&
+      ['SET_TEXTAREA', 'SET_CONTENTEDITABLE'].includes(operation.kind);
+    if (!scoped(session.scope) || document.visibilityState === 'hidden' && !backgroundText) throw new ControlError('STALE_PLAN');
     const original = session.resolve.original(operation.fieldId);
     if (!original) throw new ControlError('TARGET_NOT_FOUND');
     const current = session.resolve.resolve(operation.fieldId);
@@ -155,7 +163,9 @@ export function createExecutionSession(document: Document, sources: {
       mappings: [], settings: defaultAnalysisSettings });
     if (original.field.dropdown && originalClassification.category === 'Employment eligibility') return result('SKIPPED_REVIEW_REQUIRED');
     if (originalClassification.sensitive && !operation.reviewed) return result('SKIPPED_REVIEW_REQUIRED');
-    const deadline = performance.now() + Math.min(session.settings.operationTimeout, expiresAt - Date.now());
+    const operationTimeout = session.backgroundText ? Math.max(backgroundOperationMs, session.settings.operationTimeout) :
+      session.settings.operationTimeout;
+    const deadline = performance.now() + Math.min(operationTimeout, expiresAt - Date.now());
     let handlerId: OperationResult['handler'] = null;
     const resolve = (track = false) => handler(session, operation, deadline, (id) => { handlerId = id; },
       track ? () => mark('FIELD_RESOLVED') : undefined);
@@ -206,7 +216,8 @@ export function createExecutionSession(document: Document, sources: {
         await current.apply(signal);
         mark('DOM_WRITE_COMPLETED');
         const verifyStart = performance.now();
-        const verified = await verifyHandler(() => resolve(), Math.min(deadline, verifyStart + session.settings.verificationTimeout), signal);
+        const verificationTimeout = session.backgroundText ? backgroundVerificationMs : session.settings.verificationTimeout;
+        const verified = await verifyHandler(() => resolve(), Math.min(deadline, verifyStart + verificationTimeout), signal);
         verificationMs += performance.now() - verifyStart;
         status = verified === 'verified' ? operation.kind === 'ATTACH_FILE' ? 'FILE_SELECTED' : 'FILLED' :
           verified === 'invalid' ? 'VALIDATION_FAILED' : 'VERIFICATION_FAILED';
@@ -252,8 +263,8 @@ export function createExecutionSession(document: Document, sources: {
     const { operation, before, after } = point;
     const result = measure(session, operation);
     const isDropdown = Boolean(session.resolve.original(operation.fieldId)?.field.dropdown);
-    const deadline = performance.now() + Math.min(isDropdown ? session.settings.operationTimeout : session.settings.verificationTimeout,
-      expiresAt - Date.now());
+    const verificationTimeout = session.backgroundText ? backgroundVerificationMs : session.settings.verificationTimeout;
+    const deadline = performance.now() + Math.min(isDropdown ? session.settings.operationTimeout : verificationTimeout, expiresAt - Date.now());
     const signal = session.controller.signal;
     let handlerId: OperationResult['handler'] = null;
     const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
@@ -291,15 +302,20 @@ export function createExecutionSession(document: Document, sources: {
           !scan.result.frames.some((frame) => frame.id === frameId && frame.access === 'accessible'))) return reply('FRAME_UNAVAILABLE');
         if (command.approved.some(({ fieldId, frameId }) =>
           scan.liveFields.get(fieldId)?.field.frameId !== frameId)) return reply('FIELD_UNAVAILABLE');
+        const prior = command.backgroundText && active?.finished && active.undo.size ? active : undefined;
         dispose();
+        if (prior) previous = { session: { ...prior, controller: new AbortController() }, expiresAt: Date.now() + undoMs };
         active = { owner: command.owner, scope: command.scope, controller: new AbortController(),
           resolve: createElementResolver(document, scan, sources.rescan), approved: new Map(command.approved.map((ref) => [ref.id, ref])),
           dependencies: relatedDropdowns(scan),
-          attempted: new Set(), settings: command.settings, undo: new Map(), finished: false, busy: false, finishPending: false };
+          attempted: new Set(), settings: command.settings, undo: new Map(), finished: false, busy: false, finishPending: false,
+          backgroundText: command.backgroundText };
         arm(idleMs);
         return reply();
       }
-      const session = active;
+      if (command.action === 'undo' && (active?.busy || active && !active.finished)) return reply('BUSY');
+      const session = command.action === 'undo' && previous && previous.expiresAt > Date.now() &&
+        previous.session.scope.sessionId === command.scope.sessionId ? previous.session : active;
       if (!session || session.owner !== command.owner ||
         Object.keys(session.scope).some((key) => session.scope[key as keyof ExecutionScope] !== command.scope[key as keyof ExecutionScope])) {
         return reply('STALE_PLAN');

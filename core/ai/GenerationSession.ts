@@ -5,12 +5,13 @@ export interface GenerationSession {
   version: 1;
   request: GenerationRequest;
   createdAt: string;
-  status: 'prompt-ready' | 'awaiting-response' | 'generating' | 'response-ready' | 'applying' | 'completed' | 'failed' | 'review-required' | 'needs-information' | 'cancelled';
+  status: 'prompt-ready' | 'generating' | 'response-ready' | 'applying' | 'completed' | 'failed' | 'review-required' | 'needs-information' | 'cancelled';
   windowId?: number;
-  reviewOnly?: true;
-  bridgeAccepted?: boolean;
+  pageUrl?: string;
+  resumeRevision?: string;
   apiDispatched?: boolean;
   execution?: ExecutionSession;
+  priorExecution?: ExecutionSession;
   startedAt?: number;
   pendingResponse?: string;
   error?: string;

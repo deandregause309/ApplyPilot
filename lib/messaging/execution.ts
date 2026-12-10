@@ -19,11 +19,12 @@ export type ExecutionRequest = Action & {
 };
 export type ExecutionCommand = (Action | { action: 'check-file'; operation: FillOperation }) & {
   type: 'applypilot/execution-command'; requestId: string; scope: ExecutionScope; owner: string;
-  protocol: number; expiresAt: number;
+  protocol: number; expiresAt: number; backgroundText?: true;
 };
 export interface ExecutionReply {
   type: 'applypilot/execution-reply'; requestId: string; issue: ExecutionIssue | null; result: OperationResult | null;
   protocol: number; delivery: ExecutionDelivery;
+  owner?: string;
 }
 export const executionReply = (requestId: string, issue: ExecutionIssue | null = null, result: OperationResult | null = null,
   delivery: ExecutionDelivery = { stage: 'CONTENT_RECEIVED' }): ExecutionReply =>
@@ -150,12 +151,14 @@ export function executionOwner(documentId: string | undefined, panelId: string) 
 }
 export function isExecutionCommand(value: unknown): value is ExecutionCommand {
   return object(value) && value.type === 'applypilot/execution-command' && uuid(value.requestId) && scope(value.scope) &&
+    (value.backgroundText === undefined || value.backgroundText === true && value.action === 'begin') &&
     value.protocol === executionProtocolVersion && int(value.expiresAt, 0, Number.MAX_SAFE_INTEGER) &&
     typeof value.owner === 'string' && (uuid(value.owner) || /^[a-f0-9]{32}$/i.test(value.owner)) && action(value);
 }
 export function isExecutionReply(value: unknown): value is ExecutionReply {
   if (!object(value) || value.type !== 'applypilot/execution-reply' || !uuid(value.requestId) ||
     value.protocol !== executionProtocolVersion || !isExecutionDelivery(value.delivery) ||
+    !(value.owner === undefined || typeof value.owner === 'string' && (uuid(value.owner) || /^[a-f0-9]{32}$/i.test(value.owner))) ||
     !(value.issue === null || executionIssues.some((issue) => issue === value.issue))) return false;
   const result = value.result;
   return result === null || (object(result) && executionStatuses.some((status) => status === result.status) &&

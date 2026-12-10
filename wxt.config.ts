@@ -3,6 +3,7 @@ import { defineConfig } from 'wxt';
 import { createChromeDevRunner } from './scripts/chrome-dev-runner';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { ollamaOrigins } from './models/ai';
 
 const devHost = '127.0.0.1';
 const devPort = 3000;
@@ -35,7 +36,7 @@ export default defineConfig({
     description: 'A local workspace for job applications.',
     minimum_chrome_version: '116',
     permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications'],
-    optional_host_permissions: ['https://api.openai.com/*', 'http://127.0.0.1/*'],
+    host_permissions: ollamaOrigins,
     action: { default_title: 'Open ApplyPilot' },
   },
   vite: () => ({ plugins: [tailwindcss()] }),

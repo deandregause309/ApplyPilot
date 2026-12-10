@@ -101,6 +101,7 @@ export interface ExecutionRow extends OperationRef { label: string; semantic: Se
 export interface DeferredField { id: string; label: string; reason: 'review' | 'unsupported' }
 export interface ExecutionSession {
   scope: ExecutionScope;
+  owner?: string;
   tabId: number;
   windowId: number;
   profileId: string;

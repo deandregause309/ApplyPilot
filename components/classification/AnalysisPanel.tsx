@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { prepareAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
-import type { ImportedGeneration } from '../../core/ai/AnswerGeneration';
-import { aiEligible, applicationId, questionId, questionRevision, questionText, scopedOverride } from '../../core/classification/ApplicationQuestions';
+import { aiEligible, applicationId, questionId, questionText, scopedOverride } from '../../core/classification/ApplicationQuestions';
+import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
 import { isMultiline, normalizeMultiline, validateFreeText } from '../../core/classification/FreeText';
 import { answerQuestion, applicationSavedAnswer, protectedQuestion, resumeAnswerContext, savedScopeWarning } from '../../core/classification/SavedAnswerContext';
 import { findSavedDuplicates } from '../../core/classification/SavedAnswerMatcher';
-import { requiredGenerationQuestions } from '../../core/ai/AnswerGeneration';
+import { maxGenerationQuestions, prepareGeneration, requiredGenerationQuestions } from '../../core/ai/AnswerGeneration';
+import { startGeneration, type GenerationSession } from '../../core/ai/GenerationSession';
+import { readGenerationPreferences, saveGenerationSession } from '../../lib/storage/ai';
+import { browser } from 'wxt/browser';
 import type { AutofillPhase } from '../../core/ai/AutofillWorkflow';
 import { traceAutofill } from '../../lib/messaging/AutofillTrace';
 import { manualOnly } from '../../core/execution/ElementResolver';
@@ -24,10 +27,9 @@ import type { ScanResult } from '../../models/scanner';
 import { AutofillActions, type ScanActionButton } from '../autofill/AutofillActions';
 import { inputClass, secondaryButton } from '../profiles/controls';
 import { ProposalCard, statusLabels } from './ProposalCard';
-import { AIAnswersPanel, type AIReviewItem } from './AIAnswersPanel';
 import { reviewAnswerIdentity, reviewFieldIdentity } from './ReviewRevision';
 import type { AnalysisStorageState } from './use-analysis-storage';
-import { useAnswerDrafts, type AnswerDraft } from './use-answer-drafts';
+import { useAnswerDrafts } from './use-answer-drafts';
 import { resumeContextSource } from '../../core/documents/ResumeContext';
 import type { DocumentsState } from '../resumes/use-documents';
 import { CurrentAnswerSave } from './SavedAnswerActions';
@@ -46,9 +48,9 @@ function lane(entry: PlanEntry, field: ScannedField): (typeof filters)[number] {
 }
 
 export function AnalysisPanel({ scan, page, profile, storage, documents, execute, executing, session, newFields, onClassified,
-  highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, openAISettings, scanButton }: {
+  highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, scanButton, generation, generationBusy, refreshScan, priorUndo }: {
   scan: ScanResult;
-  page: { tabId: number; windowId: number; documentId: string };
+  page: { tabId: number; windowId: number; documentId: string; url?: string };
   profile: ApplicantProfile | null;
   storage: AnalysisStorageState;
   documents: DocumentsState;
@@ -65,7 +67,10 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   advanced: ReactNode;
   recovery?: { label: string; run: () => void };
   trackPreparation?: TrackPreparation;
-  openAISettings: () => void;
+  generation: GenerationSession | null;
+  generationBusy: boolean;
+  refreshScan: () => Promise<ScanResult | null>;
+  priorUndo: boolean;
   scanButton: ScanActionButton;
 }) {
   const appId = applicationId(scan, page.documentId);
@@ -82,9 +87,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const [message, setMessage] = useState('');
   const [saveBusy, setSaveBusy] = useState(false);
   const [excluded, setExcluded] = useState<Record<string, string>>({});
-  const [generationTarget, setGenerationTarget] = useState<{ id: string; token: string }>();
-  const [startBatch, setStartBatch] = useState<string>();
-  const [aiPhase, setAIPhase] = useState<AutofillPhase>('IDLE');
+  const [starting, setStarting] = useState(false);
+  const [generationError, setGenerationError] = useState('');
   const [fillPhase, setFillPhase] = useState<AutofillPhase>('IDLE');
   const { settings, mappings } = storage.data;
   const { savedAnswers, ...classificationSettings } = settings;
@@ -95,6 +99,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const savedResume = documents.loaded && profile ? resumeAnswerContext(activeDocument(documents.snapshot, profile.id, 'RESUME')) : undefined;
   const resumeContext = profile ? resumeContextSource(documents.snapshot, profile.id, documents.preferences) : undefined;
   const documentRevision = resumeContext?.revision;
+  const aiBlocked = useMemo(() => applicationBlocksAI(scan), [scan]);
   const fields = useMemo(() => new Map(scan.fields.map((field) => [field.id, field])), [scan]);
   const prepare = useMemo(() => {
     if (!storage.loaded) return undefined;
@@ -114,7 +119,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         const draft = drafts[id];
         if (draft?.field === reviewFieldIdentity(field)) {
           const scoped = scopedOverride(draft.override, field, appId, profile?.id ?? null, profileRevision ?? null, documentRevision);
-          if (scoped) overrides[id] = { ...scoped, review: scoped.review === 'rejected' ? 'rejected' : undefined };
+          if (scoped && !(aiBlocked && (scoped.source === 'ai-generated' || scoped.source === 'imported'))) {
+            overrides[id] = { ...scoped, review: scoped.review === 'rejected' ? 'rejected' : undefined };
+          }
         }
       }
       const preview = prepare({ overrides, bindings });
@@ -133,7 +140,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       traceScan('answer-analysis-failed', { tabId: page.tabId, scanId: scan.id }, error);
       return null;
     }
-  }, [prepare, fields, drafts, bindings, revision, savedRevision, profileRevision, profile?.id, appId, page.tabId, scan.id, documentRevision]);
+  }, [prepare, fields, drafts, bindings, revision, savedRevision, profileRevision, profile?.id, appId, page.tabId, scan.id, documentRevision, aiBlocked]);
   const plan = analyzed?.plan;
   const analysisFailed = prepare === null || analyzed === null;
   const approvalReferences = useMemo(() => (plan?.entries ?? []).flatMap((entry) => {
@@ -165,12 +172,10 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     return [{ entry, field, override, identity, operation, lane: lane(entry, field) }];
   }).sort((first, second) => laneOrder[first.lane] - laneOrder[second.lane]);
   const ready = entries.filter(({ operation }) => operation !== null);
-  const dropdowns = entries.filter(({ field }) => field.dropdown);
   const current = profile ? { scan, tabId: page.tabId, pageId: page.documentId, profile, plan, documents: resumeContext,
     savedResumeContext: savedResume, savedPreferences: savedSettings } : undefined;
   const aiCount = current ? requiredGenerationQuestions(current).length : 0;
   const aiPending = aiCount > 0;
-  const generationBusy = ['COLLECTING_AI_QUESTIONS', 'PREPARING_PROMPT', 'GENERATING_AI_ANSWERS', 'RESPONSE_RECEIVED', 'PARSING_RESPONSE', 'FILLING_TEXTAREAS'].includes(aiPhase);
   const summary = {
     Detected: entries.length, Ready: ready.length, 'Needs review': entries.filter(({ lane }) => lane === 'Review').length,
     'Profile answers': ready.filter(({ entry }) => entry.source === 'profile' || entry.source === 'derived').length,
@@ -185,17 +190,17 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const failed = new Set(session?.results.filter(failedOperation).map(({ fieldId }) => fieldId));
   const results = new Map(session?.results.map((item) => [item.fieldId, item]));
   const restored = new Set(session?.restorations.filter(({ status }) => status === 'RESTORED').map(({ fieldId }) => fieldId));
-  const aiProposals: AIReviewItem[] = entries.flatMap(({ entry, field }) => {
-    const draft = drafts[field.id]?.override;
-    if (draft?.source !== 'ai-generated' || draft.review === 'rejected' || draft.skip || !draft.answer ||
-      draft.proposal?.profileRevision !== profileRevision || draft.proposal?.documentRevision !== documentRevision ||
-      draft.proposal?.questionRevision !== questionRevision(field)) return [];
-    const filled = field.hasValue === true && results.get(field.id)?.status === 'FILLED' && !restored.has(field.id);
-    if (entry.source !== 'ai-generated' && !filled) return [];
-    return [{ fieldId: field.id, label: field.label ?? field.question ?? 'Application question', answer: draft.answer,
-      approved: entry.reviewStatus === 'approved' || filled && draft.review === 'approved', filled,
-      canApprove: entry.validation === 'valid' && entry.reviewStatus === 'pending' && aiEligible(field, entry) }];
-  });
+  const generationPhase: AutofillPhase = generation?.status === 'applying' ?
+    (generation.execution?.completedAt ? 'VERIFYING' : 'FILLING_TEXTAREAS') :
+    generation?.status === 'response-ready' ? 'PARSING_RESPONSE' :
+    generationBusy ? 'GENERATING_AI_ANSWERS' :
+    generation?.status === 'completed' && !generation.execution?.status.includes('UNDONE') ? 'COMPLETED' :
+    generation?.status === 'failed' ? 'GENERATION_FAILED' :
+    generation?.status === 'needs-information' || generation?.status === 'review-required' ? 'REVIEW_REQUIRED' :
+    generation?.status === 'cancelled' ? 'CANCELLED' : 'IDLE';
+  const questionNotes = new Map(generation?.answers.flatMap((answer): [string, string][] =>
+    answer.status === 'needs_information' ? [[answer.questionId, answer.missingInformation.join(' ')]] : []));
+  for (const issue of generation?.issues ?? []) if (issue.questionId) questionNotes.set(issue.questionId, issue.message);
   const retry = selected.filter(({ field }) => failed.has(field.id));
   const needle = query.trim().toLowerCase();
   const visible = entries.filter(({ entry, field, lane }) => {
@@ -211,8 +216,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   function updateDraft(entry: PlanEntry, field: ScannedField, patch: AnswerOverride | null) {
     const multiline = isMultiline(field);
     const identity = reviewFieldIdentity(field);
-    const prior = drafts[field.id]?.field === identity ?
-      scopedOverride(drafts[field.id]?.override, field, appId, profile?.id ?? null, profileRevision ?? null, documentRevision) : undefined;
+    const prior = analyzed?.overrides[field.id];
     if (!patch) return void updateMany({ [field.id]: null }, multiline);
     const next = { ...prior, ...patch, review: patch.review };
     if (patch.savedAnswerId !== undefined) {
@@ -243,56 +247,69 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     });
   }
 
-  function stageAnswers(imported: ImportedGeneration) {
-    const patch: Record<string, AnswerDraft | null> = {};
-    for (const [id, override] of Object.entries(imported.overrides)) {
-      const field = fields.get(id);
-      if (!field || drafts[id]?.override.source === 'override') continue;
-      const prior = drafts[id]?.override;
-      if (prior?.proposal?.requestId === override.proposal?.requestId && prior?.answer === override.answer) continue;
-      patch[id] = { field: reviewFieldIdentity(field), override };
-    }
-    for (const answer of imported.response.answers) {
-      if (answer.status === 'needs_information' && drafts[answer.questionId]?.override.source === 'ai-generated') patch[answer.questionId] = null;
-    }
-    return Object.keys(patch).length ? updateMany(patch, true, true) : Promise.resolve(true);
+  async function autofill() {
+    if (!plan || !profile || starting || generationBusy) return;
+    setStarting(true);
+    setGenerationError('');
+    setFillPhase(selected.length ? 'FILLING_PROFILE_FIELDS' : 'PREPARING_PROMPT');
+    const trace = { tabId: page.tabId, requestId: crypto.randomUUID(), count: selected.length };
+    traceAutofill('AUTOFILL_STARTED', trace);
+    try {
+      let fresh = scan;
+      let priorExecution: ExecutionSession | undefined;
+      let standardIssues = false;
+      if (selected.length) {
+        const completed = await execute(plan, selected);
+        if (!completed || completed.issue || completed.status === 'CANCELLED') {
+          traceAutofill('AUTOFILL_FAILED', { ...trace, reason: completed?.issue ?? completed?.status ?? 'EXECUTION_UNAVAILABLE' });
+          setFillPhase(completed?.status === 'CANCELLED' ? 'CANCELLED' : 'FAILED');
+          return;
+        }
+        standardIssues = completed.status === 'COMPLETED_WITH_ERRORS';
+        const latest = await refreshScan();
+        if (!latest) throw new Error('The application changed during Autofill. Scan the current page and retry.');
+        fresh = latest;
+        if (completed.owner && completed.results.some(({ undo }) => undo)) priorExecution = completed;
+      }
+      const nextPlan = prepareAutofillPlan({ scan: fresh, tabId: page.tabId, documentId: page.documentId, profile,
+        settings, mappings, documents, documentRevision })({ overrides: analyzed?.overrides, bindings });
+      const next = { scan: fresh, tabId: page.tabId, pageId: page.documentId, profile, plan: nextPlan,
+        documents: resumeContext, savedResumeContext: savedResume, savedPreferences: savedSettings };
+      const questions = requiredGenerationQuestions(next).slice(0, maxGenerationQuestions);
+      if (!questions.length) {
+        traceAutofill('AUTOFILL_COMPLETED', trace);
+        setFillPhase(standardIssues ? 'PARTIALLY_COMPLETED' : 'COMPLETED');
+        return;
+      }
+      const preferences = await readGenerationPreferences();
+      const request = prepareGeneration(next, questions.map(({ id }) => id), preferences);
+      if (!request) throw new Error('The unanswered questions changed. Scan the current page and retry.');
+      const context = { ...trace, requestId: request.requestId, fieldIds: questions.map(({ fieldId }) => fieldId), count: questions.length };
+      traceAutofill('AI_QUESTIONS_COLLECTED', context);
+      await saveGenerationSession({ ...startGeneration(request), windowId: page.windowId, pageUrl: page.url,
+        resumeRevision: savedResume, priorExecution });
+      traceAutofill('AI_REQUEST_PREPARED', context);
+      void trackPreparation?.('AI_GENERATION_STARTED', `generation:${request.requestId}`, (record) => {
+        if (record.answers.some(({ requestId }) => requestId === request.requestId)) return false;
+        record.answers = [...record.answers, { requestId: request.requestId, generated: 0, approved: [],
+          unresolved: request.questions.length }].slice(-500);
+      }).catch(() => {});
+      await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'generate', requestId: request.requestId,
+        tabId: page.tabId, windowId: page.windowId, profileId: profile.id }).catch(() => {
+        // The worker also discovers the persisted request on startup.
+      });
+      setFillPhase('IDLE');
+    } catch (error) {
+      setFillPhase('GENERATION_FAILED');
+      setGenerationError(error instanceof Error ? error.message : 'Local AI generation failed. Retry Autofill.');
+    } finally { setStarting(false); }
   }
 
-  async function approveAll(fill = false) {
-    const valid = new Set(aiProposals.filter(({ canApprove }) => canApprove).map(({ fieldId }) => fieldId));
-    const patch = Object.fromEntries(entries.flatMap(({ entry, field, override }) =>
-      valid.has(field.id) && override ? [[field.id, { field: reviewFieldIdentity(field), override: { ...override, review: 'approved' as const },
-        approval: approvalIdentity(entry, field, revision, savedRevision, profileRevision) }]] : []));
-    const approved = await updateMany(patch, true);
-    if (approved) {
-      const answers = entries.flatMap(({ field, override }) =>
-        valid.has(field.id) && override?.answer ? [{ field, answer: override.answer, requestId: override.proposal?.requestId }] : []);
-      await recordApprovals(trackPreparation, answers.flatMap(({ field, requestId }) =>
-        requestId ? [{ requestId, questionId: questionId(field.id) }] : []));
-      let filled = true;
-      if (fill) {
-        if (!prepare || !profile || recovery) return false;
-        const reviewed = prepare({ bindings, overrides: {
-          ...analyzed?.overrides, ...Object.fromEntries(Object.entries(patch).map(([id, draft]) => [id, draft.override])),
-        } });
-        const operations = reviewed.entries.flatMap((entry) => {
-          const field = fields.get(entry.fieldId);
-          if (!field || entry.source !== 'ai-generated') return [];
-          const operation = approvedOperation(entry, field, patch[field.id]?.override ?? analyzed?.overrides[field.id]);
-          return operation ? [operation] : [];
-        });
-        if (!operations.length) return false;
-        setFillPhase('FILLING_TEXTAREAS');
-        const completed = await execute(reviewed, operations, () => setFillPhase('VERIFYING'));
-        const verified = completed?.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified').length ?? 0;
-        setFillPhase(completed?.status === 'CANCELLED' ? 'CANCELLED' : verified === operations.length ?
-          'COMPLETED' : verified ? 'PARTIALLY_COMPLETED' : 'FAILED');
-        filled = verified === operations.length;
-      }
-      await autoSave(answers);
-      return filled;
-    }
-    return approved;
+  async function fillReviewed(plan: AutofillPlan, operations: PreparedOperation[]) {
+    setFillPhase('FILLING_PROFILE_FIELDS');
+    const completed = await execute(plan, operations, () => setFillPhase('VERIFYING'));
+    setFillPhase(completed?.status === 'COMPLETED' ? 'COMPLETED' : completed?.status === 'COMPLETED_WITH_ERRORS' ?
+      'PARTIALLY_COMPLETED' : completed?.status === 'CANCELLED' ? 'CANCELLED' : 'IDLE');
   }
 
   async function autoSave(approved: { field: ScannedField; answer: string }[]) {
@@ -329,8 +346,11 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     finally { setSaveBusy(false); }
   }
 
+  const displayPhase = fillPhase === 'IDLE' ? generationPhase : fillPhase;
+
   return <section aria-labelledby="analysis-heading">
     <h2 id="analysis-heading" className="sr-only">Application fields</h2>
+    {aiBlocked && <p className="mb-2 text-xs font-medium text-slate-700">{employerAIRestriction}</p>}
     {storage.error && <p role="alert" className="text-sm text-rose-800">{storage.error}</p>}
     {storageError && <p role="status" className="text-xs text-amber-900">Answer drafts may be unavailable when you reopen the panel.</p>}
     {!plan && !storage.error && !analysisFailed && <p role="status" className="py-3 text-sm text-slate-600">Analyzing application…</p>}
@@ -344,48 +364,67 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           </li>)}
       </ul>
     </>}
-    {plan && current && scan.application.status === 'detected' && <AIAnswersPanel
-      current={current} windowId={page.windowId} startBatch={startBatch} target={generationTarget} trackPreparation={trackPreparation} onPhase={setAIPhase}
-      openSettings={openAISettings}
-      disabled={Boolean(recovery) || executing || !draftsLoaded || storageError || !documents.loaded} proposals={aiProposals} stageAnswers={stageAnswers} approveAll={approveAll}
-      reviewFields={() => {
-        setFilter('All');
-        setQuestionFilter('questions');
-        setQuery('');
-        setRequired(false);
-        setStatus('');
-        setCategory('');
-        setType('');
-        setConfidence('');
-        const rows = document.getElementById('application-field-rows');
-        const details = rows?.closest('details');
-        if (details) details.open = true;
-        rows?.scrollIntoView({ block: 'start' });
-      }} />}
+    {(generationError || generation?.error) && <p role="alert" className="mb-2 text-xs text-rose-800">{generationError || generation?.error}</p>}
     {plan && <fieldset disabled={executing} className="min-w-0">
-      <dl aria-label="Autofill summary" className="grid grid-cols-4 overflow-hidden rounded-xl border border-slate-200 bg-white text-center">
-        {Object.entries({ Detected: entries.length, 'Selected to fill': selected.length,
-          Filled: entries.filter(({ lane }) => lane === 'Filled').length, 'Required AI drafts': aiCount })
-          .map(([label, count]) => <div key={label} className="border-r border-slate-100 py-2 last:border-0">
-            <dt className="text-xs text-slate-600">{label}</dt><dd className="text-xl font-semibold tabular-nums text-slate-950">{count}</dd>
+      <dl aria-label="Autofill summary" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
+        {Object.entries({ Detected: entries.length, Filled: entries.filter(({ lane }) => lane === 'Filled').length,
+          'Required AI questions': generationBusy && !aiBlocked ? generation?.request.questions.length ?? aiCount : aiCount })
+          .map(([label, count]) => <div key={label} className="flex items-baseline gap-1">
+            <dt>{label}</dt><dd className="font-semibold tabular-nums text-slate-950">{count}</dd>
           </div>)}
       </dl>
       <details className="mt-2 rounded-lg border border-slate-200 bg-white p-2.5" aria-label="Needs attention">
         <summary className="cursor-pointer text-sm font-medium">Needs attention · {summary['Needs review'] + summary['Manual only']}</summary>
-      {dropdowns.length > 0 && <p aria-label="Dropdown summary" className="my-2 text-xs text-slate-700">
-        {dropdowns.length} dropdowns · {dropdowns.filter(({ operation }) => operation).length} ready · {
-          dropdowns.filter(({ entry }) => entry.optionDiscovery).length} discover on fill · {
-          dropdowns.filter(({ field, entry }) => !manualOnly(field) && entry.reviewStatus === 'pending').length} to review · {
-          dropdowns.filter(({ field, entry }) => field.dropdown?.kind !== 'unknown' && (manualOnly(field) || entry.original.category === 'Employment eligibility')).length} protected · {
-          dropdowns.filter(({ field, entry }) => field.dropdown?.kind === 'unknown' || entry.status === 'UNSUPPORTED_FIELD').length} unsupported
-      </p>}
-      {entries.some(({ entry }) => entry.savedMatch || entry.savedSuggestions?.length) && <details className="mt-2 text-xs text-slate-700">
-        <summary className="cursor-pointer">Saved answer matches</summary>
-        <p>{entries.filter(({ entry }) => entry.savedMatch === 'EXACT' || entry.savedSuggestions?.some(({ type }) => type === 'EXACT')).length} exact · {
-          entries.filter(({ entry }) => entry.savedMatch === 'NORMALIZED' || entry.savedSuggestions?.some(({ type }) => type === 'NORMALIZED')).length
-        } normalized · {summary['Similar to review']} similar or partial to review</p>
-      </details>}
       {entries.length > 0 && <>
+        {profile && !ready.length && <p className="mb-2 text-xs text-slate-600">Review the fields below to add or confirm answers.</p>}
+        {message && <p role="status" className="text-xs text-sky-900">{message}</p>}
+        {!visible.length && <p className="py-3 text-sm text-slate-600">No fields match the current filters.</p>}
+        <div id="application-field-rows" className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white empty:hidden">
+          {visible.map(({ entry, field, override, identity, operation }) => {
+            const draft = drafts[field.id];
+            const source = draft?.override.source;
+            const answer = source === 'override' || source === 'ai-generated' ? draft?.override.answer : undefined;
+            // A verified fill changes the scan's value revision. Saving the previously
+            // approved draft has no bearing on approval to write to the new scan.
+            const filled = results.get(field.id)?.status === 'FILLED' && !restored.has(field.id);
+            const saveable = profile && savedResume && answer && draft?.approval && draft.override.review === 'approved' &&
+              (entry.reviewStatus === 'approved' || filled && draft.field === reviewFieldIdentity(field)) &&
+              (!draft.override.proposal?.profileRevision || draft.override.proposal.profileRevision === profileRevision &&
+                draft.override.proposal.documentRevision === documentRevision) &&
+              isMultiline(field) && field.interactable && !manualOnly(field) && !entry.original.sensitive &&
+              !protectedQuestion(questionText(field)) && !protectedQuestion(answer) && !validateFreeText(answer, field.constraints);
+            return <ProposalCard key={field.id} generationNote={questionNotes.get(field.id)} entry={entry} field={field} profile={profile} override={override}
+              result={restored.has(field.id) ? undefined : results.get(field.id)}
+              fresh={newFields.has(field.id)} selected={operation ? excluded[field.id] !== identity : null}
+              highlight={() => highlight(field.id)}
+              fillField={plan && profile && operation && !recovery ? () => void fillReviewed(plan, [operation]) : undefined}
+              saveAnswer={saveable ? <CurrentAnswerSave defaultScope={savedSettings.defaultScope} disabled={saveBusy}
+                duplicates={findSavedDuplicates(profile.savedAnswers, answerQuestion(field))} ai={source === 'ai-generated'}
+                save={(scope, mode, previous) => saveAnswer(answer, field, scope, source === 'ai-generated', mode, previous)} /> : undefined}
+              setSelected={(included) => setExcluded((previous) => ({ ...previous, [field.id]: included ? '' : identity }))}
+              canSave={!saveBusy} setOverride={(patch) => updateDraft(entry, field, patch)}
+              setBinding={(binding) => {
+                if (entry.recordKey) setBindings((previous) => ({ ...previous, [entry.recordKey!]: binding }));
+              }} saveMapping={async () => {
+                setSaveBusy(true);
+                try {
+                  await mappingRepository.confirm(entry.original, entry.semantic);
+                  setMessage('Mapping saved.');
+                } catch { setMessage('Could not save this mapping.'); }
+                finally { setSaveBusy(false); }
+              }} />;
+          })}
+        </div>
+      </>}
+      </details>
+    </fieldset>}
+    <details className="mt-3 rounded-lg border border-slate-200 bg-white text-sm" aria-label="Advanced diagnostics">
+      <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700">Advanced diagnostics</summary>
+      <div className="space-y-3 border-t border-slate-100 px-3 py-2">
+        {plan && <dl aria-label="Classification summary" className="grid grid-cols-2 gap-2 text-xs">
+          {Object.entries(summary).map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
+        </dl>}
+        {entries.length > 0 && <fieldset disabled={executing}>
         <details className="my-2 text-xs text-slate-700">
           <summary className="cursor-pointer py-1 font-medium">Advanced field filters</summary>
         <div className="my-2.5 flex gap-1.5" role="group" aria-label="Field filters">
@@ -428,91 +467,20 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
             <button type="button" className={secondaryButton} disabled={!ready.length} onClick={() => setExcluded({})}>Select all ready fields</button>
           </div>
         </details>
-        {profile && !ready.length && <p className="mb-2 text-xs text-slate-600">Review the fields below to add or confirm answers.</p>}
-        {message && <p role="status" className="text-xs text-sky-900">{message}</p>}
-        {!visible.length && <p className="py-3 text-sm text-slate-600">No fields match the current filters.</p>}
-        <div id="application-field-rows" className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white empty:hidden">
-          {visible.map(({ entry, field, override, identity, operation }) => {
-            const draft = drafts[field.id];
-            const source = draft?.override.source;
-            const answer = source === 'override' || source === 'ai-generated' ? draft?.override.answer : undefined;
-            // A verified fill changes the scan's value revision. Saving the previously
-            // approved draft has no bearing on approval to write to the new scan.
-            const filled = results.get(field.id)?.status === 'FILLED' && !restored.has(field.id);
-            const saveable = profile && savedResume && answer && draft?.approval && draft.override.review === 'approved' &&
-              (entry.reviewStatus === 'approved' || filled && draft.field === reviewFieldIdentity(field)) &&
-              (!draft.override.proposal?.profileRevision || draft.override.proposal.profileRevision === profileRevision &&
-                draft.override.proposal.documentRevision === documentRevision) &&
-              isMultiline(field) && field.interactable && !manualOnly(field) && !entry.original.sensitive &&
-              !protectedQuestion(questionText(field)) && !protectedQuestion(answer) && !validateFreeText(answer, field.constraints);
-            return <ProposalCard key={field.id} entry={entry} field={field} profile={profile} override={override}
-              result={restored.has(field.id) ? undefined : results.get(field.id)}
-              fresh={newFields.has(field.id)} selected={operation ? excluded[field.id] !== identity : null}
-              highlight={() => highlight(field.id)}
-              fillField={plan && profile && operation && !recovery ? () => void execute(plan, [operation]) : undefined}
-              saveAnswer={saveable ? <CurrentAnswerSave defaultScope={savedSettings.defaultScope} disabled={saveBusy}
-                duplicates={findSavedDuplicates(profile.savedAnswers, answerQuestion(field))} ai={source === 'ai-generated'}
-                save={(scope, mode, previous) => saveAnswer(answer, field, scope, source === 'ai-generated', mode, previous)} /> : undefined}
-              generate={profile && aiEligible(field, entry) && source !== 'override' ? () => {
-                setGenerationTarget({ id: field.id, token: crypto.randomUUID() });
-                document.getElementById('ai-answers-heading')?.scrollIntoView({ block: 'start' });
-              } : undefined}
-              setSelected={(included) => setExcluded((previous) => ({ ...previous, [field.id]: included ? '' : identity }))}
-              canSave={!saveBusy} setOverride={(patch) => updateDraft(entry, field, patch)}
-              setBinding={(binding) => {
-                if (entry.recordKey) setBindings((previous) => ({ ...previous, [entry.recordKey!]: binding }));
-              }} saveMapping={async () => {
-                setSaveBusy(true);
-                try {
-                  await mappingRepository.confirm(entry.original, entry.semantic);
-                  setMessage('Mapping saved.');
-                } catch { setMessage('Could not save this mapping.'); }
-                finally { setSaveBusy(false); }
-              }} />;
-          })}
-        </div>
-      </>}
-      </details>
-    </fieldset>}
-    <details className="mt-3 rounded-lg border border-slate-200 bg-white text-sm" aria-label="Advanced diagnostics">
-      <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700">Advanced diagnostics</summary>
-      <div className="space-y-3 border-t border-slate-100 px-3 py-2">
-        {plan && <dl aria-label="Classification summary" className="grid grid-cols-2 gap-2 text-xs">
-          {Object.entries(summary).map(([label, count]) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
-        </dl>}
+        </fieldset>}
         <button type="button" className={secondaryButton} disabled={executing || !storage.loaded} onClick={reanalyze}>
           Reanalyze application
         </button>
         {advanced}
       </div>
     </details>
-    <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining} aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
-      phase={fillPhase === 'COMPLETED' && remaining ? 'PARTIALLY_COMPLETED' : fillPhase === 'IDLE' ? aiPhase : fillPhase}
-      blocked={executing || generationBusy || !profile || !plan}
-      fill={() => void (async () => {
-        if (!plan) return;
-        const token = crypto.randomUUID();
-        const trace = { tabId: page.tabId, requestId: token, count: selected.length };
-        traceAutofill('AUTOFILL_STARTED', trace);
-        setFillPhase(selected.length && aiPending ? 'FILLING_PROFILE_FIELDS' : 'IDLE');
-        if (selected.length) {
-          const completed = await execute(plan, selected);
-          if (!completed || completed.issue || completed.status === 'CANCELLED') {
-            traceAutofill('AUTOFILL_FAILED', { ...trace, reason: completed?.issue ?? completed?.status ?? 'EXECUTION_UNAVAILABLE' });
-            if (aiPending && completed?.status !== 'CANCELLED') setFillPhase('FAILED');
-            else setFillPhase('IDLE');
-            return;
-          }
-          if (!aiPending) traceAutofill('AUTOFILL_COMPLETED', { ...trace, reason: completed.status });
-        }
-        if (aiPending) {
-          setStartBatch(token);
-          document.getElementById('ai-answers-heading')?.scrollIntoView({ block: 'start' });
-        }
-        setFillPhase('IDLE');
-      })()} stop={stop} undo={() => { setFillPhase('IDLE'); undo(); }}
-      recovery={recovery}
-      retry={plan && retry.length ? () => execute(plan, retry) : undefined} />
+    <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining}
+      aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
+      phase={displayPhase === 'COMPLETED' && remaining ? 'PARTIALLY_COMPLETED' : displayPhase}
+      blocked={executing || starting || generationBusy || !profile || !plan || !draftsLoaded || !documents.loaded || storageError}
+      generationBusy={generationBusy} priorUndo={priorUndo} fill={() => void autofill()} stop={stop}
+      undo={() => { setFillPhase('IDLE'); undo(); }} recovery={recovery}
+      retry={plan && retry.length ? () => fillReviewed(plan, retry) : undefined} />
   </section>;
 }
 

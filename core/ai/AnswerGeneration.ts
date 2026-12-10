@@ -4,6 +4,7 @@ import { profileContextRevision, type ApplicantProfile } from '../../models/prof
 import type { ScanResult } from '../../models/scanner';
 import { buildJobContext, type JobContext } from '../ats/JobContext';
 import { applicationId, collectApplicationQuestions, type ApplicationQuestion } from '../classification/ApplicationQuestions';
+import { applicationBlocksAI, employerAIRestriction } from '../classification/ApplicationAIPolicy';
 import { normalizeMultiline, validateFreeText } from '../classification/FreeText';
 import { buildApplicantContext, type ApplicantContext } from './ApplicantContext';
 import type { ResumeContextSource } from '../documents/ResumeContext';
@@ -58,7 +59,7 @@ function forProvider(question: ApplicationQuestion, applicationId: string): Gene
 }
 
 export function generationQuestions({ scan, tabId, pageId, profile, plan }: CurrentApplication, regenerate: readonly string[] = []) {
-  if (scan.application.status !== 'detected' || plan && (plan.scope.tabId !== tabId || plan.scope.documentId !== pageId ||
+  if (scan.application.status !== 'detected' || applicationBlocksAI(scan) || plan && (plan.scope.tabId !== tabId || plan.scope.documentId !== pageId ||
     plan.scope.profileId !== profile.id || plan.scope.profileUpdatedAt !== profile.updatedAt)) return [];
   const entries = new Map(plan?.entries.map((entry) => [entry.fieldId, entry]));
   return collectApplicationQuestions(scan, plan).filter((question) => {
@@ -128,7 +129,7 @@ export function prepareGeneration(current: CurrentApplication, selectedIds: read
   };
 }
 
-export function batchPromptParts(request: GenerationRequest, includeJobIdentity = true) {
+export function batchPromptParts(request: GenerationRequest, includeJobIdentity = true, omitContext = false) {
   const { requestId, applicant, job, preferences } = request;
   const sharedJob = preferences.includeJobDescription === false ? {
     title: job.title, company: job.company, location: job.location, platform: job.platform,
@@ -148,8 +149,8 @@ export function batchPromptParts(request: GenerationRequest, includeJobIdentity 
   ].join('\n\n');
   const facts = Object.fromEntries(Object.entries(applicant).filter(([, value]) => value != null && value !== '' &&
     (!Array.isArray(value) || value.length > 0)));
-  return { instructions, input: JSON.stringify({ requestId, ...(includeJobIdentity ? { applicant } : Object.keys(facts).length ? { applicant: facts } : {}),
-    ...(includeJobIdentity && { job: sharedJob }), questions }, null, 2) };
+  const context = includeJobIdentity ? { applicant, job: sharedJob } : Object.keys(facts).length ? { applicant: facts } : {};
+  return { instructions, input: JSON.stringify({ requestId, ...(!omitContext && context), questions }, null, 2) };
 }
 
 export function buildBatchPrompt(request: GenerationRequest) {
@@ -164,6 +165,7 @@ function record(value: unknown): value is Record<string, unknown> {
 export function parseGenerationResponse(input: string, request: GenerationRequest, current: CurrentApplication,
   provider?: { id: string; allowChangedQuestions?: boolean }): GenerationResult<ImportedGeneration> {
   const fail = (code: GenerationError['code'], message: string): GenerationResult<never> => ({ ok: false, error: { code, message } });
+  if (applicationBlocksAI(current.scan)) return fail('stale-scope', employerAIRestriction);
   if (!matchesGenerationScope(request, current)) return fail('stale-scope', 'The application, active profile, or document context changed. Prepare a new prompt.');
   const eligible = new Map(generationQuestions(current, request.regenerate).map(({ id, revision }) => [id, revision]));
   const questions = new Map(request.questions.map((question) => [question.id, question]));
@@ -210,7 +212,8 @@ export function parseGenerationResponse(input: string, request: GenerationReques
       answers.push({ questionId, answer: '', status: 'needs_information', missingInformation: item.missingInformation as string[] });
       continue;
     }
-    if (item.status !== 'ready' || typeof item.answer !== 'string' || item.missingInformation !== undefined) {
+    const emptyOllamaList = provider?.id === 'OLLAMA_LOCAL' && Array.isArray(item.missingInformation) && !item.missingInformation.length;
+    if (item.status !== 'ready' || typeof item.answer !== 'string' || item.missingInformation !== undefined && !emptyOllamaList) {
       issues.push({ code: 'invalid-response', questionId, message: 'Provide a text answer with status "ready", or leave it empty and list the missing information.' });
       continue;
     }

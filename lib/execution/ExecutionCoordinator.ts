@@ -64,7 +64,7 @@ export function createExecutionCoordinator(publish: (session: ExecutionSession) 
   async function dispatch(session: ExecutionSession, action: Action) {
     const response = await send(session, action, panelId, deliver);
     if (state?.scope.sessionId === session.scope.sessionId) {
-      update({ transfers: [...state.transfers, { requestId: response.requestId, action: action.action,
+      update({ owner: response.owner ?? state.owner, transfers: [...state.transfers, { requestId: response.requestId, action: action.action,
         issue: response.issue, resultStatus: response.result?.status, ...response.delivery }] });
     }
     return response;

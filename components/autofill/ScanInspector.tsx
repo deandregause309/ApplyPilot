@@ -31,6 +31,8 @@ import { CurrentApplication } from '../history/CurrentApplication';
 import { browser } from 'wxt/browser';
 import { readGenerationSession, watchGenerationSession } from '../../lib/storage/ai';
 import type { GenerationSession } from '../../core/ai/GenerationSession';
+import { localAIConnection } from '../../lib/messaging/ollama-connection';
+import { defaultOllamaModel } from '../../models/ai';
 
 const issues: Record<ScanIssue, string> = {
   restricted: 'Chrome does not allow access to this page.',
@@ -81,7 +83,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       const attempt = ++revision;
       void readGenerationSession(targetTab!, profileId!).then((active) => {
         if (!mounted || attempt !== revision) return;
-        setBackground(active && active.request.preferences.provider !== 'CHATGPT_ASSISTED' && active.request.scope.applicationId === appIdentity ? active : null);
+        setBackground(active && active.request.preferences.provider === 'OLLAMA_LOCAL' && active.request.scope.applicationId === appIdentity ? active : null);
         const completion = active?.execution?.completedAt;
         if (completion && completion !== previouslyCompleted) void dispatch({ action: 'latest' });
         previouslyCompleted = completion;
@@ -91,13 +93,39 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     refresh();
     return () => { mounted = false; unsubscribe(); };
   }, [targetTab, profileId, appIdentity, dispatch]);
-  const localSession = session && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
-  const backgroundExecution = background?.request.scope.applicationId === appIdentity && background?.request.scope.profileId === profileId &&
-    background?.request.scope.tabId === targetTab ? background?.execution : undefined;
-  const currentSession = backgroundExecution && (!localSession || backgroundExecution.startedAt >= localSession.startedAt) ? backgroundExecution : localSession;
+  const localSession = session && session.profileId === profileId && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
+  const generation = background?.request.scope.applicationId === appIdentity && background?.request.scope.profileId === profileId &&
+    background?.request.scope.tabId === targetTab ? background : null;
+  const generationBusy = Boolean(generation && ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(generation.status));
+  const backgroundExecution = generation?.execution;
+  const priorExecution = generation?.priorExecution;
+  const profileExecution = priorExecution && (!localSession || priorExecution.startedAt >= localSession.startedAt) ? priorExecution : localSession;
+  const currentSession = backgroundExecution && (!profileExecution || backgroundExecution.startedAt >= profileExecution.startedAt) ?
+    backgroundExecution : profileExecution;
+  const generationOwnsUndo = Boolean(generation && currentSession && (currentSession === backgroundExecution || currentSession === priorExecution));
+  const priorUndo = generationOwnsUndo && Boolean(priorExecution?.results.some(({ id, undo }) =>
+    undo && !priorExecution.restorations.some((item) => item.id === id)));
   const recovery = executionRecovery(currentSession?.issue ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
-  const executing = busySession(session) || busySession(backgroundExecution ?? null);
+  const executing = busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;
+  const [connection, setConnection] = useState<{ model: string; message: string }>({ model: defaultOllamaModel, message: 'Checking Ollama…' });
+  useEffect(() => {
+    let mounted = true;
+    let checking = false;
+    async function refresh() {
+      if (checking) return;
+      checking = true;
+      try {
+        const reply = await localAIConnection();
+        if (mounted) setConnection(reply);
+      } catch {
+        if (mounted) setConnection((previous) => ({ ...previous, message: 'Ollama connection unavailable' }));
+      } finally { checking = false; }
+    }
+    void refresh();
+    const interval = setInterval(() => void refresh(), 20_000);
+    return () => { mounted = false; clearInterval(interval); };
+  }, []);
   const pageId = state?.pageId;
   useEffect(() => { if (pageId) refreshConnection(); }, [pageId, refreshConnection]);
   const newFields = new Set(currentSession && baseline?.sessionId === currentSession.scope.sessionId && result?.id !== currentSession.scope.scanId ?
@@ -197,6 +225,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     });
     if (reuseEvents.length) await profileRepository.markAnswersUsed(profile.id, reuseEvents).catch(() => {});
     if (completed.issue) {
+      if (completed.issue === 'PROFILE_CHANGED') setExecutionMessage(issueText.PROFILE_CHANGED);
       if (['STALE_SCAN', 'STALE_PLAN', 'FIELD_UNAVAILABLE', 'FRAME_UNAVAILABLE'].includes(completed.issue)) await dispatch({ action: 'scan' });
       return completed;
     }
@@ -232,27 +261,36 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       job={job} pageId={pageId} profileId={profile.id} openHistory={openHistory} confirm={confirm}
       resume={activeDocument(documents.snapshot, profile.id, 'RESUME')} />
     </details>}
-    {profile && result?.application.status === 'detected' && <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}
+    {profile && <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+      <p role="status"><span className="font-semibold">Ollama · {connection.model}</span> · {connection.message}</p>
+      <button className={secondaryButton} type="button" onClick={openAISettings}>Local AI settings</button>
+    </div>
     {issue && <p role="alert" className="mb-2 text-xs text-amber-950">{issues[issue]}</p>}
     {result?.warnings.map((warning) => <p key={warning} className="mb-2 text-xs text-amber-950">{warning}</p>)}
     {executionMessage && <p role="alert" className="mb-2 text-xs text-rose-800">{executionMessage}</p>}
     {newFields.size > 0 && <p className="mb-2 text-xs font-medium text-sky-800">{newFields.size} new fields detected or newly required.</p>}
     {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
-      scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId }} profile={profile} storage={analysis} documents={documents}
+      scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId, url: state.pageUrl }}
+      profile={profile} storage={analysis} documents={documents} generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
+      refreshScan={async () => {
+        const next = await dispatch({ action: 'scan' });
+        return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
+      }}
       execute={execute} executing={executing || busy}
       recovery={recoveryRequired ? {
         label: recovery === 'reopen-panel' ? 'Reload panel' : 'Recheck form',
         run: recovery === 'reopen-panel' ? () => window.location.reload() : () => void scan(),
       } : undefined}
-      session={currentSession} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} openAISettings={openAISettings} scanButton={scanButton}
+      session={currentSession} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} scanButton={scanButton}
       trackPreparation={track} stop={() => {
-        if (currentSession && currentSession === backgroundExecution && background) {
-          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: background.request.requestId,
+        if (generationBusy && generation) {
+          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: generation.request.requestId,
             tabId: state.tabId, windowId: state.windowId, profileId }).catch(() => {});
         } else engine.stop();
       }} undo={() => {
-        if (currentSession && currentSession === backgroundExecution && background) {
-          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo', requestId: background.request.requestId,
+        if (generationOwnsUndo && generation) {
+          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo', requestId: generation.request.requestId,
             tabId: state.tabId, windowId: state.windowId, profileId }).then((undone) => {
             if (undone === true) void scan();
             else setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');

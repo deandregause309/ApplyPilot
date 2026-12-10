@@ -14,15 +14,11 @@ Open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacke
 
 Greenhouse and Lever have specialized form support. Ashby uses the generic scanner. Layout changes, inaccessible embedded forms, CAPTCHAs, unsupported controls, and employer validation can require manual steps.
 
-## Use ChatGPT or saved answers
+## Use Local AI or saved answers
 
-For automatic generation with your local Codex CLI, run `codex login status` in the terminal that will run the bridge. If it is signed out, use `codex login` and choose ChatGPT. Select **Codex Local** in **Settings → AI answers**. Run the `npm run codex:bridge -- <extension ID>` command shown there, paste its pairing token, and select **Connect and check Codex**. If Chrome and the bridge are both stopped, `npm run dev:codex -- <extension ID>` starts both. If the CLI executable is outside your terminal's PATH, set `APPLYPILOT_CODEX_EXECUTABLE` to its full path before starting the bridge. Pairing lasts for the current Chrome session and bridge instance. Stop the bridge with Ctrl+C in its terminal.
+Install Ollama and download a local model. Follow the [Ollama setup in the README](README.md#local-ai-with-ollama) for the loopback server and Chrome extension origin. Open **Settings → Local AI**, click **Test Connection**, and choose an installed model.
 
-On **Autofill application**, Codex Local generates answers in the background and can fill general-knowledge drafts directly. Applicant-specific or unverified claims stay in **AI answers** for review. The draft fills are verified and can be reverted with **Undo Autofill**. The local bridge listens on `127.0.0.1:37641` and is paired to one extension ID. It runs Codex with fixed arguments and structured output, and keeps active jobs in memory to survive extension service-worker restarts. Restarting the bridge or Chrome requires restarting any interrupted requests. Context enabled in AI settings travels to Codex for generation.
-
-Codex Local is the default for an unconfigured installation. ApplyPilot reports a missing bridge or pairing in Autofill and keeps profile autofill available. Existing explicit provider choices are kept. **OpenAI API** uses the same background fill and review policy with a project key, model and access. To use manual transfer, explicitly choose **ChatGPT Assisted** in Settings, copy the prompt, and use **Import AI Response** for the reply. A changed applicant, application or relevant résumé invalidates the request. Changes to individual fields leave the unaffected answers available.
-
-**Selected to fill** counts the fields included in the next autofill. **Required AI drafts** counts eligible required questions still missing drafts. To request a draft for an optional question with Codex Local or OpenAI API, open the field under **Needs attention**, choose **Generate AI answer**, and select **Draft this answer for review**. Add factual details as needed, then review the draft before filling it.
+After **Scan Page**, select **Autofill Application** to fill ready fields and start local generation for eligible required textareas. With automatic draft filling enabled, ApplyPilot fills and verifies validated general-knowledge answers. Questions that need applicant facts and answers that need review appear under **Needs attention**, where you can edit and approve drafts. **Advanced diagnostics** contains technical details. **Stop Autofill** cancels a running request and **Undo Autofill** restores supported values.
 
 In **Profiles → Saved Answers**, approve reusable answers and choose a scope. Exact and normalized automatic reuse can be enabled in **Settings**. Similar suggestions always require review. Check the original answer and employer scope before reusing it.
 

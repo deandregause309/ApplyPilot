@@ -36,7 +36,7 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
       pageId: state?.pageId, scanId: state?.latest?.id, fieldCount: state?.latest?.counts.total, durationMs: performance.now() - start });
     return { type: 'applypilot/scanner-reply', requestId, tabId, issue, state };
   };
-  const targetTab = async () => target === 'scanned-tab' && request.action === 'latest' ?
+  const targetTab = async () => target === 'scanned-tab' ?
     await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
   const command: ScanCommand = { ...operation, type: 'applypilot/scanner-command', requestId };
   const send = (documentId?: string) => {
@@ -65,7 +65,7 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
     }
     const staleReceiver = stale(response);
     if (staleReceiver && !userRequested) return reply('reconnect');
-    if (userRequested && (response == null || staleReceiver)) {
+    if (target === 'active' && userRequested && (response == null || staleReceiver)) {
       const current = await targetTab();
       if (current?.id !== tabId || current.status === 'loading' || current.url !== before.url) return reply('tab-changed');
       try {

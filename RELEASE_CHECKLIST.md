@@ -23,7 +23,7 @@ The release candidate retains version **0.1.0**. Build with `npm run build` to p
 
 ApplyPilot brings application preparation and tracking into Chrome’s side panel. Save applicant profiles and resumes, review suggested answers, and fill supported fields after reviewing them. Specialized support is available for Greenhouse and Lever. Generic scanning can help on compatible application forms including Ashby.
 
-Use ChatGPT assistance by previewing a prompt, transferring it yourself, and importing and reviewing the structured response. Save reusable answers, track application statuses and interview rounds, and schedule local follow-up reminders. Application history and documents are stored in your Chrome profile. Use the employer’s form to review and submit each application.
+Generate required textarea drafts with an installed local Ollama model and review applicant-specific answers before filling. Save reusable answers, track application statuses and interview rounds, and schedule local follow-up reminders. Application history and documents are stored in your Chrome profile. Use the employer’s form to review and submit each application.
 
 **Single purpose** Help people prepare and track their own job applications.
 

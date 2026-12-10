@@ -89,7 +89,8 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     switch (action) {
       case 'begin': {
         const { retries, operationTimeout, verificationTimeout, highlightFailures, rescan, detailedReports, dropdowns } = request.settings;
-        command = { ...base, action, settings: { retries, operationTimeout, verificationTimeout, highlightFailures, rescan, detailedReports, dropdowns },
+        command = { ...base, action, ...(backgroundText && { backgroundText: true }),
+          settings: { retries, operationTimeout, verificationTimeout, highlightFailures, rescan, detailedReports, dropdowns },
           approved: request.approved.map(({ id, fieldId, frameId, kind, reviewed, overwrite, attachment }) =>
             ({ id, fieldId, frameId, kind, reviewed, overwrite, ...(attachment ? { attachment } : {}) })) };
         break;

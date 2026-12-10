@@ -27,7 +27,7 @@ export async function routeGeneration({ action, tabId, windowId, profileId, requ
   const tab = await browser.tabs.get(tabId);
   if (tab.windowId !== windowId) return { error: 'The application moved to a different Chrome window. Reopen Autofill on that tab.' };
   const session = await readGenerationSession(tabId, profileId);
-  if (!session || session.request.requestId !== requestId || session.request.preferences.provider === 'CHATGPT_ASSISTED') {
+  if (!session || session.request.requestId !== requestId || session.request.preferences.provider !== 'OLLAMA_LOCAL') {
     return { error: 'The AI request changed. Refresh the application scan.' };
   }
   if (action === 'cancel') return await cancelBackgroundAutofill(session) || { error: 'This request is no longer running.' };

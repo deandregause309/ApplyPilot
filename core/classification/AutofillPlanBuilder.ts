@@ -6,6 +6,7 @@ import { classifyField, selectSemantic } from './FieldClassifier';
 import { recordKey, suggestRecordBinding } from './ProfileFieldMapper';
 import { resolveAnswer } from './AnswerResolver';
 import { applicationId, scopedOverride } from './ApplicationQuestions';
+import { applicationBlocksAI, questionBlocksAI } from './ApplicationAIPolicy';
 import { normalizeText } from './TextNormalizer';
 import { contextOf, referenceContext } from './AliasRegistry';
 import { activeDocument } from '../../models/document';
@@ -92,6 +93,8 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
   const scope = planScope(scan, tabId, documentId, profile);
   const started = performance.now();
   const appId = applicationId(scan, documentId);
+  const aiBlocked = applicationBlocksAI(scan);
+  const manualProfile = profile && { ...profile, savedAnswers: profile.savedAnswers.filter((answer) => answer.library?.source !== 'AI_GENERATED') };
   const savedContext = profile ? {
     preferences: settings.savedAnswers ?? defaultSavedAnswerPreferences,
     profileContext: profileAnswerContext(profile),
@@ -99,7 +102,10 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
       resumeAnswerContext(documents && activeDocument(documents.snapshot, profile.id, 'RESUME')),
   } : undefined;
   const entries = classified.map(({ field, original }) => {
-    const override = scopedOverride(overrides[field.id], field, appId, scope.profileId, profile ? profileContextRevision(profile) : null, documentRevision);
+    const blocksAI = aiBlocked || questionBlocksAI(field);
+    const draft = overrides[field.id];
+    const override = blocksAI && (draft?.source === 'ai-generated' || draft?.source === 'imported') ? undefined :
+      scopedOverride(draft, field, appId, scope.profileId, profile ? profileContextRevision(profile) : null, documentRevision);
     const classification = override?.semantic ? selectSemantic(original, override.semantic) : original;
     const key = recordKey(field, classification.semantic);
     const binding = key && Object.hasOwn(bindings, key) ? bindings[key] ?? null :
@@ -110,7 +116,8 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
       classified.some((candidate) => candidate.field.id !== field.id && candidate.field.frameId === field.frameId &&
         candidate.field.formId === field.formId && (parent !== 'EDUCATION_DEGREE' || candidate.field.sectionId === field.sectionId) &&
         candidate.original.semantic === parent && candidate.field.dropdown && candidate.field.visible));
-    const answer = resolveAnswer({ field, original, classification, profile, scan, settings, binding, override, documents, savedContext, dependent });
+    const answer = resolveAnswer({ field, original, classification, profile: blocksAI ? manualProfile : profile,
+      scan, settings, binding, override, documents, savedContext, dependent });
     const reviewStatus = override?.review === 'rejected' || override?.skip ? 'rejected' as const :
       answer.status === 'READY' && override?.review === 'approved' ? 'approved' as const :
       answer.review ? 'pending' as const : 'not-required' as const;

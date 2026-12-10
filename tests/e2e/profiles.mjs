@@ -213,7 +213,7 @@ try {
   assert.ok(copyId);
   await ui.fill('Active profile', copyId);
   await eventually('selected active profile', () => ui.evaluate(`document.querySelector('#active-profile').value === ${JSON.stringify(copyId)}`));
-  assert.equal(await ui.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Autofill application').disabled`), true);
+  assert.equal(await ui.evaluate(`document.querySelector('button[aria-label="Autofill application"]').disabled`), true);
 
   const secondPanel = (await openPanel(id)).ui;
   await secondPanel.click('Profiles');

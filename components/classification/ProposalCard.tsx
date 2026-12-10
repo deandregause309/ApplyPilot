@@ -22,7 +22,7 @@ const sources: Record<PlanEntry['source'], string> = {
 };
 
 export function ProposalCard({ entry, field, profile, override, canSave, setOverride, setBinding, saveMapping, selected, setSelected,
-  fresh, highlight, result, fillField, saveAnswer, generate }: {
+  fresh, highlight, result, fillField, saveAnswer, generationNote }: {
   entry: PlanEntry;
   field: ScannedField;
   profile: ApplicantProfile | null;
@@ -38,7 +38,7 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
   result?: OperationResult;
   fillField?: () => void;
   saveAnswer?: ReactNode;
-  generate?: () => void;
+  generationNote?: string;
 }) {
   const { classification, original } = entry;
   const employer = classification.category === 'Work experience';
@@ -74,7 +74,7 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
         <dl className="flex flex-wrap items-baseline gap-x-2 text-xs">
           {answer !== null && <><dt className="sr-only">Proposed answer</dt>
             <dd className="min-w-0 wrap-anywhere whitespace-pre-line text-slate-700">{multiline && answer.length > 130 ? answer.slice(0, 127) + '…' : answer}</dd></>}
-          {entry.source === 'ai-generated' && <><dt className="sr-only">Provider</dt><dd className="font-medium text-sky-800">{entry.proposal?.provider?.id ?? 'AI answer'}</dd></>}
+          {entry.source === 'ai-generated' && <><dt className="sr-only">Provider</dt><dd className="font-medium text-sky-800">AI draft</dd></>}
           {entry.savedMatch && <dd className="font-medium text-sky-800">Saved answer · {entry.savedMatch === 'EXACT' ? 'Exact match' :
             entry.savedMatch === 'NORMALIZED' ? 'Normalized match' : 'Similar question'}</dd>}
           {entry.attachment && <><dt className="sr-only">Source</dt><dd>{sources[entry.source]}</dd></>}
@@ -89,9 +89,10 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
     </p>}
     {!multiline && entry.status === 'INVALID_ANSWER' && entry.warnings.length > 0 &&
       <p className="mt-1 text-xs text-rose-700 wrap-anywhere">{entry.warnings.at(-1)}</p>}
+    {generationNote && <p className="mt-1 text-xs text-amber-900 wrap-anywhere">{generationNote}</p>}
     {multiline && <TextareaAnswerEditor field={field} entry={entry} override={override} source={sources[entry.source]}
       canEdit={Boolean(profile && field.interactable && !manual && entry.status !== 'UNSUPPORTED_FIELD')}
-      setOverride={setOverride} highlight={highlight} fill={fillField} generate={generate} save={saveAnswer} />}
+      setOverride={setOverride} highlight={highlight} fill={fillField} save={saveAnswer} />}
     <details className="mt-1 text-xs">
       <summary className="cursor-pointer py-1 font-medium text-sky-800">Field details</summary>
       <div className="space-y-2 border-t border-slate-100 pt-2 text-slate-700">

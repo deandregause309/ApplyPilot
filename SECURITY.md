@@ -7,10 +7,9 @@
 - Autofill requires HTTPS or an explicit loopback development origin. The employer page can read fields after ApplyPilot fills them. Chrome permission checks and application review still apply.
 - Job markup and document text are untrusted. Structured HTML used for job text is parsed in a detached template and read as text. Imported data is decoded into constrained schemas and rendered through React text. CSV fields with spreadsheet formula prefixes are escaped.
 - PDF.js executes a bundled local worker with WebAssembly disabled and bounded text extraction. DOCX processing reads the two selected package parts and rejects XML declarations for entities and doctypes. The production bundle uses the Manifest V3 extension CSP and local executable assets.
-- Job and resume text can contain adversarial instructions. The prompt treats it as untrusted source data, response import matches IDs and constrains values, and review is required for AI answers. The model can still return poor suggestions. It receives no direct extension privileges.
-- The optional OpenAI provider uses a fixed HTTPS endpoint, a structured output schema and a bounded worker request. The project key is sent in the Authorization header from the worker, and stays in trusted extension session storage until removed or Chrome closes. Trusted extension contexts, debugging access or control of the browser profile can expose the key. Local browser storage does not provide a server-side secret boundary. [Chrome storage API](https://developer.chrome.com/docs/extensions/reference/api/storage)
+- The Ollama prompt treats employer and resume text as untrusted data. The worker validates the response against question IDs and constraints, and routes applicant claims to review. The model receives no direct extension privileges.
+- AI generation requires a loopback HTTP endpoint. The worker omits credentials, disallows redirects, checks that the model is installed and inspects model metadata for remote aliases before sending applicant context. Ollama supports disabling cloud features and authorizing one extension origin. [Ollama local configuration](https://docs.ollama.com/faq)
 - Diagnostics are local. Scan JSON removes authored labels, applicant values, URLs and selectors. Development logs report pipeline metadata and filtered extension source locations. Production bundles omit the verbose traces.
-- The optional Codex bridge binds to a fixed IPv4 loopback address. It requires the paired extension origin and a random bearer token, enforces body and job limits, and passes prompts to the CLI over stdin using fixed arguments. The CLI uses its own documented sign-in. The bridge disables shell, browser, web search and configured connector tools for answer generation.
 
 ## Production permission review
 
@@ -23,8 +22,7 @@
 | `alarms` | Restores and checks local follow-up and retention tasks. |
 | `notifications` | Displays scheduled follow-ups on the user’s device. |
 | HTTPS content-script matches | Top-frame application detection on Greenhouse boards, including the regional board, Lever global and EU, and Ashby. Needed for supported discovery after opt-in. |
-| Optional OpenAI API host | User-granted access to `https://api.openai.com/*` for the optional generation provider. |
-| Optional loopback host | User-granted access to `http://127.0.0.1/*`. ApplyPilot uses the fixed port `37641` for Codex Local. |
+| Local AI host permissions | HTTP access to `localhost` and `127.0.0.1` for the Ollama service. |
 
 The application workflow uses the listed ATS matches and active-tab access. Downloads use user-initiated local file links.
 

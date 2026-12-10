@@ -5,7 +5,7 @@ import { defaultGenerationPreferences } from '../../models/ai';
 
 const request: GenerationRequest = {
   schemaVersion: 1, requestId: 'fixture-request', scope: { tabId: 2, applicationId: 'fixture', profileId: 'fixture', profileRevision: 'revision' },
-  preferences: { ...defaultGenerationPreferences, provider: 'OPENAI_API', includeJobDescription: false },
+  preferences: { ...defaultGenerationPreferences, provider: 'OPENAI_API', model: 'gpt-5-mini', includeJobDescription: false },
   applicant: { professionalTitle: 'Engineer', company: '', yearsOfExperience: 2, portfolioLinks: [] },
   job: { title: 'Engineer', company: 'Fixture company', location: null, description: 'Excluded description', responsibilities: null,
     requiredQualifications: null, preferredQualifications: null, companyDescription: null, applicationUrl: null, platform: 'ashby' },

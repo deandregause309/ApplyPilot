@@ -4,7 +4,7 @@ import type { AnswerOverride, PlanEntry } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
 import { inputClass, secondaryButton } from '../profiles/controls';
 
-export function TextareaAnswerEditor({ field, entry, override, source, canEdit, setOverride, highlight, fill, save, generate }: {
+export function TextareaAnswerEditor({ field, entry, override, source, canEdit, setOverride, highlight, fill, save }: {
   field: ScannedField;
   entry: PlanEntry;
   override?: AnswerOverride;
@@ -14,7 +14,6 @@ export function TextareaAnswerEditor({ field, entry, override, source, canEdit, 
   highlight: () => void;
   fill?: () => void;
   save?: ReactNode;
-  generate?: () => void;
 }) {
   const value = override?.answer ?? entry.formatted ?? '';
   const locked = !canEdit || Boolean(field.hasValue && !override?.overwrite);
@@ -62,9 +61,6 @@ export function TextareaAnswerEditor({ field, entry, override, source, canEdit, 
         {!locked && entry.validation === 'valid' && entry.reviewStatus === 'pending' &&
           <button type="button" className={secondaryButton} onClick={() => setOverride({ review: 'approved' })}>Approve answer</button>}
         {fill && <button type="button" className={secondaryButton} onClick={fill}>Fill this field</button>}
-        {generate && <button type="button" className={secondaryButton} onClick={generate}>
-          {entry.source === 'ai-generated' ? 'Regenerate this answer' : 'Generate AI answer'}
-        </button>}
         {!locked && !override?.ignoreSavedAnswers && (entry.savedSuggestions?.length || entry.source === 'saved-answer') ?
           <button type="button" className={secondaryButton} onClick={() => setOverride({ ignoreSavedAnswers: true, savedAnswerId: '', savedAnswerRevision: '' })}>
             Reject saved suggestion

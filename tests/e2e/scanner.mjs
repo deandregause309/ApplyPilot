@@ -5,14 +5,14 @@ import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { env } from 'node:process';
+import { argv, env } from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { launch } from 'chrome-launcher';
 import { build } from 'vite';
 import { sampleDocx, samplePdf } from '../fixtures/document-bytes.mjs';
-import { startCodexBridge } from '../../scripts/codex-bridge.mjs';
+import { exerciseOllama } from './ollama-scenario.mjs';
 
 const fixturePath = resolve('tests/fixtures/scanner');
 const knownOrigin = 'https://jobs.lever.co';
@@ -24,13 +24,17 @@ const regionalGreenhouseOrigin = 'https://job-boards.eu.greenhouse.io';
 const fixtureOrigin = 'https://career.fixture.invalid';
 const insecureFixtureOrigin = 'http://career.fixture.invalid';
 const ashbyOrigin = 'https://jobs.ashbyhq.com';
-const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1';
-const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1';
-const aiAnswerTest = env.APPLYPILOT_TEST_AI_ANSWERS === '1';
-const liveCodex = env.APPLYPILOT_TEST_LIVE_CODEX === '1';
-const codexBatch = env.APPLYPILOT_TEST_LIVE_CODEX === 'batch';
-const localCodex = env.APPLYPILOT_TEST_LIVE_CODEX === 'local' || codexBatch;
-const documentTest = env.APPLYPILOT_TEST_DOCUMENTS === '1';
+const ollamaConnectionTest = argv.includes('--ollama-connection');
+const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1' || ollamaConnectionTest;
+const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1' || argv.includes('--dev-build');
+const aiAnswerTest = env.APPLYPILOT_TEST_AI_ANSWERS === '1' || argv.includes('--ollama');
+const liveDiscern = argv.includes('--discern-scan') ? 'scan' : argv.includes('--discern') ? '1' : env.APPLYPILOT_TEST_LIVE_DISCERN;
+const ollamaModel = env.APPLYPILOT_TEST_OLLAMA_MODEL ?? 'qwen2.5:7b';
+const ollamaEndpoint = argv.find((arg) => arg.startsWith('--ollama-endpoint='))?.split('=')[1] ??
+  env.APPLYPILOT_TEST_OLLAMA_ENDPOINT ?? 'http://localhost:11434';
+const realOllamaBatch = argv.includes('--ollama-real-batch');
+const savedAnswerTest = env.APPLYPILOT_TEST_SAVED_ANSWERS === '1';
+const documentTest = env.APPLYPILOT_TEST_DOCUMENTS === '1' || argv.includes('--documents');
 const trackingTest = env.APPLYPILOT_TEST_TRACKING === '1';
 const dropdownTest = env.APPLYPILOT_TEST_DROPDOWNS === '1';
 const previousBuild = env.APPLYPILOT_TEST_PREVIOUS_BUILD;
@@ -195,20 +199,19 @@ async function closeChrome() {
 
 async function run() {
   const extension = join(root, 'extension');
+  const source = resolve(previousBuild ?? benchmarkBuild ?? (devBuild ? '.output/chrome-mv3-dev' : '.output/chrome-mv3'));
   const profile = join(root, 'chrome');
   await mkdir(profile);
-  await cp(resolve(previousBuild ?? benchmarkBuild ?? (devBuild ? '.output/chrome-mv3-dev' : '.output/chrome-mv3')), extension, { recursive: true });
+  await cp(source, extension, { recursive: true });
   const manifestPath = join(extension, 'manifest.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (!devBuild) {
     assert.deepEqual(manifest.permissions.toSorted(), ['activeTab', 'alarms', 'notifications', 'scripting', 'sidePanel', 'storage']);
-    assert.equal(manifest.host_permissions, undefined);
+    if (!previousBuild) assert.deepEqual(manifest.host_permissions.toSorted(), ['http://127.0.0.1/*', 'http://localhost/*']);
   }
   // A single fixture-only origin lets the automated test exercise generic script injection.
   // Actual development and production builds use activeTab after the user clicks the toolbar action.
   manifest.host_permissions = [...(manifest.host_permissions ?? []), fixtureOrigin + '/*'];
-  if (liveCodex || localCodex) manifest.host_permissions.push('http://127.0.0.1/*');
-  if (aiAnswerTest) manifest.host_permissions.push('https://api.openai.com/*');
   if (trackingTest) manifest.host_permissions.push(insecureFixtureOrigin + '/*');
   await writeFile(manifestPath, JSON.stringify(manifest));
   const launchChrome = async () => {
@@ -218,7 +221,7 @@ async function run() {
   };
   await launchChrome();
   const send = (...args) => cdp.send(...args);
-  const { id } = await send('Extensions.loadUnpacked', { path: extension });
+  const { id } = await send('Extensions.loadUnpacked', { path: liveDiscern || realOllamaBatch ? source : extension });
   const attach = async () => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -250,6 +253,9 @@ async function run() {
   const ui = (expression, options) => evaluate(panel, expression, options);
   const text = (value) => eventually(value, () => ui(`(() => {
     const value = ${JSON.stringify(value)};
+    if (value === 'Autofill finished with issues') return document.getElementById('execution-report')?.dataset.executionStatus === 'COMPLETED_WITH_ERRORS';
+    if (value === 'Autofill finished') return ['COMPLETED', 'PARTIALLY_COMPLETED'].includes(document.getElementById('execution-report')?.dataset.autofillPhase)
+      || document.getElementById('execution-report')?.textContent === value;
     if (document.body.innerText.includes(value)) return true;
     const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"]')]
       .find(node => !node.open && node.textContent.includes(value));
@@ -272,7 +278,7 @@ async function run() {
   const click = async (label, options) => {
     if (['Copy Scan JSON', 'Remove highlight', 'Clear Results', 'Copy diagnostics', 'Copy execution report'].includes(label)) await openAdvanced();
     return eventually('button ' + label, () => ui(`(() => {
-      const labels = ${JSON.stringify(label === 'Scan Page' ? ['Scan Page', 'Rescan'] : [label])};
+      const labels = ${JSON.stringify(['Rescan', 'Scan Page'].includes(label) ? ['Scan Page', 'Rescan'] : /^Autofill \d/.test(label) ? ['Autofill application', label] : [label])};
       const button = [...document.querySelectorAll('button')].find(button =>
         !button.matches(':disabled') && labels.some(label => button.textContent.trim() === label || button.getAttribute('aria-label') === label));
       if (!button) return false;
@@ -280,12 +286,6 @@ async function run() {
       return true;
     })()`, options));
   };
-  const readPrompt = () => ui(`(() => {
-    const section = document.querySelector('[aria-labelledby="ai-answers-heading"]');
-    const button = [...(section?.querySelectorAll('button') ?? [])].find(item => item.textContent === 'Preview Prompt');
-    if (button?.getAttribute('aria-expanded') === 'false') button.click();
-    return section?.querySelector('textarea[readonly]')?.value;
-  })()`);
   const fixture = async (name, origin = fixtureOrigin, target = host) => {
     await send('Page.bringToFront', {}, target);
     const url = origin + '/__applypilot/' + name + '.html';
@@ -308,194 +308,101 @@ async function run() {
   };
 
   await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, panel);
-  await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CHATGPT_ASSISTED' } })`);
+  if (!liveDiscern && !realOllamaBatch && !aiAnswerTest && !ollamaConnectionTest) {
+    // Keep fixture regressions independent of any Ollama process on the test machine.
+    await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: 'http://127.0.0.1:1' } })`);
+  }
   await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: false }, panel);
   await fixture('standard', knownOrigin);
   await text('Application detected');
   assert.equal(await ui('document.documentElement.scrollWidth <= innerWidth'), true);
   await text('Active profile');
-  if (liveCodex || localCodex || env.APPLYPILOT_TEST_LIVE_DISCERN === '1') {
-    const replyFile = env.APPLYPILOT_TEST_DISCERN_REPLY;
+  if (aiAnswerTest) {
+    await exerciseOllama({ id, panel, host, other, send, page, ui, evaluate, text, click, fixture, eventually });
+    return;
+  }
+  if (liveDiscern || realOllamaBatch) {
+    const question = 'What is a registered agent and why is it important?';
+    const textarea = `Array.from(document.querySelectorAll('label')).find(label => label.textContent.includes(${JSON.stringify(question)}))?.control`;
     await ui(`(async () => {
       const id = crypto.randomUUID(), now = new Date().toISOString();
       await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: id, profiles: [
         { id, name: 'Discern verification', createdAt: now, updatedAt: now },
-      ] } });
+      ] }, 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)}, endpoint: ${JSON.stringify(ollamaEndpoint)},
+        ...(${realOllamaBatch} && { timeoutSeconds: 240 }) } });
     })()`);
-    if (localCodex) await fixture('codex-background');
-    else {
+    if (realOllamaBatch) {
+      await fixture('codex-background', ashbyOrigin);
+      await page(`document.querySelector('form').insertAdjacentHTML('beforeend',
+        '<label>What is a database index?<textarea id="batch-index" aria-describedby="index-limit" required></textarea></label>' +
+        '<p id="index-limit">Use at most 32 words.</p>' +
+        '<label>How many years of paid COBOL programming experience do you have?<textarea id="batch-missing" required></textarea></label>')`);
+    } else {
       await send('Fetch.disable', {}, host);
       const navigation = await send('Page.navigate', {
         url: ashbyOrigin + '/Discern/86a45dff-638b-4261-a288-9f073ef47e1f/application',
       }, host);
       assert.equal(navigation.errorText, undefined);
     }
-    const question = 'What is a registered agent and why is it important?';
-    const textarea = `Array.from(document.querySelectorAll('label')).find(label => label.textContent.includes(${JSON.stringify(question)}))?.control`;
-    await eventually('Discern live application', async () => page(`Boolean((${textarea})?.matches('textarea')) || (() => {
-      const apply = [...document.querySelectorAll('a,button,[role="tab"]')].find(item =>
-        /^(?:application|apply(?: now| for this job)?)$/i.test(item.textContent.trim()));
-      if (apply && !location.pathname.endsWith('/application')) apply.click();
-      return false;
-    })()`), 200);
-    await send('Page.stopLoading', {}, host);
-    await send('Page.bringToFront', {}, host);
-    if (codexBatch) await page(`document.querySelector('form').insertAdjacentHTML('beforeend',
-      '<label>What is a database transaction?<textarea id="transaction" maxlength="120" required></textarea></label>' +
-      '<label>What is a database index?<textarea id="index" required></textarea></label>' +
-      '<label>How many years of professional COBOL experience do you have? Give your job titles and years.<textarea id="experience" required></textarea></label>')`);
+    const target = realOllamaBatch ? 'multi-question fixture' : 'Discern';
+    await eventually(target + ' registered agent textarea', () => page(`Boolean((${textarea})?.matches('textarea'))`), 140)
+      .catch(async (error) => { throw new Error(error.message + ' at ' + await page('location.href + " " + document.title')); });
     await click('Scan Page');
-    const scanned = await eventually('Discern scan', async () => {
-      const scan = (await command('latest')).state?.latest;
-      return scan?.fields.find((field) => field.type === 'textarea' && (field.question ?? field.label) === question);
-    });
-    assert.equal(scanned.required, true);
-    assert.equal(scanned.constraints.maxsentences, '2');
-    assert.equal(await page(`(${textarea})?.value`), '');
-    if (liveCodex || localCodex) {
-      const { server, token } = startCodexBridge({ extensionId: id });
-      try {
-        await once(server, 'listening');
-        await ui(`(async () => {
-          await chrome.storage.session.set({ 'credentials.codex.bridge': ${JSON.stringify(token)} });
-          await chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CODEX_LOCAL', autoFillDrafts: true,
-            includeSummary: false, includeWork: false, includeSkills: false, includeEducation: false, includeResume: false,
-            includeJobDescription: false, includeSavedAnswers: false } });
-        })()`);
-        await text('Codex Local');
-        await text('Connected');
-        assert.equal(await ui(`(() => {
-          const section = document.querySelector('[aria-labelledby="ai-answers-heading"]');
-          return [...section.querySelectorAll('button,textarea,summary')].some(node => /Copy Prompt|Import AI|Preview Prompt|Select questions|Generate AI Answers/.test(node.textContent));
-        })()`), false);
-        await click('Autofill application');
-        const job = () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
-          .find(value => value?.request?.preferences?.provider === 'CODEX_LOCAL'))()`);
-        const started = await eventually('Codex accepted the real Discern request', async () => {
-          const value = await job();
-          if (value?.status === 'failed') throw new Error(value.error);
-          return value?.bridgeAccepted && value;
-        }, 400);
-        assert.ok(started.request.questions.some(({ id }) => id === scanned.id));
-        assert.equal(started.request.questions.length, codexBatch ? 4 : 1);
-        if (codexBatch) await page(`(() => {
-          const input = document.getElementById('index');
-          input.value = 'My existing answer';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        })()`);
-        console.log(`Codex bridge accepted ${started.request.questions.length} required question(s). Closing the panel during generation.`);
-        await send('Page.navigate', { url: 'about:blank' }, panel);
-        await send('Page.navigate', { url: 'chrome-extension://' + id + '/manifest.json' }, other);
-        if (localCodex && env.APPLYPILOT_TEST_CODEX_RECOVERY === '1') {
-          const findWorker = async () => (await send('Target.getTargets')).targetInfos.find(({ type, url }) =>
-            type === 'service_worker' && url === 'chrome-extension://' + id + '/background.js');
-          const worker = await eventually('original Codex service worker', findWorker);
-          await send('ServiceWorker.enable', {}, other);
-          await send('ServiceWorker.stopAllWorkers', {}, other);
-          await eventually('Codex service worker actually stopped', async () => (await findWorker())?.targetId !== worker.targetId);
-          console.log('Chrome stopped the original Codex worker; allowing the persisted alarm to recover the job.');
-        }
-        const answer = await eventually('real Codex-filled textarea with panel closed', async () => {
-          const status = await evaluate(other, `(async () => Object.values(await chrome.storage.session.get(null))
-            .find(value => value?.request?.preferences?.provider === 'CODEX_LOCAL'))()`);
-          if (['failed', 'review-required', 'needs-information', 'cancelled'].includes(status?.status)) {
-            throw new Error('Codex job ' + status.status + ': ' + JSON.stringify({ error: status.error, issues: status.issues,
-              answers: status.answers, execution: { issue: status.execution?.issue, results: status.execution?.results } }));
-          }
-          return page(`(${textarea})?.value`);
-        }, 1500);
-        await send('Page.bringToFront', {}, host);
-        await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, panel);
-        const completed = await eventually('verified Codex job', async () => {
-          const value = await job();
-          if (value?.status === 'failed') throw new Error(value.error);
-          return value?.status === 'completed' && value;
-        });
-        assert.equal(completed.answers.find(({ questionId }) => questionId === scanned.id)?.answer, answer);
-        assert.ok([...new Intl.Segmenter('en', { granularity: 'sentence' }).segment(answer)].length <= 2);
-        const expectedIds = [scanned.id];
-        if (codexBatch) {
-          const transaction = started.request.questions.find(({ originalQuestion }) => originalQuestion === 'What is a database transaction?');
-          const experience = started.request.questions.find(({ originalQuestion }) => originalQuestion.includes('COBOL experience'));
-          expectedIds.push(transaction.id);
-          const transactionAnswer = completed.answers.find(({ questionId }) => questionId === transaction.id)?.answer;
-          assert.ok(transactionAnswer?.length > 0 && transactionAnswer.length <= 120);
-          assert.equal(await page('document.getElementById("transaction").value'), transactionAnswer);
-          assert.equal(completed.answers.find(({ questionId }) => questionId === experience.id)?.status, 'needs_information');
-          assert.equal(await page('document.getElementById("experience").value'), '');
-          assert.equal(await page('document.getElementById("index").value'), 'My existing answer');
-          assert.ok(completed.issues.some(({ code }) => code === 'stale-scope'));
-        }
-        assert.deepEqual(completed.execution.results.map(({ fieldId }) => fieldId).sort(), expectedIds.sort());
-        assert.ok(completed.execution.results.every(({ status, verification }) => status === 'FILLED' && verification === 'verified'));
-        await click('Undo Autofill');
-        await eventually('Codex textarea undo', async () => await page(`(${textarea})?.value`) === '').catch(async (error) => {
-          const active = await job();
-          const alerts = await ui(`[...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => node.textContent)`);
-          throw new Error(error.message + ': ' + JSON.stringify({ alerts, status: active?.status,
-            execution: active?.execution?.status, issue: active?.execution?.issue, restorations: active?.execution?.restorations }), { cause: error });
-        });
-        if (codexBatch) {
-          assert.equal(await page('document.getElementById("transaction").value'), '');
-          assert.equal(await page('document.getElementById("index").value'), 'My existing answer');
-          console.log('Real Codex batch verified ID mapping, answer constraints, missing facts, and protection of an applicant edit.');
-        }
-        console.log('Real Codex generated, returned, automatically filled, verified and undid the ' + (localCodex ? 'local fixture' : 'live Discern') + ' answer:', answer);
-      } finally { await new Promise((resolve) => server.close(resolve)); }
-      return;
-    }
+    const result = await scan();
+    const field = result.fields.find((field) => field.type === 'textarea' && (field.question ?? field.label) === question);
+    assert.equal(field?.required, true);
+    assert.equal(field?.constraints.maxsentences, '2');
+    console.log('%s scanner detected a required native textarea and the two-sentence limit.', target);
+    if (liveDiscern === 'scan') return;
+    const connection = await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
+    assert.equal(connection.state, 'connected', JSON.stringify({ extensionOrigin: 'chrome-extension://' + id, ...connection }));
     await click('Autofill application');
-    await text('Waiting for ChatGPT transfer');
-    const request = await eventually('Discern prompt', async () => {
-      const prompt = await readPrompt();
-      return prompt && JSON.parse(prompt.slice(prompt.indexOf('\n\n{') + 2));
-    });
-    assert.deepEqual(request.questions.map(({ questionId }) => questionId), [scanned.id]);
-    console.log('Discern required textarea', JSON.stringify({ requestId: request.requestId, ...request.questions[0] }));
-    if (!replyFile) return;
-    const response = await eventually('externally generated Discern response', () => readFile(replyFile, 'utf8').catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    }), 4500);
-    const parsed = JSON.parse(response.replace(/^\uFEFF/, ''));
-    assert.equal(parsed.requestId, request.requestId);
-    assert.equal(parsed.answers.length, 1);
-    assert.equal(parsed.answers[0].questionId, scanned.id);
-    assert.equal(parsed.answers[0].status, 'ready');
-    await send('Page.bringToFront', {}, host);
-    await eventually('original Discern tab selected', () => ui(`(async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return tab?.status === 'complete' && (!tab.url || tab.url.includes('/Discern/'));
-    })()`), 200);
-    await click('Scan Page');
-    await click('Import AI Answers').catch(async (error) => {
-      const status = await ui(`(async () => ({ statuses: [...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => node.textContent),
-        tab: (await chrome.tabs.query({ active: true, currentWindow: true })).map(({ id, url, status }) => ({ id, url, status })) }))()`);
-      throw new Error(error.message + ': ' + JSON.stringify(status) + ' | ' + await page('location.href'), { cause: error });
-    });
-    await ui(`(() => {
-      const input = document.querySelector('[aria-labelledby="ai-answers-heading"] form textarea');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(JSON.stringify(parsed))});
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    await click('Validate and import');
-    await text('Review required');
-    assert.equal(await page(`(${textarea})?.value`), '');
-    await click('Approve and Autofill');
-    await eventually('Discern textarea DOM value', async () =>
-      await page(`(${textarea})?.value`) === parsed.answers[0].answer);
-    await text('Autofill verified');
-    await click('Undo Autofill');
-    await eventually('Discern textarea restored', async () => await page(`(${textarea})?.value`) === '');
-    console.log('Discern live textarea matched the reviewed response and Undo restored its original value.');
-    if (devBuild) {
-      const events = [...new Set(autofillTrace)];
-      for (const name of ['AI_REQUEST_PREPARED', 'AI_TRANSFER_REQUIRED', 'AI_RESPONSE_VALIDATED', 'AI_ANSWERS_MAPPED', 'AI_TEXTAREA_VERIFIED']) {
-        assert.ok(events.includes(name), 'Missing development trace event ' + name);
+    const runState = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null))
+      .find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
+    const answer = await eventually(target + ' DOM value generated by local Ollama', async () => {
+      const run = await runState();
+      const value = await page(`(${textarea})?.value`);
+      if (!value && ['failed', 'cancelled', 'needs-information', 'review-required', 'completed'].includes(run?.status)) {
+        throw new Error(JSON.stringify({ status: run.status, error: run.error, issues: run.issues, answers: run.answers }));
       }
-      console.log('Discern development trace', events.join(', '));
+      return value;
+    }, 3100);
+    assert.ok([...new Intl.Segmenter('en', { granularity: 'sentence' }).segment(answer)]
+      .filter(({ segment }) => /\p{L}/u.test(segment)).length <= 2);
+    const checked = await eventually('verified Ollama execution', () => ui(`(async () => {
+      const entries = Object.entries(await chrome.storage.session.get(null));
+      return entries.find(([key, run]) => key.startsWith('application.ai-session.') &&
+        run.execution?.results.some(result => result.fieldId === ${JSON.stringify(field.id)} &&
+          result.status === 'FILLED' && result.verification === 'verified'))?.[1]?.status;
+    })()`));
+    assert.ok(['applying', 'completed', 'review-required'].includes(checked));
+    if (realOllamaBatch) {
+      const indexAnswer = await eventually('database index answer in its original field', async () => {
+        const run = await runState();
+        const value = await page('document.getElementById("batch-index").value');
+        if (!value && ['failed', 'cancelled', 'needs-information', 'review-required', 'completed'].includes(run?.status)) {
+          throw new Error(JSON.stringify({ status: run.status, error: run.error, issues: run.issues, answers: run.answers }));
+        }
+        return value;
+      });
+      assert.match(indexAnswer, /\b(?:database|data|queries|retrieval|lookup)\b/i);
+      assert.notEqual(indexAnswer, answer);
+      assert.ok(indexAnswer.trim().split(/\s+/u).length <= 32);
+      const state = await eventually('batch review state', async () => {
+        const run = await runState();
+        return run?.status === 'review-required' && run;
+      });
+      const missing = state.request.questions.find(({ originalQuestion }) => originalQuestion.includes('COBOL'));
+      assert.ok(state.answers.some(({ questionId, status }) => questionId === missing?.id && status === 'needs_information'));
+      assert.equal(await page('document.getElementById("batch-missing").value'), '');
+      assert.equal(await page('document.getElementById("optional").value'), '');
+      console.log('Real local model mapped both generated answers and returned needs_information for the unanswered experience question.');
     }
+    await click('Undo Autofill');
+    await eventually(target + ' textarea restored', () => page(`(${textarea})?.value === ''`));
+    if (realOllamaBatch) await eventually('second textarea restored', () => page('document.getElementById("batch-index").value === ""'));
+    console.log('%s textarea was populated automatically by local model %s, verified in the DOM, and restored by Undo.', target, ollamaModel);
+    console.log('Generated public-question answer:', answer);
     return;
   }
   if (env.APPLYPILOT_TEST_LIVE_ALCHEMI === '1') {
@@ -528,15 +435,6 @@ async function run() {
       formControls: await page('document.querySelectorAll("input, textarea, select").length'), questions,
       questionFound: questions.some(({ question }) => question === 'Why Alchemi?'),
     }));
-    if (questions.some(({ question }) => question === 'Why Alchemi?')) {
-      await click('Generate AI Answers');
-      const prompt = await eventually('Alchemi local batch preview', readPrompt);
-      const batch = JSON.parse(prompt.slice(prompt.indexOf('\n\n{') + 2));
-      assert.equal(batch.questions.length, 3);
-      assert.equal(batch.questions.find(({ question }) => question === 'Why Alchemi?')?.instructions,
-        'Tell us something specific to you, not something we already know about us.');
-      console.log('Alchemi local prompt prepared with all three live questions and the authored helper instruction.');
-    }
     return;
   }
   if (benchmark) {
@@ -684,7 +582,8 @@ async function run() {
         work: field('dropdown-work').getAttribute('aria-valuetext'), protected: field('dropdown-protected').value };
     })()`);
     await click('Autofill application');
-    await eventually('dropdown execution has settled', () => ui(`Boolean(document.getElementById('execution-report')?.textContent.includes('Autofill finished'))`));
+    await eventually('dropdown execution has settled', () => ui(`['COMPLETED', 'COMPLETED_WITH_ERRORS']
+      .includes(document.getElementById('execution-report')?.dataset.executionStatus)`));
     if ((await read()).skills !== 'JavaScript|Java|TypeScript') {
       console.error(await page('document.getElementById("dropdown-react-queries").textContent'));
       console.error(await ui(`${cardQuery('Technical skills')}?.textContent.split('Edit proposal')[0]`));
@@ -779,7 +678,7 @@ async function run() {
     await click('Rescan');
     await analyzed();
     assert.equal((await rows()).filter((row) => row.identity.jobId === '12345').length, 1);
-    await eventually('autofill action', () => ui('Boolean([...document.querySelectorAll("button")].find(node => /^Autofill 3 fields$/.test(node.textContent.trim()) && !node.disabled))'));
+    await eventually('autofill action', () => ui('Boolean([...document.querySelectorAll("button")].find(node => /^Autofill Application$/.test(node.textContent.trim()) && !node.disabled))'));
     await click('Autofill 3 fields');
     await eventually('tracked execution', async () => (await rows()).find(({ id }) => id === found.id)?.executions.length);
     assert.equal(await page('fixtureSubmissions'), 0);
@@ -1068,14 +967,6 @@ async function run() {
     await click('Autofill');
     await fixture('documents');
     await eventually('React upload fixture', () => page('Boolean(document.querySelector("#cover"))'));
-    await text('Autofill 5 fields');
-    await click('Generate AI Answers');
-    const prompt = readPrompt;
-    const originalPrompt = await eventually('resume in prompt', async () => {
-      const value = await prompt();
-      return value?.includes('Maintained a PDF test library') && value;
-    });
-    assert.doesNotMatch(originalPrompt, /private@example|first@example/);
     await eventually('switch active resume', () => ui(`(() => {
       const choice = [...document.querySelectorAll('label')].find(node => node.firstChild?.textContent.trim() === 'Active resume')?.querySelector('select');
       const alternate = [...(choice?.options ?? [])].find(option => option.textContent === 'projects');
@@ -1084,34 +975,31 @@ async function run() {
       choice.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
     })()`));
-    await text('Application, profile, or document context changed.');
-    await click('Generate AI Answers');
-    const updatedPrompt = await eventually('updated resume in prompt', async () => {
-      const value = await prompt();
-      return value?.includes('Built a Unicode café fixture.') && value;
-    });
-    const promptData = JSON.parse(updatedPrompt.slice(updatedPrompt.indexOf('\n\n{') + 2));
-    const questionId = promptData.questions.find(({ question }) => question === 'Describe a project')?.questionId;
-    assert.ok(questionId);
+    await eventually('document proposal uses the selected DOCX', () => ui(`[...document.querySelectorAll('article')].some(row =>
+      row.querySelector('h3')?.textContent.trim() === 'Resume' && row.textContent.includes('projects.docx'))`));
     const answer = 'I built a Unicode café fixture.';
-    await click('Import AI Answers');
-    await ui(`(() => {
-      const field = document.querySelector('[aria-labelledby="ai-answers-heading"] form textarea');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(JSON.stringify({
-        schemaVersion: 1, requestId: promptData.requestId, answers: [{ questionId, status: 'ready', answer }],
-      }))});
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    await click('Validate and import');
-    await click('Approve All Valid Answers');
-    await text('Autofill 6 fields');
+    await eventually('manual document question answer', () => ui(`(() => {
+      const row = [...document.querySelectorAll('article')].find(item => item.querySelector('h3')?.textContent === 'Describe a project');
+      const editor = row?.querySelector('textarea');
+      if (!editor) return false;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, ${JSON.stringify(answer)});
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`));
+    await click('Approve answer');
     await click('Autofill application');
     await text('Attach documents to this application?');
     assert.equal(await page('document.querySelector("#resume").files.length'), 0);
     await click('Attach and autofill');
     await text('Autofill finished');
     const files = (selector) => page(`Array.from(document.querySelector(${JSON.stringify(selector)}).files, file => [file.name, file.size, file.type])`);
-    assert.deepEqual(await files('#resume'), [['projects.docx', sampleDocx().length, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']]);
+    const attached = await eventually('selected DOCX attached', async () => {
+      const selected = await files('#resume');
+      return selected.length && selected;
+    }).catch(async (error) => {
+      throw new Error(error.message + ': ' + await ui('document.body.textContent.slice(-5000)'), { cause: error });
+    });
+    assert.deepEqual(attached, [['projects.docx', sampleDocx().length, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']]);
     assert.equal(await page('document.querySelector("#selected-letter").textContent'), 'letter.txt');
     assert.deepEqual(await files('#passport'), []);
     assert.equal(await page('document.querySelector("#email").value'), 'first@example.test');
@@ -1127,10 +1015,9 @@ async function run() {
     await click('Rescan');
     await text('The existing attachment is protected.');
     assert.equal((await files('#resume'))[0][0], 'developer.pdf');
-    console.log('Chrome verified PDF, DOCX and TXT ingestion, resume prompt context, confirmation, native and React attachment, protection, and undo.');
+    console.log('Chrome verified PDF, DOCX and TXT ingestion, resume selection, confirmation, native and React attachment, protection, and undo.');
 
     await fixture('documents');
-    await text('Autofill 5 fields');
     await click('Autofill application');
     const activate = (profileId) => ui(`(async () => {
       const {applicantProfiles} = await chrome.storage.local.get('applicantProfiles');
@@ -1143,10 +1030,12 @@ async function run() {
     await text('The active profile changed.');
     assert.deepEqual(await files('#resume'), []);
     await activate(first);
-    await text('Autofill 5 fields');
+    await eventually('first applicant restored', () => ui(`document.getElementById('active-profile')?.value === ${JSON.stringify(first)}`));
     await click('Autofill application');
+    await text('Attach documents to this application?');
     await fixture('standard');
-    await click('Attach and autofill');
+    await ui(`[...document.querySelectorAll('dialog[open] button')]
+      .find(button => button.textContent.trim() === 'Attach and autofill')?.click()`);
     await eventually('stale application remained empty', () => page('document.querySelector("#resume")?.files.length === 0'));
     console.log('Chrome rejected attachment proposals from a previous applicant and application.');
 
@@ -1170,7 +1059,7 @@ async function run() {
       await click('Autofill application');
       await click('Attach and autofill');
       await eventually(site + ' selected file', async () => (await files(selector))[0]?.[0] === 'projects.docx');
-      await text(site === 'Ashby' ? 'Waiting for ChatGPT transfer' : 'Autofill finished');
+      await text(site === 'Ashby' ? 'Local AI generation failed' : 'Autofill finished');
       if (site === 'Greenhouse' || site === 'Lever') {
         const usage = await eventually(site + ' tracked resume usage', async () => (await applicationRows()).find((item) =>
           item.profileId === first && item.identity.platform === site.toLowerCase() && item.attachedResume?.filename === 'projects.docx'));
@@ -1232,357 +1121,34 @@ async function run() {
     console.log('Chrome restart preserved applicant documents, and deletion removed the original and metadata together.');
     return;
   }
-  if (aiAnswerTest) {
-    await ui(`chrome.storage.local.set({ 'preferences.applications.v1': { discovery: true } })`);
+  if (savedAnswerTest) {
+    const edited = 'A synthetic answer about a technical challenge.';
     await ui(`(async () => {
       const id = crypto.randomUUID(), now = new Date().toISOString();
-      await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: id, profiles: [
-        { id, name: 'AI fixture', createdAt: now, updatedAt: now,
-          personal: { legalFirstName: 'Fixture', legalLastName: 'Applicant', email: 'fixture@example.test' },
-          professional: { summary: 'I maintain an internal test harness.', linkedInUrl: 'https://www.linkedin.com/in/ai-fixture' } },
-      ] } });
+      await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: id, profiles: [{
+        id, name: 'Fixture applicant', createdAt: now, updatedAt: now,
+        personal: { legalFirstName: 'Fixture', legalLastName: 'Applicant', email: 'fixture@example.test' },
+      }] }, 'preferences.applications.v1': { discovery: true } });
+      return id;
     })()`);
-    const promptText = () => eventually('batch prompt preview', readPrompt);
-    const promptData = async () => {
-      const prompt = await promptText();
-      return JSON.parse(prompt.slice(prompt.indexOf('\n\n{') + 2));
-    };
-    const prepare = async () => {
-      await click('Generate AI Answers');
-      await text('Prompt ready');
-      return promptData();
-    };
-    const setText = (query, value) => ui(`(() => {
-      const input = document.querySelector(${JSON.stringify(query)});
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    const paste = async (data) => {
-      await setText('[aria-labelledby="ai-answers-heading"] form textarea', data);
-      await click('Validate and import');
-    };
-    const builtResponse = (requestId, answers) => JSON.stringify({ schemaVersion: 1, requestId, answers });
     const fillThenUndo = async (site, targets, afterFill) => {
-      const selectors = JSON.stringify(Object.keys(targets));
-      const values = () => page(`${selectors}.map(id => document.querySelector(id).value)`);
-      assert.deepEqual(await values(), Object.keys(targets).map(() => ''));
       await click('Autofill application');
-      await eventually(site + ' verified values', async () => {
-        const current = await values();
-        return current.every((value, index) => value === Object.values(targets)[index]);
-      });
-      if (afterFill) await afterFill();
+      for (const [selector, value] of Object.entries(targets)) {
+        await eventually(site + ' fill ' + selector, () => page(`document.querySelector(${JSON.stringify(selector)})?.value === ${JSON.stringify(value)}`));
+      }
+      await afterFill();
       await click('Undo Autofill');
-      await eventually(site + ' undo', async () => (await values()).every((value) => value === ''));
+      for (const selector of Object.keys(targets)) {
+        await eventually(site + ' undo ' + selector, () => page(`document.querySelector(${JSON.stringify(selector)})?.value === ''`));
+      }
     };
-    const alchemi = async () => {
-      await fixture('alchemi-questions', ashbyOrigin);
-      await eventually('Alchemi-style fields are analyzed', () => ui(`
-        Boolean(document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('Required AI drafts3'))
-      `));
-    };
-    await alchemi();
-    await click('Autofill application');
-    await text('Prompt ready').catch(async (error) => {
-      const diagnostic = await ui(`[...document.querySelectorAll('[role=status],[role=alert],[aria-label="Autofill summary"]')].map(node => node.textContent)`);
-      throw new Error(error.message + ': ' + JSON.stringify(diagnostic), { cause: error });
-    });
-    assert.deepEqual(await page('[...document.querySelectorAll("form input")].slice(0, 2).map(input => input.value)'),
-      ['Fixture Applicant', 'fixture@example.test']);
-    await text('Unanswered questions need a draft.');
-    await text('Paste the copied prompt into ChatGPT');
-    assert.equal(await ui('document.querySelector("#execution-report").dataset.autofillPhase'), 'WAITING_FOR_USER_TRANSFER');
-    assert.deepEqual(await page('[...document.querySelectorAll("form textarea")].map(input => input.value)'), ['', '', '']);
-    const alchemiBatch = await promptData();
-    await eventually('ChatGPT handoff visible above the sticky Autofill button', () => ui(`(() => {
-      const handoff = Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === 'Copy Prompt & Open ChatGPT');
-      const footer = document.querySelector('[aria-label="Autofill actions"]');
-      if (!handoff || !footer) return false;
-      const { top, bottom } = handoff.getBoundingClientRect();
-      return top >= 0 && bottom > top && bottom <= footer.getBoundingClientRect().top;
-    })()`));
-    assert.equal(alchemiBatch.questions.length, 3);
-    const motivation = alchemiBatch.questions.find(({ question }) => question === 'Why Alchemi?');
-    assert.equal(motivation.instructions, 'Tell us something specific to you, not something we already know about us.');
-    await click('Import AI Answers');
-    const motivationAnswer = 'I maintain a test harness and want to apply that experience to developer tools.';
-    await paste(builtResponse(alchemiBatch.requestId, [
-      { questionId: motivation.questionId, status: 'ready', answer: motivationAnswer },
-      ...alchemiBatch.questions.filter(({ questionId }) => questionId !== motivation.questionId).map(({ questionId }) =>
-        ({ questionId, status: 'needs_information', answer: '', missingInformation: ['An applicant-specific fact'] })),
-    ]));
-    await text('Review required');
-    await click('Approve and Autofill');
-    await eventually('approved batch committed to Ashby textarea', () => page(
-      `document.querySelector('#why-alchemi').value === ${JSON.stringify(motivationAnswer)}`));
-    await click('Undo Autofill');
-    await eventually('AI-only undo preserves the previous profile fill', () => page(
-      `document.querySelector('#why-alchemi').value === '' && document.querySelector('#candidate-email').value === 'fixture@example.test'`));
-    assert.equal(await page('document.querySelector("form").dataset.submissions'), '0');
-
-    // Intercept the external provider in this isolated worker before any request can leave Chrome.
-    const workerTarget = await eventually('ApplyPilot worker', async () => (await send('Target.getTargets')).targetInfos.find(
-      ({ type, url }) => type === 'service_worker' && url === 'chrome-extension://' + id + '/background.js'));
-    const { sessionId: worker } = await send('Target.attachToTarget', { targetId: workerTarget.targetId, flatten: true });
-    await evaluate(worker, `(() => {
-      const originalFetch = globalThis.fetch.bind(globalThis);
-      const originalContains = chrome.permissions.contains.bind(chrome.permissions);
-      chrome.permissions.contains = (query) => query.origins?.includes('https://api.openai.com/*') ? Promise.resolve(true) : originalContains(query);
-      globalThis.apiFixtureCalls = 0;
-      const responseGate = new Promise((resolve) => { globalThis.releaseApiFixture = resolve; });
-      globalThis.fetch = async (url, options) => {
-        if (url !== 'https://api.openai.com/v1/responses') return originalFetch(url, options);
-        const attempt = ++globalThis.apiFixtureCalls;
-        if (attempt === 1) return Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 });
-        if (attempt === 3) return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
-          globalThis.apiFixtureCancelled = true;
-          reject(options.signal.reason);
-        }, { once: true }));
-        const body = JSON.parse(options.body);
-        if (body.model !== 'gpt-5-mini' || body.store !== false || body.text.format.strict !== true ||
-          options.credentials !== 'omit' || options.headers.Authorization !== 'Bearer sk-synthetic_fixture_key_only') {
-          throw new Error('Unexpected test request');
-        }
-        const input = JSON.parse(body.input);
-        await responseGate;
-        const text = JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
-          answers: input.questions.map(({ questionId }) => ({ questionId, status: 'ready', answer: 'A verified fixture answer — café.' })) });
-        return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] });
-      };
-    })()`);
-    await ui(`(async () => {
-      const originalContains = chrome.permissions.contains.bind(chrome.permissions);
-      chrome.permissions.contains = query => query.origins?.includes('https://api.openai.com/*') ? Promise.resolve(true) : originalContains(query);
-      await chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OPENAI_API', model: 'gpt-5-mini' } });
-      await chrome.storage.session.set({ 'credentials.openai.session': 'sk-synthetic_fixture_key_only' });
-      const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
-      applicantProfiles.profiles[0].professional.linkedInUrl = 'https://jobs.ashbyhq.com/Fixture/apply';
-      await chrome.storage.local.set({ applicantProfiles });
-    })()`);
-    await alchemi();
-    await click('Autofill application');
-    await text('The OpenAI project has insufficient quota.');
-    assert.equal(await page('document.querySelector("#candidate-email").value'), 'fixture@example.test');
-    assert.equal(await page('document.querySelector("#candidate-linkedin").value'), '');
-    assert.equal(await page('document.querySelector("#why-alchemi").value'), '');
-    await click('Autofill application');
-    await text('Generating AI answers');
-    assert.equal(await ui('document.getElementById("execution-report").dataset.autofillPhase'), 'GENERATING_AI_ANSWERS');
-    assert.equal(await ui('Boolean(document.querySelector(\'button[aria-label="Import AI Answers"]\'))'), false);
-    await fixture('standard', knownOrigin, other);
-    await evaluate(worker, 'globalThis.releaseApiFixture()');
-    await eventually('API response stored while the application tab is inactive', () => ui(`(async () => {
-      const sessions = Object.values(await chrome.storage.session.get(null));
-      return sessions.some(session => session?.request?.preferences?.provider === 'OPENAI_API' && session.status === 'review-required');
-    })()`));
-    assert.equal(await evaluate(other, `[...document.querySelectorAll('textarea')].every(input => !input.value.includes('A verified fixture answer'))`), true);
-    await send('Page.bringToFront', {}, host);
-    await text('3 generated · 0 approved');
-    await click('Review Answers');
-    await click('Approve and Autofill');
-    await eventually('approved API batch committed to all three textareas', () => page(
-      `[...document.querySelectorAll('form textarea')].every(input => input.value === 'A verified fixture answer — café.')`));
-    await text('Autofill finished');
-    assert.deepEqual(await page('[...document.querySelectorAll("form textarea")].map(input => input.value)'),
-      Array(3).fill('A verified fixture answer — café.'));
-    await click('Undo Autofill');
-    await eventually('API generated answers restored', () => page('[...document.querySelectorAll("form textarea")].every(input => !input.value)'));
-    assert.equal(await page('document.querySelector("form").dataset.submissions'), '0');
-    assert.equal(await evaluate(worker, 'globalThis.apiFixtureCalls'), 2);
-    await alchemi();
-    await click('Autofill application');
-    await eventually('third API call started', () => evaluate(worker, 'globalThis.apiFixtureCalls === 3'));
-    await click('Cancel Generation');
-    await text('Request cancelled').catch(async (error) => {
-      const alerts = await ui(`[...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => node.textContent)`);
-      throw new Error(error.message + ': ' + JSON.stringify(alerts), { cause: error });
-    });
-    await eventually('worker cancelled the API request', () => evaluate(worker, 'globalThis.apiFixtureCancelled === true'));
-    assert.deepEqual(await page('[...document.querySelectorAll("form textarea")].map(input => input.value)'), ['', '', '']);
-    await fixture('codex-background');
-    await text('Ready to draft answers');
-    await click('Autofill application');
-    await eventually('OpenAI API automatically wrote the general-knowledge draft', () =>
-      page('document.getElementById("agent").value.includes("A verified fixture answer")'));
-    await text('AI answers verified');
-    assert.equal(await page('document.getElementById("optional").value'), '');
-    await click('Undo Autofill');
-    await eventually('automatic API draft undone', () => page('!document.getElementById("agent").value'));
-    await eventually('select an optional question for an individual API draft', () => ui(`(() => {
-      const field = [...document.querySelectorAll('article')].find(card => card.querySelector('h3')?.textContent === 'What is a database view?');
-      const button = [...(field?.querySelectorAll('button') ?? [])].find(button => button.textContent === 'Generate AI answer');
-      if (!button || button.disabled) return false;
-      button.click();
-      return true;
-    })()`));
-    await click('Draft this answer for review');
-    await text('Review required');
-    assert.equal(await page('document.getElementById("optional").value'), '');
-    await eventually('only the selected optional question was drafted for review', () => ui(`(async () =>
-      Object.values(await chrome.storage.session.get(null)).some(session => session?.status === 'review-required'
-        && session.request.questions.length === 1 && session.request.questions[0].originalQuestion === 'What is a database view?'
-        && session.reviewOnly === true))()`));
-    await ui(`(async () => {
-      await chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CHATGPT_ASSISTED' } });
-      await chrome.storage.session.remove('credentials.openai.session');
-      const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
-      applicantProfiles.profiles[0].professional.linkedInUrl = 'https://www.linkedin.com/in/ai-fixture';
-      await chrome.storage.local.set({ applicantProfiles });
-    })()`);
-    console.log('Chrome verified the Alchemi-style assisted and intercepted API batches, quota recovery, approved DOM writes, and undo.');
-
-    await fixture('textarea');
-    await eventually('React textarea exists', () => page('Boolean(document.querySelector("#phase8-controlled"))'));
-    await text('Autofill 3 fields');
-    await click('Settings');
-    await text('ChatGPT Assisted');
-    assert.equal(await ui('document.body.innerText.includes("Mock textarea answers")'), false);
-    await click('Autofill');
-    await text('Autofill 3 fields');
-    const localScan = await scan();
-    const questionId = (result, htmlId) => result.fields.find((field) => field.htmlId === htmlId)?.id;
-    const ids = Object.fromEntries(['native', 'controlled', 'offscreen', 'limited', 'sensitive', 'existing'].map((suffix) =>
-      [suffix, questionId(localScan, 'phase8-' + suffix)]));
-    const { requestId, questions, applicant, job } = await prepare();
-    assert.equal(applicant.summary, 'I maintain an internal test harness.');
-    assert.doesNotMatch(JSON.stringify(applicant), /fixture@example.test/);
-    assert.equal(job.description, 'Build test tools.');
-    assert.equal(questions.find((question) => question.questionId === ids.limited)?.constraints.maxlength, '35');
-    assert.ok(questions.some((question) => question.questionId === ids.native && question.question.length > 8000));
-    assert.ok(!questions.some((question) => question.questionId === ids.sensitive || question.questionId === ids.existing));
-
-    const nativeClipboard = env.APPLYPILOT_TEST_REAL_CLIPBOARD === '1';
-    if (nativeClipboard) await send('Emulation.setFocusEmulationEnabled', { enabled: true }, panel);
-    await ui(`(() => {
-      const write = navigator.clipboard.writeText.bind(navigator.clipboard);
-      Object.defineProperty(navigator.clipboard, 'writeText', { value: async (prompt) => {
-        if (${nativeClipboard}) await write(prompt);
-        window.copiedPrompt = prompt;
-      } });
-    })()`);
-    await click('Copy Prompt', { userGesture: nativeClipboard });
-    await text('Prompt copied.');
-    assert.equal(await ui('window.copiedPrompt'), await promptText());
-    if (nativeClipboard) await send('Emulation.setFocusEmulationEnabled', { enabled: false }, panel);
-    await click('Open ChatGPT');
-    await eventually('public ChatGPT tab', async () => (await send('Target.getTargets')).targetInfos.some(({ type, url }) =>
-      type === 'page' && new URL(url || 'about:blank').origin === 'https://chatgpt.com'));
-    await send('Page.bringToFront', {}, host);
-    await text('Waiting for a response');
-    await send('Page.reload', {}, panel);
-    await text('Waiting for a response');
-    await click('Preview Prompt');
-    assert.equal((await promptData()).requestId, requestId);
-    await click('Import AI Answers');
-    await paste(builtResponse('wrong-request', []));
-    await text('The request ID does not match this prompt.');
-    const ready = (questionId, answer) => ({ questionId, status: 'ready', answer });
-    const nativeAnswer = 'I maintain an internal test harness.';
-    const controlled = 'I reproduced the issue.\n\nI wrote a test to verify the fix.';
-    const offscreen = 'I keep a written checklist.';
-    await paste(['```json', builtResponse(requestId, [
-      ready(ids.offscreen, offscreen), ready(ids.controlled, controlled), ready(ids.native, nativeAnswer),
-      ready(ids.limited, 'This answer is intentionally longer than the form allows.'),
-      { questionId: ids.limited, status: 'ready', answer: 'A duplicate' },
-      { questionId: questionId(localScan, 'phase8-optional'), status: 'needs_information', answer: '', missingInformation: ['A relevant detail'] },
-    ]), '```'].join('\n'));
-    await text('This question appears more than once.');
-    await text('A relevant detail');
-    await text('Review required');
-    await text('Autofill 3 fields');
-    await click('Rescan');
-    await text('3 generated · 0 approved');
-    await click('Approve All Valid Answers');
-    await text('Autofill 6 fields');
-
-    const draft = `[...document.querySelectorAll('article')].find(row =>
-      row.querySelector('h3')?.textContent === 'Describe a technical challenge.')`;
-    const edited = 'I isolated the issue and wrote a regression test.';
-    await ui(`${draft}.querySelector('details').open = true`);
-    await ui(`${draft}.querySelector('textarea').id = 'edited-ai-fixture-answer'`);
-    await setText('#edited-ai-fixture-answer', edited);
-    await text('Autofill 5 fields');
-    await ui(`[...${draft}.querySelectorAll('button')].find(button => button.textContent === 'Approve answer').click()`);
-    await text('Autofill 6 fields');
-    await send('Page.reload', {}, panel);
-    await text('Autofill 6 fields');
-    await text('3 generated · 3 approved');
-    const trackedAi = await eventually('AI request and approval summaries', async () => (await applicationRows()).find((item) =>
-      item.title === 'Fixture Engineer' && item.answers.some((answer) =>
-        answer.requestId === requestId && answer.approved.length === 3))).catch(async (error) => {
-      const records = (await applicationRows()).map(({ identity, answers, events }) => ({
-        platform: identity.platform, answers: answers.map(({ requestId: id, generated, approved }) => ({ current: id === requestId, generated, approved: approved.length })),
-        events: events.map(({ type }) => type),
-      }));
-      throw new Error(error.message + ': ' + JSON.stringify(records), { cause: error });
-    });
-    assert.equal(trackedAi.answers.find((answer) => answer.requestId === requestId).generated, 3);
-    await fillThenUndo('local AI fixture', { '#phase8-first': 'Fixture', '#phase8-last': 'Applicant', '#phase8-email': 'fixture@example.test',
-      '#phase8-native': nativeAnswer, '#phase8-controlled': edited, '#phase8-offscreen': offscreen }, async () => {
-      await page('document.querySelector("#phase8-rerender").click()');
-      await eventually('React keeps approved AI text after rerender', () =>
-        page(`document.querySelector('#phase8-react-state').textContent === ${JSON.stringify(edited)} &&
-          document.querySelector('#phase8-controlled').value === ${JSON.stringify(edited)}`));
-      assert.equal(await page('document.querySelector("form").dataset.submissions'), '0');
-      assert.equal(await page('document.querySelector("#phase8-existing").value'), 'Entered on the website');
-    });
-    assert.equal(await page('document.querySelector("#phase8-react-state").textContent'), '');
-    await eventually('save an approved AI answer', () => ui(`(() => {
-      const row = ${draft};
-      const select = [...row?.querySelectorAll('select') ?? []].find((item) => item.querySelector('option[value="PROFILE_SPECIFIC"]'));
-      const save = [...row?.querySelectorAll('button') ?? []].find((button) => button.textContent === 'Save approved AI answer');
-      if (!select || !save || save.disabled) return false;
-      row.querySelector('details').open = true;
-      select.value = 'PROFILE_SPECIFIC';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    })()`));
-    await ui(`[...${draft}.querySelectorAll('button')].find((button) => button.textContent === 'Save approved AI answer').click()`);
-    await text('Answer saved to the active profile.');
-    await click('Regenerate Selected');
-    const regenerated = await promptData();
-    assert.notEqual(regenerated.requestId, requestId);
-    await click('Import AI Answers');
-    await paste(builtResponse(requestId, [ready(ids.native, nativeAnswer)]));
-    await text('The request ID does not match this prompt.');
-    await click('Cancel Generation');
-    await text('Request cancelled');
-    console.log('Chrome local fixture verified prompt copying, ChatGPT navigation, request restoration, validation, editing, mixed fill and undo.');
-
-    const examples = [
-      { site: 'Greenhouse', name: 'greenhouse-scan-contract', origin: greenhouseOrigin, question: 'project',
-        inputs: { '#first_name': 'Fixture', '#last_name': 'Applicant', '#email': 'fixture@example.test' } },
-      { site: 'Lever', name: null, origin: knownOrigin, question: 'comments',
-        inputs: { '#full-name': 'Fixture Applicant', '#email': 'fixture@example.test', '#linkedin': 'https://www.linkedin.com/in/ai-fixture' } },
-      { site: 'Ashby', name: 'ashby-fields', origin: ashbyOrigin, question: 'registered-agent',
-        inputs: { '#applicant-name': 'Fixture Applicant', '#applicant-email': 'fixture@example.test', '#applicant-linkedin': 'https://www.linkedin.com/in/ai-fixture' } },
-    ];
-    for (const { site, name, origin, question, inputs } of examples) {
-      if (name) await fixture(name, origin);
-      else await send('Page.navigate', { url: origin + leverPosting + '/apply' }, host);
-      await eventually(site + ' form', () => page(`Boolean(document.getElementById(${JSON.stringify(question)}))`));
-      const scanResult = await eventually(site + ' scan', async () => {
-        const current = (await command('latest')).state?.latest;
-        return current && questionId(current, question) && current;
-      });
-      const batch = await prepare();
-      assert.equal(batch.job.platform, site.toLowerCase());
-      if (site === 'Greenhouse') assert.equal(batch.job.companyDescription, 'Builds developer tools.');
-      await click('Import AI Answers');
-      const answer = site === 'Ashby' ? 'A registered agent receives legal documents for a business.' : nativeAnswer;
-      await paste(builtResponse(batch.requestId, [ready(questionId(scanResult, question), answer)]));
-      await text('Review required');
-      await click('Approve All Valid Answers');
-      await fillThenUndo(site, { ...inputs, ['#' + question]: answer });
-      console.log('Chrome ' + site + ' fixture verified approved AI and profile autofill, verification and undo.');
-    }
     await click('Profiles');
     const library = `document.querySelector('details[aria-label="Saved answer library"]')`;
     await eventually('saved answer library', () => ui(`(() => {
       const library = ${library};
       if (!library) return false;
       library.open = true;
-      return library.textContent.includes('Describe a technical challenge.');
+      return true;
     })()`)).catch(async (error) => {
       const controls = await ui(`({ selected: document.querySelector('[aria-current=page]')?.textContent,
         headings: [...document.querySelectorAll('h1,h2,summary,[role=alert]')].map((item) => item.textContent.slice(0, 160)).slice(0, 30),
@@ -1624,6 +1190,7 @@ async function run() {
       })()`));
       await text('Answer reviewed and enabled for future reuse.');
     };
+    await addAnswer('Describe a technical challenge.', edited);
     await addAnswer('What is a deadlock.', 'A circular wait prevents competing processes from continuing.');
     await addAnswer('Describe your React and TypeScript experience on frontend projects.', 'I wrote React components with TypeScript.');
     await addAnswer('Why do you want to work at our company?', 'I admire Fixture Labs and its product.', 'Fixture Labs');
@@ -1641,12 +1208,6 @@ async function run() {
     await text('Application detected');
     await text('Saved answer · Exact match');
     await text('Saved answer · Normalized match');
-    await click('Generate AI Answers');
-    const fallback = await promptData();
-    assert.ok(fallback.questions.some(({ question }) => question.includes('team frontend projects')));
-    assert.ok(!fallback.questions.some(({ question }) => /technical challenge|deadlock|Additional information/.test(question)));
-    assert.equal(fallback.applicant.savedAnswers, undefined);
-    await click('Cancel Generation');
     await eventually('select a similar match', () => ui(`(() => {
       const row = [...document.querySelectorAll('article')].find((item) => item.querySelector('h3')?.textContent.includes('team frontend projects'));
       const button = [...row?.querySelectorAll('button') ?? []].find((item) => item.textContent === 'Use saved answer');
@@ -1757,11 +1318,28 @@ async function run() {
     };
     let sessionId = await attachNative(target.targetId);
     const native = (expression) => evaluate(sessionId, expression);
+    if (ollamaConnectionTest) {
+      const reply = await native(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
+      assert.ok(reply && typeof reply.message === 'string', 'Native side panel received no Local AI status.');
+      await eventually('native Settings button', () => native(`(() => {
+        const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === 'Settings');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`));
+      await eventually('Local AI connection status shown in Settings', () => native(`[...document.querySelectorAll('[role="status"]')]
+        .some(node => node.textContent === ${JSON.stringify(reply.message)})`));
+      if (reply.message.includes('OLLAMA_ORIGINS')) {
+        assert.equal(await native(`document.body.innerText.includes('OLLAMA_ORIGINS=chrome-extension://' + chrome.runtime.id)`), true);
+      }
+      console.log('Native Local AI status:', JSON.stringify(reply));
+      return;
+    }
     const clickNative = (label) => native(`[...document.querySelectorAll('button:enabled')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
     const nativeValues = () => page(`['first_name', 'last_name', 'email'].map(id => document.getElementById(id).value)`);
     const nativeAnswers = ['Fixture', 'Applicant', 'native@example.test'];
     await eventually('native panel automatically proposes all three fields', () =>
-      native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill 3 fields'`));
+      native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill Application'`));
     assert.equal(await native(`document.querySelector('[aria-label="Advanced diagnostics"]').open`), false);
     for (const width of [320, 360, 400, 480, 600]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 520, deviceScaleFactor: 1, mobile: false }, sessionId);
@@ -1795,7 +1373,7 @@ async function run() {
           return original.apply(this, args);
         };
       })()`);
-      await clickNative('Autofill 3 fields');
+      await clickNative('Autofill Application');
       await eventually('specific content timeout', () => native(`[...document.querySelectorAll('button:enabled')].some(button => button.textContent === 'Recheck form')`), 100);
       assert.equal(await native(`document.querySelector('[aria-label="Autofill application"]:enabled')`), null);
       await native(`document.querySelector('[aria-label="Advanced diagnostics"]').open = true; true`);
@@ -1814,11 +1392,11 @@ async function run() {
       assert.deepEqual(await nativeValues(), ['', '', '']);
       await clickNative('Recheck form');
       await eventually('fresh analysis allows the three remaining writes', () =>
-        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill 3 fields'`));
+        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill Application'`));
     }
-    await clickNative('Autofill 3 fields');
+    await clickNative('Autofill Application');
     try {
-      await eventually('native panel verified autofill', () => native(`document.querySelector('#execution-report')?.textContent === 'Autofill finished'`));
+      await eventually('native panel verified autofill', () => native(`document.querySelector('#execution-report')?.textContent === 'Completed'`));
     } catch (error) {
       throw new Error(JSON.stringify({ outcome: await native(`document.querySelector('[aria-label="Autofill actions"]').innerText`),
         visibility: await page('document.visibilityState'), trace: transportTrace.slice(-22) }), { cause: error });
@@ -1849,16 +1427,16 @@ async function run() {
       const reopened = await findNative(target.targetId);
       sessionId = await attachNative(reopened.targetId);
       await eventually('reopened panel reconnects to existing document', () =>
-        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill 3 fields'`));
-      await clickNative('Autofill 3 fields');
-      await eventually('verified fill after extension reload', () => native(`document.querySelector('#execution-report')?.textContent === 'Autofill finished'`));
+        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill Application'`));
+      await clickNative('Autofill Application');
+      await eventually('verified fill after extension reload', () => native(`document.querySelector('#execution-report')?.textContent === 'Completed'`));
       assert.deepEqual(await nativeValues(), nativeAnswers);
       await send('Page.reload', {}, host);
       await eventually('new document automatically analyzed', () =>
-        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill 3 fields'`));
+        native(`document.querySelector('[aria-label="Autofill application"]:enabled')?.textContent === 'Autofill Application'`));
       assert.deepEqual(await nativeValues(), ['', '', '']);
-      await clickNative('Autofill 3 fields');
-      await eventually('verified fill after website reload', () => native(`document.querySelector('#execution-report')?.textContent === 'Autofill finished'`));
+      await clickNative('Autofill Application');
+      await eventually('verified fill after website reload', () => native(`document.querySelector('#execution-report')?.textContent === 'Completed'`));
       assert.deepEqual(await nativeValues(), nativeAnswers);
       console.log('Native Chrome panel passed timeout recovery, extension reload, panel reopening, and website reload.', nativeAnswers);
     }
@@ -2184,34 +1762,10 @@ async function run() {
   await proposal('Name', 'Fixture Alpha Candidate');
   await eventually('invalid LinkedIn proposal', () => card('LinkedIn Profile',
     '(card) => card.textContent.includes("This points to a job application") && !card.textContent.includes("Include in autofill")'));
-  await eventually('Ashby autofill count matches selected fields and excludes optional AI drafts', () => ui(`
-    document.querySelector('[aria-label="Autofill summary"]')?.textContent === 'Detected6Selected to fill2Filled0Required AI drafts1'
-      && document.querySelector('button[aria-label="Autofill application"]')?.textContent === 'Autofill 2 fields'
+  await eventually('Ashby excludes optional AI drafts', () => ui(`
+    document.querySelector('[aria-label="Autofill summary"]')?.textContent === 'Detected6Filled0Required AI questions1'
+      && !document.querySelector('button[aria-label="Autofill application"]')?.disabled
   `));
-  await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CODEX_LOCAL' } })`);
-  await text('Pair the Codex bridge in Settings');
-  await eventually('optional Ashby question opens the Codex draft controls', () => card('Describe a project you delivered.', `card => {
-    const button = [...card.querySelectorAll('button')].find(button => button.textContent === 'Generate AI answer');
-    if (!button || button.disabled) return false;
-    button.click();
-    return true;
-  }`));
-  await eventually('optional draft waits for Codex pairing', () => ui(`
-    [...document.querySelectorAll('button')].some(button => button.textContent === 'Draft this answer for review' && button.disabled)
-  `));
-  await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'CHATGPT_ASSISTED' } })`);
-  await eventually('ChatGPT provider restored', () => ui(`
-    document.querySelector('[aria-labelledby="ai-answers-heading"] span')?.textContent === 'ChatGPT'
-  `));
-  await click('Autofill application');
-  await text('Waiting for ChatGPT transfer');
-  const ashbyPrompt = await eventually('Ashby batch prompt', readPrompt);
-  assert.deepEqual(JSON.parse(ashbyPrompt.slice(ashbyPrompt.indexOf('\n\n{') + 2)).questions.map(({ question }) => question),
-    ['What is a registered agent and why is it important?']);
-  assert.deepEqual(await page(`['#applicant-name','#applicant-email','#applicant-linkedin'].map(id => document.querySelector(id).value)`),
-    ['Fixture Alpha Candidate', 'candidate@example.test', '']);
-  await click('Undo Autofill');
-  await eventually('profile values restored', () => page('!document.querySelector("#applicant-name").value && !document.querySelector("#applicant-email").value'));
   const registeredAgent = 'What is a registered agent and why is it important?';
   const goodAnswer = 'A registered agent receives legal documents. This gives the business a reliable point of contact.';
   await changeAnswer(registeredAgent, 'First sentence. Second sentence. Third sentence.');
@@ -2512,7 +2066,7 @@ async function run() {
     });
     await eventually('in-progress operation counts', () => ui(`(() => {
       const progress = document.querySelector('progress[aria-label="Autofill progress"]');
-      return document.querySelector('#execution-report')?.textContent === 'Autofill in progress' &&
+      return document.querySelector('#execution-report')?.dataset.executionStatus === 'RUNNING' &&
         progress && progress.value > 0 && progress.value < progress.max;
     })()`));
     if (mode === 'stop') {
@@ -2528,13 +2082,13 @@ async function run() {
       await page('history.pushState({}, "", "?relocated=1")');
       await eventually('navigation creates a fresh scan and clears the prior panel report', async () => {
         const current = (await command('latest')).state;
-        return current?.pageId !== oldPageId && current?.latest && await ui('!document.querySelector("#execution-report")');
+        return current?.pageId !== oldPageId && current?.latest && await ui('!document.querySelector("#execution-report")?.dataset.executionStatus');
       });
       await analyzed();
     } else {
       await send('Page.bringToFront', {}, other);
       await eventually('other tab has its own automatic preview', () =>
-        ui('!document.querySelector("#execution-report") && Boolean(document.querySelector(\'[aria-label="Autofill summary"]\'))'));
+        ui('!document.querySelector("#execution-report")?.dataset.executionStatus && Boolean(document.querySelector(\'[aria-label="Autofill summary"]\'))'));
       assert.deepEqual(await otherValues(), untouched);
       assert.equal(await evaluate(other, 'fixtureEvents.submitted'), 0);
       await send('Page.bringToFront', {}, host);
@@ -2575,7 +2129,7 @@ async function run() {
     await analyzed();
     await proposal('First name', 'Fixture Beta');
     await click('Autofill application');
-    await eventually('autofill benchmark ' + count, () => ui('document.querySelector("#execution-report")?.textContent === "Autofill finished"'), 250);
+    await eventually('autofill benchmark ' + count, () => ui('document.querySelector("#execution-report")?.textContent === "Completed"'), 250);
     assert.equal(await page('[...document.querySelectorAll("input")].filter(input => input.value.length > 0).length'), count);
     await click('Undo Autofill');
     await eventually('undo benchmark ' + count, () => ui('document.querySelector("#execution-report")?.textContent === "Undo finished"'), 250);
@@ -2659,7 +2213,7 @@ async function run() {
   assert.equal(greenhouseStats.execution.verificationFailures, 1);
   await page('greenhouseFixture.rejectEmail = false');
   await click('Retry failed fields');
-  await eventually('Greenhouse retry completes', () => ui('document.querySelector("#execution-report")?.textContent === "Autofill finished"'));
+  await eventually('Greenhouse retry completes', () => ui('document.querySelector("#execution-report")?.dataset.executionStatus === "COMPLETED"'));
   assert.equal(await page('document.querySelector("#email").value'), 'candidate@example.test');
   await eventually('readiness shows required empty state', () => ui(`(() => {
     const details = document.querySelector('[aria-label="Application readiness"] details');

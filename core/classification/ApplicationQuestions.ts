@@ -6,6 +6,8 @@ import { referenceContext } from './AliasRegistry';
 import { isMultiline, questionCategory } from './FreeText';
 import { normalizeText } from './TextNormalizer';
 import { traceScan } from '../../lib/messaging/ScanTrace';
+import { protectedQuestion } from './SavedAnswerContext';
+import { questionBlocksAI } from './ApplicationAIPolicy';
 
 export const questionId = (fieldId: string) => fieldId;
 export const applicationId = (scan: ScanResult, pageId: string) => JSON.stringify([
@@ -21,10 +23,11 @@ export function questionText(field: ScannedField) {
 export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
   const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
   return isMultiline(field) && field.visible && field.interactable && !field.disabled && !field.readOnly &&
-    field.hasValue === false && !field.invalid && !field.adapter?.invalid && !manualOnly(field) &&
+    field.hasValue === false && !field.invalid && !field.adapter?.invalid && !manualOnly(field) && !questionBlocksAI(field) &&
     !entry?.original.sensitive && !entry?.classification.sensitive &&
     entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&
-    !referenceContext.test(text) && !/\b(eligibility|work authori[sz]ation|sponsor(?:ship)?|visa|work permit|medical (?:history|condition)|health condition|criminal|salary|compensation|date of birth|years? (?:old|of age)|email address|phone number|(?:home|street|mailing) address|postal code|first name|last name|full name|permission|signature|identification|disclose|disclosure)\b/.test(text) &&
+    !protectedQuestion(text) && !referenceContext.test(text) &&
+    !/\b(salary|compensation|email address|phone number|(?:street|mailing) address|postal code|first name|last name|full name|permission|signature|disclose|(?:verify|confirm) (?:your )?identity|(?:i|you) (?:agree|declare|attest))\b/.test(text) &&
     field.labelSource !== 'unknown' && field.labelSource !== 'attribute' && Boolean(questionText(field));
 }
 

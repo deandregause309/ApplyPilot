@@ -319,6 +319,39 @@ describe('applicant name and professional link resolution', () => {
 });
 
 describe('application textarea answers', () => {
+  it('honors a whole-application AI restriction and preserves manual answers', () => {
+    const question = field('What is your go-to Linux distribution? (While we love AI and use it frequently here please do not use AI for any part of your application).',
+      'textarea', null, { required: true });
+    const other = field('Describe a project.', 'textarea', null, { required: true });
+    const profile = applicant();
+    const normal = { tabId: 2, pageId: 'document', profile, scan: scan([other]) };
+    const request = prepareGeneration(normal, [other.id])!;
+    const reply = JSON.stringify({ schemaVersion: 1, requestId: request.requestId,
+      answers: [{ questionId: other.id, status: 'ready', answer: 'I built a fixture.' }] });
+    const generated = chatGpt.importResponse(reply, request, normal);
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) return;
+    const restricted = { ...normal, scan: scan([other, question]) };
+    expect(requiredGenerationQuestions(restricted)).toEqual([]);
+    expect(prepareGeneration(restricted, [other.id])).toBeNull();
+    expect(chatGpt.importResponse(reply, request, restricted)).toMatchObject({ ok: false, error: { code: 'stale-scope' } });
+    expect(entry(build([other, question], { ...restricted, documentId: 'document', overrides: {
+      [other.id]: { ...generated.value.overrides[other.id], review: 'approved' },
+    } })).source).toBe('unresolved');
+    expect(entry(build([other, question], { ...restricted, documentId: 'document', overrides: {
+      [other.id]: { answer: 'My own answer.', review: 'approved' },
+    } }))).toMatchObject({ source: 'override', status: 'READY' });
+  });
+
+  it('keeps a question-only AI restriction scoped to its question', () => {
+    const restricted = field('Describe a project.', 'textarea', null, { required: true, instructions: 'Please don’t use ChatGPT for this question.' });
+    const other = field('What is a package manager?', 'textarea', null, {
+      required: true, instructions: 'We do not use AI to review your application.',
+    });
+    const current = { tabId: 2, pageId: 'document', profile: applicant(), scan: scan([restricted, other]) };
+    expect(requiredGenerationQuestions(current).map(({ id }) => id)).toEqual([other.id]);
+  });
+
   it('collects only unanswered, required multiline controls for application autofill', () => {
     const required = field('Describe a project.', 'textarea', null, { required: true });
     const editable = field('Required comment', 'editable', null, { required: true, multiline: true, tagName: 'div', role: 'textbox' });
@@ -328,6 +361,10 @@ describe('application textarea answers', () => {
       field('Interview time', 'select', null, { required: true }),
       field('Describe a second project.', 'textarea', null, { required: true, hasValue: true }),
       field('Disability status', 'textarea', null, { required: true }),
+      field('Certify that the information is accurate.', 'textarea', null, { required: true }),
+      field('Are you authorized to work?', 'textarea', null, { required: true }),
+      field('Verify your identity.', 'textarea', null, { required: true }),
+      field('Why engineering?', 'textarea', null, { required: true, readOnly: true }),
     ]) };
     expect(requiredGenerationQuestions(current)).toMatchObject([{ fieldId: required.id, required: true }, { fieldId: editable.id, required: true }]);
   });
@@ -453,6 +490,13 @@ describe('application textarea answers', () => {
     }
     expect(parseGenerationResponse(response([{ ...first, answer: 'this is too many words today' }]), request, current))
       .toMatchObject({ ok: false, error: { code: 'invalid-answer' } });
+    const local = { id: 'OLLAMA_LOCAL', allowChangedQuestions: true };
+    expect(parseGenerationResponse(response([second, { ...first, missingInformation: [] }]), request, current, local))
+      .toMatchObject({ ok: true, value: { response: { answers: [second, first] }, issues: [],
+        overrides: { [project.id]: { proposal: { provider: { id: 'OLLAMA_LOCAL' } } } } } });
+    expect(parseGenerationResponse(response([second, { ...first, missingInformation: ['Missing fact'] }]), request, current, local))
+      .toMatchObject({ ok: true, value: { response: { answers: [second] }, overrides: {},
+        issues: [{ code: 'invalid-response', questionId: project.id }] } });
     const partial = chatGpt.importResponse(['```json', response([second, first, { ...first, questionId: sensitive.id }]), '```'].join('\n'), request, current);
     expect(partial).toMatchObject({ ok: true, value: { overrides: { [project.id]: { source: 'ai-generated', proposal: {
       requestId: request.requestId, questionId: project.id, fieldId: project.id, provider: { id: 'ChatGPT' },
