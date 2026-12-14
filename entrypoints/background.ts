@@ -17,6 +17,12 @@ import { isGenerationCommand, routeGeneration, stopGenerationForTab } from '../l
 import { installBackgroundAIRecovery } from '../lib/messaging/background-ai';
 import { checkOllama } from '../core/ai/Ollama';
 import { defaultGenerationPreferences } from '../models/ai';
+import { isResumeCapture } from '../lib/messaging/application-resume';
+import { routeResumeCapture } from '../lib/messaging/resume-capture-routing';
+import { removeApplicationResumes, removeOtherPageResumes, watchResumeReplacements } from '../lib/storage/application-resumes';
+import { normalizeApplicationUrl } from '../core/applications/identity';
+import { documentRepository, readDocumentPreferences } from '../lib/storage/documents';
+import { clearResumeAnalysis } from '../lib/messaging/resume-analysis';
 
 export default defineBackground({
   type: 'module',
@@ -24,6 +30,15 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
+    documentRepository.subscribe(() => { void clearResumeAnalysis().catch(() => {}); });
+    watchResumeReplacements((tabId, attachmentChanged, fallbackChanged) => {
+      void clearResumeAnalysis(tabId).catch(() => {});
+      void Promise.all([readDocumentPreferences(), readGenerationPreferences()]).then(([documents, ai]) => {
+        if (ai.includeResume && documents.resumeContext && (fallbackChanged || attachmentChanged && documents.attachedResumeContext)) {
+          stopGenerationForTab(tabId);
+        }
+      }).catch(() => {});
+    });
     void migrateGenerationPreferences().catch(() => {});
 
     void mappingRepository.migrateRetiredPreferences().catch(() => {});
@@ -37,14 +52,22 @@ export default defineBackground({
     }).catch(() => {});
     browser.tabs.onRemoved.addListener((tabId) => {
       stopGenerationForTab(tabId);
+      void clearResumeAnalysis(tabId).catch(() => {});
       void removeGenerationSessions(tabId).catch(() => {});
       void removeObservation(tabId).catch(() => {});
+      void removeApplicationResumes(tabId).catch(() => {});
     });
     browser.tabs.onUpdated.addListener((tabId, change) => {
       if (change.status === 'loading' || change.url) stopGenerationForTab(tabId);
+      const pageUrl = normalizeApplicationUrl(change.url);
+      if (pageUrl) void removeOtherPageResumes(tabId, pageUrl).catch(() => {});
     });
 
     browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+      if (isResumeCapture(message)) {
+        void routeResumeCapture(message, sender).then(sendResponse, () => sendResponse(false));
+        return true;
+      }
       if (receiveAttachmentTarget(message, sender)) { sendResponse(true); return; }
       if (isObservation(message)) {
         void routeObservation(message, sender).then(sendResponse, () => sendResponse(false));

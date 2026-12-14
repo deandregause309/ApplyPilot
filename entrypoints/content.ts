@@ -9,6 +9,8 @@ import { traceExecution } from '../lib/messaging/ExecutionTrace';
 import { traceScan } from '../lib/messaging/ScanTrace';
 import { observeApplications } from '../lib/applications/observation';
 import { normalizeApplicationUrl } from '../core/applications/identity';
+import { observeResume } from '../lib/messaging/observe-resume';
+import { createPostingContext } from '../core/ats/PostingContext';
 
 export default defineContentScript({
   matches: [
@@ -29,6 +31,8 @@ export default defineContentScript({
       void browser.runtime.sendMessage(update).catch(() => { /* The side panel may be closed. */ });
     }, tracking.report);
     world.applyPilotScanner = session;
+    const resumes = observeResume(document, session.resumeSnapshot);
+    const postingContext = createPostingContext(document);
     const onMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (
       message: unknown,
       sender,
@@ -46,7 +50,14 @@ export default defineContentScript({
         traceScan('content-serialize-response', { type: response.type, requestId: response.requestId, frameId: 0,
           pageId: response.pageId, scanId: response.latest?.id, fieldCount: response.latest?.counts.total,
           code: response.issue ?? undefined, durationMs: performance.now() - start });
-        sendResponse({ ...response, pageUrl: normalizeApplicationUrl(document.URL) });
+        const pageUrl = normalizeApplicationUrl(document.URL);
+        const refresh = !response.issue && (message.action === 'scan' || message.action === 'automatic' && message.enabled);
+        const snapshot = refresh ? session.resumeSnapshot(false) : null;
+        const latest = response.latest;
+        void Promise.all([snapshot && resumes.scan(snapshot).catch(() => {}), latest && postingContext(latest, refresh)])
+          .then(([, enriched]) => sendResponse({ ...response, latest: enriched ?? latest, pageUrl }),
+            () => sendResponse({ ...response, pageUrl }));
+        return true;
       }
       else if (isExecutionCommand(message)) {
         let stage: ExecutionStage = 'CONTENT_RECEIVED';
@@ -79,6 +90,7 @@ export default defineContentScript({
         if (browser.runtime.id) browser.runtime.onMessage.removeListener(onMessage);
       } finally {
         tracking.dispose();
+        resumes.dispose();
         session.dispose();
         if (world.applyPilotScanner === session) delete world.applyPilotScanner;
       }

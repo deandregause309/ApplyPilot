@@ -5,11 +5,15 @@ import { downloadDocument, extractionLabel } from './DocumentPanel';
 import { inputClass, secondaryButton } from '../profiles/controls';
 import type { DocumentsState } from './use-documents';
 
-export function ActiveDocumentSelector({ profileId, state, disabled }: { profileId: string; state: DocumentsState; disabled: boolean }) {
+export function ActiveDocumentSelector({ profileId, state, disabled }: {
+  profileId: string; state: DocumentsState; disabled: boolean;
+}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const { snapshot, preferences } = state;
-  if (!snapshot.documents.some((item) => item.profileId === profileId)) return null;
+  if (!snapshot.documents.some((item) => item.profileId === profileId)) {
+    return <p className="mb-2 text-xs text-slate-700">Active resume · {state.loaded ? 'None selected' : 'Loading…'}</p>;
+  }
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -21,7 +25,7 @@ export function ActiveDocumentSelector({ profileId, state, disabled }: { profile
     <legend className="px-1 font-medium">Active documents</legend>
     {documentCategories.map((category) => {
       const options = snapshot.documents.filter((item) => item.profileId === profileId && item.category === category);
-      if (!options.length) return null;
+      if (!options.length) return category === 'RESUME' ? <p key={category} className="text-xs text-slate-700">Active resume · None selected</p> : null;
       const active = activeDocument(snapshot, profileId, category);
       const resume = category === 'RESUME';
       return <div key={category}>
@@ -35,9 +39,7 @@ export function ActiveDocumentSelector({ profileId, state, disabled }: { profile
           </select>
         </label>
         {active && <div className="mt-1 flex flex-wrap items-center gap-2">
-          <p className="text-xs text-slate-700">{extractionLabel[active.extraction.status]} · AI context {
-            (resume ? preferences.resumeContext : preferences.coverLetterContext) &&
-            (active.extraction.correctedText ?? active.extraction.originalText) ? 'enabled' : 'off'} · {(
+          <p className="text-xs text-slate-700">{extractionLabel[active.extraction.status]} · {(
             resume ? preferences.attachResume : preferences.attachCoverLetter) ? 'Attachment enabled for compatible fields' : 'Manual attachment'}</p>
           <button type="button" className={secondaryButton} onClick={() => void run(() => downloadDocument(active.id))}>Download original</button>
         </div>}

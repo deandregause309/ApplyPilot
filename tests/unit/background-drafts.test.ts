@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { canFillBackgroundDraft } from '../../core/ai/BackgroundDraftPolicy';
+import { generalKnowledgeQuestion, missingIncidentFacts, supportsRequestedExperience, unsupportedEmployer, usesApplicantVoice } from '../../core/ai/BackgroundDraftPolicy';
 import { codexBridge } from '../../core/ai/CodexLocal';
 import { decodeGenerationPreferences } from '../../lib/storage/ai';
 
@@ -18,14 +18,36 @@ describe('automatic local AI drafts', () => {
     });
   });
 
-  it('can fill a general definition without making an applicant claim', () => {
-    expect(canFillBackgroundDraft(definition, 'A registered agent receives official notices for a business.')).toBe(true);
+  it('recognizes a general definition without an applicant claim', () => {
+    expect(generalKnowledgeQuestion(definition)).toBe(true);
+    expect(usesApplicantVoice('A registered agent receives official notices for a business.')).toBe(false);
   });
 
-  it('routes applicant claims and unfamiliar question types to review', () => {
-    expect(canFillBackgroundDraft(definition, 'The applicant has extensive compliance experience.')).toBe(false);
-    expect(canFillBackgroundDraft({ ...definition, originalQuestion: 'What is your experience?' }, 'Five years.')).toBe(false);
-    expect(canFillBackgroundDraft({ ...definition, category: 'Project experience' }, 'The project launched.')).toBe(false);
+  it('distinguishes questions and answers that reference the applicant', () => {
+    expect(usesApplicantVoice('The applicant has extensive compliance experience.')).toBe(true);
+    expect(generalKnowledgeQuestion({ ...definition, originalQuestion: 'What is your experience?' })).toBe(false);
+    expect(generalKnowledgeQuestion({ ...definition, category: 'Project experience' })).toBe(false);
+  });
+
+  it('keeps a prior role’s dates from counting toward a different technology', () => {
+    const question = 'Describe your 3+ years of professional Go experience.';
+    expect(supportsRequestedExperience(question, ['React Engineer (2019–2024)\n\n2025–2026: Go migration'])).toBe(false);
+    expect(supportsRequestedExperience(question, ['Delivered a React dashboard from 2019 to 2024.\n\nGo prototype'])).toBe(false);
+    expect(supportsRequestedExperience(question, ['Backend Engineer (2019–2024)\n\nDelivered a production Go service.'])).toBe(false);
+    expect(supportsRequestedExperience(question, ['From 2019 to 2024 I maintained a production Go service.'])).toBe(true);
+  });
+
+  it('rejects an employer absent from the cited evidence', () => {
+    expect(unsupportedEmployer('At Example Technologies, I led a review.', ['At Harborline Systems I led a review.'])).toBe(true);
+    expect(unsupportedEmployer('At Harborline Systems I led a review.', ['At Harborline Systems I led a review.'])).toBe(false);
+  });
+
+  it('asks for a documented incident, cause and fix instead of extrapolating from generic experience', () => {
+    const question = 'Tell us about an incident you led the review for. What was the root cause, and what systemic fix came out of it?';
+    expect(missingIncidentFacts(question, ['Maintained deployment pipelines.'])).toMatch(/incident whose review you led/);
+    expect(missingIncidentFacts(question, ['Led an outage review.'])).toMatch(/root cause/);
+    expect(missingIncidentFacts(question, ['Led an outage review caused by a retry loop.'])).toMatch(/systemic fix/);
+    expect(missingIncidentFacts(question, ['Led an outage review. The root cause was an unbounded retry loop. Fixed it by capping retries.'])).toBeUndefined();
   });
 });
 

@@ -29,6 +29,7 @@ interface PlanInputs {
   mappings: ApprovedMapping[];
   documents?: Parameters<typeof resolveAnswer>[0]['documents'] & { loaded?: boolean };
   documentRevision?: string;
+  savedResumeContext?: string;
 }
 
 interface ReviewInputs {
@@ -87,7 +88,7 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
   });
 }
 
-function assemblePlan({ scan, tabId, documentId, profile, settings, documents, documentRevision }: PlanInputs,
+function assemblePlan({ scan, tabId, documentId, profile, settings, documents, documentRevision, savedResumeContext }: PlanInputs,
   classified: { field: ScannedField; original: Classification }[], classificationMs: number,
   { overrides = {}, bindings = {} }: ReviewInputs): AutofillPlan {
   const scope = planScope(scan, tabId, documentId, profile);
@@ -99,7 +100,7 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
     preferences: settings.savedAnswers ?? defaultSavedAnswerPreferences,
     profileContext: profileAnswerContext(profile),
     resumeContext: documents?.loaded === false ? undefined :
-      resumeAnswerContext(documents && activeDocument(documents.snapshot, profile.id, 'RESUME')),
+      savedResumeContext ?? resumeAnswerContext(documents && activeDocument(documents.snapshot, profile.id, 'RESUME')),
   } : undefined;
   const entries = classified.map(({ field, original }) => {
     const blocksAI = aiBlocked || questionBlocksAI(field);

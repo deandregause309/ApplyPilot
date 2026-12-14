@@ -141,7 +141,8 @@ export const documentRepository = {
 
 export async function readDocumentPreferences(): Promise<DocumentPreferences> {
   const raw = (await browser.storage.local.get(preferencesKey))[preferencesKey] as Partial<DocumentPreferences> | undefined;
-  return { resumeContext: raw?.resumeContext === true, coverLetterContext: raw?.coverLetterContext === true,
+  return { resumeContext: raw?.resumeContext === true, attachedResumeContext: raw?.attachedResumeContext === true,
+    coverLetterContext: raw?.coverLetterContext === true,
     attachResume: raw?.attachResume === true, attachCoverLetter: raw?.attachCoverLetter === true,
     protectExisting: raw?.protectExisting !== false,
     maxMiB: Number.isInteger(raw?.maxMiB) && raw!.maxMiB! >= 1 && raw!.maxMiB! <= 20 ? raw!.maxMiB! : defaultDocumentPreferences.maxMiB,

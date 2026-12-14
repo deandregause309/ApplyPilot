@@ -16,14 +16,19 @@ import { defaultAnalysisSettings, type AutofillPlan } from '../../models/classif
 import { fieldTypes, type FieldType, type ScannedField } from '../../models/field';
 import { emptyEducation, emptyEmployment, emptyProfile, emptySavedAnswer, type ApplicantProfile } from '../../models/profile';
 import { scanSchemaVersion, type ScanResult } from '../../models/scanner';
-import { buildBatchPrompt, generationQuestions, matchesGenerationScope, parseGenerationResponse, prepareGeneration, requiredGenerationQuestions } from '../../core/ai/AnswerGeneration';
+import { autofillGenerationQuestions, buildBatchPrompt, generationQuestions, matchesGenerationScope, parseGenerationResponse, prepareGeneration } from '../../core/ai/AnswerGeneration';
 import { chatGpt } from '../../core/ai/ChatGPT';
 import { recordImport, startGeneration } from '../../core/ai/GenerationSession';
+import { applicantEvidence, relevantApplicantEvidence } from '../../core/ai/ApplicantContext';
+import { ollamaChatRequest } from '../../core/ai/Ollama';
 import { removeLegacyDrafts } from '../../lib/storage/answer-draft-migration';
 import { collectApplicationQuestions } from '../../core/classification/ApplicationQuestions';
 import { approvedOperation } from '../../core/execution/Preflight';
 import { mapProfileField } from '../../core/classification/ProfileFieldMapper';
 import { professionalUrlWarning } from '../../core/classification/ProfessionalUrl';
+import type { ApplicantDocument } from '../../models/document';
+import { buildJobContext, enrichJobMetadata } from '../../core/ats/JobContext';
+import { postingOverviewUrl } from '../../core/ats/PostingContext';
 
 const context: ClassificationContext = { origin: 'https://careers.example.invalid', platform: 'generic', mappings: [], settings: defaultAnalysisSettings };
 const today = new Date().toISOString();
@@ -61,6 +66,31 @@ function applicant(): ApplicantProfile {
 }
 const build = (fields: ScannedField[], extra: Partial<Parameters<typeof buildAutofillPlan>[0]> = {}) =>
   buildAutofillPlan({ scan: scan(fields), tabId: 2, documentId: 'document', profile: applicant(), settings: defaultAnalysisSettings, mappings: [], ...extra });
+
+it('extracts structured posting sections, prefers detected job text, and scopes a manual description', () => {
+  const { document } = parseHTML(`<script type="application/ld+json">${JSON.stringify({
+    '@type': 'JobPosting', title: 'Platform Engineer', hiringOrganization: { name: 'Fixture Employer' },
+    description: '<h2>Responsibilities</h2><p>Build platform tooling.</p><h2>Required qualifications</h2><p>Terraform.</p>',
+  })}</script>`);
+  const posting = enrichJobMetadata(document, 'ashby');
+  const fallback = 'Manually added role description.';
+  expect(buildJobContext(scan([], posting), fallback)).toMatchObject({ title: 'Platform Engineer', company: 'Fixture Employer',
+    responsibilities: 'Build platform tooling.', requiredQualifications: 'Terraform.' });
+  const application = { scan: scan([field('What have you automated?', 'textarea')]), tabId: 2, pageId: 'page', profile: applicant(),
+    manualJobDescription: fallback };
+  const questions = generationQuestions(application);
+  const request = prepareGeneration(application, questions.map(({ id }) => id))!;
+  expect(request.job.description).toBe(fallback);
+  expect(matchesGenerationScope(request, { ...application, manualJobDescription: 'Different job information.' })).toBe(false);
+});
+
+it('resolves the ATS overview without accepting a cross-origin generic link', () => {
+  const { document } = parseHTML('<a href="https://elsewhere.example/job">Job description</a>');
+  Object.defineProperty(document, 'URL', { configurable: true, value: 'https://jobs.ashbyhq.com/team/f9e550c5-3cc3-4fa5-898b-fc029127eaa4/application' });
+  expect(postingOverviewUrl(document, scan([]))).toBe('https://jobs.ashbyhq.com/team/f9e550c5-3cc3-4fa5-898b-fc029127eaa4');
+  Object.defineProperty(document, 'URL', { value: 'https://careers.example.invalid/apply' });
+  expect(postingOverviewUrl(document, scan([]))).toBeUndefined();
+});
 function entry(plan: AutofillPlan) {
   if (!plan.entries[0]) throw new Error('The fixture must contain a plan entry.');
   return plan.entries[0];
@@ -332,7 +362,7 @@ describe('application textarea answers', () => {
     expect(generated.ok).toBe(true);
     if (!generated.ok) return;
     const restricted = { ...normal, scan: scan([other, question]) };
-    expect(requiredGenerationQuestions(restricted)).toEqual([]);
+    expect(autofillGenerationQuestions(restricted, 'ALL_TEXTAREAS')).toEqual([]);
     expect(prepareGeneration(restricted, [other.id])).toBeNull();
     expect(chatGpt.importResponse(reply, request, restricted)).toMatchObject({ ok: false, error: { code: 'stale-scope' } });
     expect(entry(build([other, question], { ...restricted, documentId: 'document', overrides: {
@@ -349,14 +379,15 @@ describe('application textarea answers', () => {
       required: true, instructions: 'We do not use AI to review your application.',
     });
     const current = { tabId: 2, pageId: 'document', profile: applicant(), scan: scan([restricted, other]) };
-    expect(requiredGenerationQuestions(current).map(({ id }) => id)).toEqual([other.id]);
+    expect(autofillGenerationQuestions(current, 'ALL_TEXTAREAS').map(({ id }) => id)).toEqual([other.id]);
   });
 
-  it('collects only unanswered, required multiline controls for application autofill', () => {
+  it('prioritizes eligible required questions and includes optional questions only in all-textareas mode', () => {
     const required = field('Describe a project.', 'textarea', null, { required: true });
+    const optional = field('Optional comment', 'textarea', null, { required: false });
     const editable = field('Required comment', 'editable', null, { required: true, multiline: true, tagName: 'div', role: 'textbox' });
     const current = { tabId: 2, pageId: 'document', profile: applicant(), scan: scan([
-      required, field('Optional comment', 'textarea', null, { required: false }),
+      optional, required,
       editable,
       field('Interview time', 'select', null, { required: true }),
       field('Describe a second project.', 'textarea', null, { required: true, hasValue: true }),
@@ -365,8 +396,16 @@ describe('application textarea answers', () => {
       field('Are you authorized to work?', 'textarea', null, { required: true }),
       field('Verify your identity.', 'textarea', null, { required: true }),
       field('Why engineering?', 'textarea', null, { required: true, readOnly: true }),
+      field('Hidden prompt', 'textarea', null, { visible: false }),
+      field('Disabled prompt', 'textarea', null, { disabled: true }),
+      field('Consent to share this information.', 'textarea', null, { required: false }),
     ]) };
-    expect(requiredGenerationQuestions(current)).toMatchObject([{ fieldId: required.id, required: true }, { fieldId: editable.id, required: true }]);
+    const requiredQuestions = [{ fieldId: required.id, required: true }, { fieldId: editable.id, required: true }];
+    expect(autofillGenerationQuestions(current, 'REQUIRED_ONLY')).toMatchObject(requiredQuestions);
+    expect(autofillGenerationQuestions(current, 'ALL_TEXTAREAS')).toMatchObject([...requiredQuestions, { fieldId: optional.id, required: false }]);
+    const populated = { ...current, scan: scan([{ ...required, hasValue: true }, optional]) };
+    expect(autofillGenerationQuestions(populated, 'ALL_TEXTAREAS').map(({ id }) => id)).toEqual([optional.id]);
+    expect(autofillGenerationQuestions(populated, 'REQUIRED_ONLY')).toEqual([]);
   });
 
   it('enforces an explicit sentence limit before approval and preserves the instructions for prompts', () => {
@@ -382,6 +421,35 @@ describe('application textarea answers', () => {
     expect(entry(build([custom], { overrides: { [custom.id]: approved } })).status).toBe('READY');
   });
 
+  it('uses opted-in resume facts and refuses unsupported experience claims from Ollama', () => {
+    const react = field('Describe your professional front-end project experience.', 'textarea');
+    const go = field('Describe your professional Go/Golang experience.', 'textarea');
+    const profile = { ...applicant(), professional: emptyProfile().professional, workExperience: [], education: [], skills: emptyProfile().skills };
+    const resume: ApplicantDocument = { id: 'resume', profileId: profile.id, category: 'RESUME', name: 'Resume', format: 'txt',
+      filename: 'resume.txt', mime: 'text/plain', size: 150, checksum: 'fixture', createdAt: today, updatedAt: today,
+      extraction: { status: 'ready', warnings: [], originalText: 'Projects\nDelivered a React dashboard to production.' } };
+    const current = { scan: scan([react, go]), profile, tabId: 2, pageId: 'document',
+      documents: { documents: [resume], revision: 'resume-context', limit: 8000 } };
+    for (const includeResume of [true, false]) {
+      const request = prepareGeneration(current, [react.id, go.id], { includeResume })!;
+      expect(Boolean(request.applicant.documentContext)).toBe(includeResume);
+      const prompt = ollamaChatRequest(request);
+      expect(prompt.messages[1]!.content.includes('Delivered a React dashboard')).toBe(includeResume);
+      const source = applicantEvidence(request.applicant).find(({ text }) => text.includes('Delivered a React dashboard'))?.id;
+      const imported = parseGenerationResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
+        { questionId: react.id, status: 'ready', answer: 'I delivered a React dashboard.', evidence: [source ?? 'S1'] },
+        { questionId: go.id, status: 'ready', answer: 'I built Go software for five years.', evidence: ['unknown-source'] },
+      ] }), request, current, { id: 'OLLAMA_LOCAL', allowChangedQuestions: true });
+      expect(imported).toMatchObject({ ok: true, value: { response: { answers: includeResume ? [{ questionId: react.id, status: 'ready' }] : [
+        { questionId: react.id, status: 'needs_information' }, { questionId: go.id, status: 'needs_information' },
+      ] } } });
+      if (imported.ok) {
+        expect(Object.keys(imported.value.overrides)).toEqual(includeResume ? [react.id] : []);
+        if (includeResume) expect(imported.value.issues).toMatchObject([{ questionId: go.id, code: 'invalid-answer' }]);
+      }
+    }
+  });
+
   it('keeps other scanned questions when optional question collection fails for one field', () => {
     const unavailable = field('Unreadable question', 'textarea');
     Object.defineProperty(unavailable, 'question', { get() { throw new TypeError('Synthetic missing metadata'); } });
@@ -389,6 +457,85 @@ describe('application textarea answers', () => {
     const current = scan([unavailable, available]);
     expect(collectApplicationQuestions(current).map(({ fieldId }) => fieldId)).toEqual([available.id]);
     expect(current.counts.total).toBe(2);
+  });
+
+  it('requires a cited current decision for an answer about what the applicant is weighing', () => {
+    const question = field('What else are you weighing right now?', 'textarea');
+    const profile = applicant();
+    for (const summary of ['I shipped a reporting application.', 'I am weighing an engineering lead role and a staff engineer role.']) {
+      const current = { scan: scan([question]), tabId: 2, pageId: 'document',
+        profile: { ...profile, professional: { ...profile.professional, summary } } };
+      const request = prepareGeneration(current, [question.id])!;
+      const source = applicantEvidence(request.applicant).find(({ text }) => text === summary)!;
+      const result = parseGenerationResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
+        { questionId: question.id, status: 'ready', answer: 'I am weighing an engineering lead role and a staff engineer role.', evidence: [source.id] },
+      ] }), request, current, { id: 'OLLAMA_LOCAL', allowChangedQuestions: true });
+      const supported = summary.startsWith('I am weighing');
+      expect(result).toMatchObject({ ok: true, value: {
+        response: { answers: [{ status: supported ? 'ready' : 'needs_information' }] },
+      } });
+      if (result.ok) expect(Object.keys(result.value.overrides)).toEqual(supported ? [question.id] : []);
+    }
+  });
+
+  it('uses only tailored professional evidence and rejects a response after the resume revision changes', () => {
+    const question = field('Describe your 3+ years of React and TypeScript production experience.', 'textarea');
+    const go = field('Describe your 3+ years of Go/Golang production experience.', 'textarea');
+    const general = field('What is a database index?', 'textarea', null, { required: true });
+    const base = applicant();
+    const profile = { ...base, professional: { ...base.professional, summary: 'Unrelated professional profile content.' } };
+    const resume: ApplicantDocument = { id: 'tailored', profileId: profile.id, category: 'RESUME', name: 'Resume', format: 'txt',
+      filename: 'tailored.txt', mime: 'text/plain', size: 150, checksum: 'fixture', createdAt: today, updatedAt: today,
+      extraction: { status: 'ready', warnings: [], originalText: 'Work Experience\n2019 to 2024: Shipped a React and TypeScript dashboard.\nprivate@example.test' } };
+    const current = { scan: scan([general, question, go]), profile, tabId: 2, pageId: 'document',
+      documents: { documents: [resume], revision: 'tailored', limit: 8000, tailored: true } };
+    const request = prepareGeneration(current, [question.id, go.id])!;
+    const prompt = ollamaChatRequest(request).messages[1]!.content;
+    expect(prompt).toContain('2019 to 2024: Shipped a React and TypeScript dashboard.');
+    expect(prompt.match(/Shipped a React and TypeScript dashboard/g)).toHaveLength(1);
+    expect(prompt).not.toContain('Unrelated professional profile content.');
+    expect(prompt).not.toContain('private@example.test');
+    const source = relevantApplicantEvidence(request.applicant, question.id, question.label!).find(({ text }) => text.includes('Shipped a React'))!;
+    const validIds = [source.id];
+    const grounded = parseGenerationResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
+      { questionId: question.id, status: 'ready', answer: 'I shipped a React and TypeScript dashboard from 2019 to 2024.', evidence: validIds },
+      { questionId: go.id, status: 'ready', answer: 'I have five years of production Go experience.', evidence: validIds },
+    ] }), request, current, { id: 'OLLAMA_LOCAL', allowChangedQuestions: true });
+    expect(grounded).toMatchObject({ ok: true, value: { response: { answers: [
+      { questionId: question.id, status: 'ready' }, { questionId: go.id, status: 'needs_information' },
+    ] } } });
+    const answer = JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [] });
+    expect(parseGenerationResponse(answer, request, { ...current, documents: { ...current.documents, revision: 'replacement' } },
+      { id: 'OLLAMA_LOCAL', allowChangedQuestions: true })).toMatchObject({ ok: false, error: { code: 'stale-scope' } });
+    const unavailable = { ...current, documents: { ...current.documents, revision: 'unavailable', documents: [], blocked: true } };
+    expect(autofillGenerationQuestions(unavailable, 'ALL_TEXTAREAS').map(({ id }) => id)).toEqual([general.id]);
+    expect(ollamaChatRequest(prepareGeneration(unavailable, [general.id])!).messages[1]!.content).not.toContain('applicant');
+  });
+
+  it('lets automatic autofill retry untouched Ollama drafts while keeping edited drafts for review', () => {
+    const optional = field('What is a registered agent?', 'textarea');
+    const profile = applicant();
+    const current = { scan: scan([optional]), profile, tabId: 2, pageId: 'document' };
+    const request = prepareGeneration(current, [optional.id])!;
+    const answer = JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
+      { questionId: optional.id, status: 'ready', answer: 'A registered agent receives legal notices.' },
+    ] });
+    const imported = parseGenerationResponse(answer, request, current, { id: 'OLLAMA_LOCAL' });
+    if (!imported.ok) throw new Error(imported.error.message);
+    const draft = imported.value.overrides[optional.id]!;
+    const pending = { ...current, plan: build([optional], { profile, overrides: { [optional.id]: draft } }) };
+    expect(autofillGenerationQuestions(pending, 'ALL_TEXTAREAS', true)).toMatchObject([{ id: optional.id }]);
+    expect(autofillGenerationQuestions(pending, 'ALL_TEXTAREAS')).toEqual([]);
+    const edited = { ...draft, proposal: { ...draft.proposal!, updatedAt: 'edited' } };
+    const revised = { ...current, plan: build([optional], { profile, overrides: { [optional.id]: edited } }) };
+    expect(autofillGenerationQuestions(revised, 'ALL_TEXTAREAS', true)).toEqual([]);
+  });
+
+  it('prepares all eligible Ollama questions within the scanner limit', () => {
+    const fields = Array.from({ length: 51 }, (_, index) => field(`Describe project ${index}.`, 'textarea'));
+    const current = { scan: scan(fields), profile: applicant(), tabId: 2, pageId: 'document' };
+    const ids = autofillGenerationQuestions(current, 'ALL_TEXTAREAS').map(({ id }) => id);
+    expect(prepareGeneration(current, ids)?.questions).toHaveLength(fields.length);
   });
 
   it('requires review, preserves paragraph formatting, and validates constraints and overwrite approval', () => {
@@ -491,8 +638,12 @@ describe('application textarea answers', () => {
     expect(parseGenerationResponse(response([{ ...first, answer: 'this is too many words today' }]), request, current))
       .toMatchObject({ ok: false, error: { code: 'invalid-answer' } });
     const local = { id: 'OLLAMA_LOCAL', allowChangedQuestions: true };
-    expect(parseGenerationResponse(response([second, { ...first, missingInformation: [] }]), request, current, local))
-      .toMatchObject({ ok: true, value: { response: { answers: [second, first] }, issues: [],
+    const source = applicantEvidence(request.applicant).find(({ text }) => text === 'Built a test harness.')!.id;
+    expect(parseGenerationResponse(response([second, { ...first, evidence: [source], missingInformation: [] }]), request, current, local))
+      .toMatchObject({ ok: true, value: { response: { answers: [second] }, issues: [{ code: 'invalid-answer', questionId: project.id }], overrides: {} } });
+    const supported = { ...first, answer: 'I built a test harness.' };
+    expect(parseGenerationResponse(response([second, { ...supported, evidence: [source], missingInformation: [] }]), request, current, local))
+      .toMatchObject({ ok: true, value: { response: { answers: [second, supported] }, issues: [],
         overrides: { [project.id]: { proposal: { provider: { id: 'OLLAMA_LOCAL' } } } } } });
     expect(parseGenerationResponse(response([second, { ...first, missingInformation: ['Missing fact'] }]), request, current, local))
       .toMatchObject({ ok: true, value: { response: { answers: [second] }, overrides: {},

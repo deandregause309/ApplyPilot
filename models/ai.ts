@@ -10,6 +10,8 @@ export const writingStyles = ['direct', 'conversational', 'formal'] as const;
 export const writingLengths = ['brief', 'moderate', 'detailed'] as const;
 export const defaultOllamaEndpoint = 'http://localhost:11434';
 export const defaultOllamaModel = 'qwen2.5:7b';
+export const textareaAutofillModes = { REQUIRED_ONLY: 'Required only', ALL_TEXTAREAS: 'All textareas' } as const;
+export type TextareaAutofillMode = keyof typeof textareaAutofillModes;
 export const ollamaOrigins = ['http://localhost/*', 'http://127.0.0.1/*'];
 export const ollamaModelPattern = /^[\w.-]+(?:\/[\w.-]+)*(?::[\w.-]+)?$/;
 export const isLocalOllamaModel = (model: string) =>
@@ -38,6 +40,7 @@ export interface GenerationPreferences extends ContextPreferences {
   endpoint: string;
   timeoutSeconds: number;
   autoFillDrafts: boolean;
+  textareaMode: TextareaAutofillMode;
   includeResume: boolean;
   includeJobDescription: boolean;
   language: (typeof writingLanguages)[number];
@@ -47,7 +50,7 @@ export interface GenerationPreferences extends ContextPreferences {
 
 export const defaultGenerationPreferences: GenerationPreferences = {
   provider: 'OLLAMA_LOCAL', model: defaultOllamaModel, endpoint: defaultOllamaEndpoint, timeoutSeconds: 120,
-  autoFillDrafts: true, includeResume: true, includeJobDescription: true,
+  autoFillDrafts: true, textareaMode: 'ALL_TEXTAREAS', includeResume: true, includeJobDescription: true,
   language: 'American English', style: 'conversational', length: 'moderate',
   includeSummary: true, includeWork: true, includeSkills: true, includeEducation: true, includeSavedAnswers: false,
 };

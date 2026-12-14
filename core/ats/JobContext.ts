@@ -45,39 +45,50 @@ export function enrichJobMetadata(document: Document, platform: Platform, adapte
     set(job, 'company', authoredText(document.querySelector('[data-company-name]'), 600) ??
       plain(document.querySelector('a[class*="job-board-header"] img')?.getAttribute('alt')), 'page-markup');
   }
-  const htmlText = (value: unknown) => {
+  const htmlContent = (value: unknown) => {
     if (typeof value !== 'string' || !value) return null;
     try {
       const template = document.createElement('template');
       template.innerHTML = value;
-      return authoredText(template.content, jobTextLimit);
+      return template.content;
     } catch (error) {
       // A page can forbid string-to-HTML parsing. Continue with its existing DOM.
       onReadError?.(error);
       return null;
     }
   };
-  set(jobContext, 'description', htmlText(structured.description), 'structured-data');
+  const htmlText = (value: unknown) => authoredText(htmlContent(value), jobTextLimit);
+  const structuredDescription = htmlContent(structured.description);
+  set(jobContext, 'description', authoredText(structuredDescription, jobTextLimit), 'structured-data');
   set(jobContext, 'responsibilities', htmlText(structured.responsibilities), 'structured-data');
   set(jobContext, 'requiredQualifications', htmlText(structured.qualifications), 'structured-data');
   set(jobContext, 'preferredQualifications', htmlText(structured.preferredQualifications), 'structured-data');
   set(jobContext, 'companyDescription', htmlText(object(structured.hiringOrganization).description), 'structured-data');
   const selector = platform === 'greenhouse' ? '#content:not(form),[data-job-description],.job__description' :
-    platform === 'lever' ? '.posting-page .section.page-centered,[data-job-description]' : '[data-job-description],[itemprop="description"]';
-  const candidates = [...document.querySelectorAll(selector)].filter((node) => !node.closest('form') && !node.querySelector('form,textarea,input[type="email"]'));
+    platform === 'lever' ? '.posting-page .section.page-centered,[data-job-description]' :
+      platform === 'ashby' ? '[data-job-description],[itemprop="description"],[class*="job-posting-description"]' :
+        '[data-job-description],[itemprop="description"]';
+  const candidates = [...document.querySelectorAll(selector)].filter((node) => !node.parentElement?.closest(selector) &&
+    !node.closest('form') && !node.querySelector('form,textarea,input[type="email"]'));
   const description = candidates.length === 1 ? candidates[0]! : null;
   set(jobContext, 'description', authoredText(description, jobTextLimit), 'page-markup');
-  if (description) {
-    for (const heading of description.querySelectorAll('h2,h3,h4,h5,strong')) {
+  for (const [content, source] of [[structuredDescription, 'structured-data'], [description, 'page-markup']] as const) {
+    if (!content) continue;
+    for (const heading of content.querySelectorAll('h2,h3,h4,h5,strong,b')) {
       const title = authoredText(heading, 100)?.replace(/[:.]$/, '').toLowerCase();
       const key = title && /^(responsibilities|what you.ll do)$/.test(title) ? 'responsibilities' :
-        title && /^(required qualifications|minimum qualifications|requirements)$/.test(title) ? 'requiredQualifications' :
+        title && /^(required qualifications|required knowledge\/skills\/abilities|minimum qualifications|requirements)$/.test(title) ? 'requiredQualifications' :
           title && /^(preferred qualifications|nice to have)$/.test(title) ? 'preferredQualifications' :
             title && /^(about us|about the company|company overview)$/.test(title) ? 'companyDescription' : null;
-      if (key) {
-        const next = heading.parentElement?.matches('p') ? heading.parentElement.nextElementSibling : heading.nextElementSibling;
-        if (next?.matches('ul,ol,p')) set(jobContext, key, authoredText(next, jobTextLimit), 'page-markup');
+      if (!key) continue;
+      const marker = heading.parentElement?.matches('p') ? heading.parentElement : heading;
+      const text: string[] = [];
+      for (let next = marker.nextElementSibling; next?.matches('ul,ol,p') && !next.querySelector('b,strong,h2,h3,h4,h5') && text.length < 10;
+        next = next.nextElementSibling) {
+        const part = authoredText(next, jobTextLimit);
+        if (part) text.push(part);
       }
+      set(jobContext, key, text.join('\n').slice(0, jobTextLimit) || null, source);
     }
   }
   return { job, jobContext };
@@ -96,7 +107,7 @@ export interface JobContext {
   platform: Platform;
 }
 
-export function buildJobContext(scan: ScanResult): JobContext {
+export function buildJobContext(scan: ScanResult, manualDescription?: string): JobContext {
   const { job, jobContext, application, platform } = scan;
   let applicationUrl: string | null = null;
   try {
@@ -108,7 +119,8 @@ export function buildJobContext(scan: ScanResult): JobContext {
   } catch { /* A reliable application URL is unavailable. */ }
   return {
     title: job?.title?.value ?? application.title, company: job?.company?.value ?? application.company,
-    location: job?.location?.value ?? application.location ?? null, description: jobContext?.description?.value ?? job?.description?.value ?? null,
+    location: job?.location?.value ?? application.location ?? null,
+    description: jobContext?.description?.value ?? job?.description?.value ?? manualDescription ?? null,
     responsibilities: jobContext?.responsibilities?.value ?? job?.responsibilities?.value ?? null,
     requiredQualifications: jobContext?.requiredQualifications?.value ?? job?.requiredQualifications?.value ?? null,
     preferredQualifications: jobContext?.preferredQualifications?.value ?? job?.preferredQualifications?.value ?? null,

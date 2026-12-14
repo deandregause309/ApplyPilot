@@ -12,7 +12,7 @@ const sessionLabels = {
 export interface ScanActionButton { run: () => void; disabled: boolean; busy: boolean; scanned: boolean }
 
 export function AutofillActions({ session, count = 0, remaining = 0, aiPending = false, generationBusy = false, priorUndo = false, phase = 'IDLE',
-  blocked, fill, stop, undo, retry, recovery, scan }: {
+  blocked, fill, stop, undo, retry, recovery, scan, disabledReason, generationProgress }: {
   session: ExecutionSession | null; count?: number; remaining?: number; blocked: boolean;
   aiPending?: boolean;
   generationBusy?: boolean;
@@ -21,6 +21,8 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
   fill?: () => void; stop?: () => void; undo?: () => void; retry?: () => void;
   recovery?: { label: string; run: () => void };
   scan?: ScanActionButton;
+  disabledReason?: string;
+  generationProgress?: string;
 }) {
   const running = busySession(session);
   const restoredIds = new Set(session?.restorations.map(({ id }) => id));
@@ -34,7 +36,8 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
     {(session || phase !== 'IDLE' || scan?.scanned) && <div className="mb-2 space-y-1 text-xs text-slate-700">
       <p id="execution-report" role="status" data-autofill-phase={phase} data-execution-status={session?.status}
         className="font-semibold text-slate-900">
-        {(!stopping && workflowLabels[phase]) || (session ? sessionLabels[session.status] : 'Ready to autofill')}
+        {(!stopping && (generationProgress ? `Generating AI answers locally (${generationProgress})` : workflowLabels[phase])) ||
+          (session ? sessionLabels[session.status] : 'Ready to autofill')}
       </p>
       {session && <>
         {undone && phase !== 'IDLE' && <p>{sessionLabels[session.status]}</p>}
@@ -46,6 +49,7 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
         {session.issue && <p role="alert" className="text-rose-800">{issueText[session.issue]}</p>}
       </>}
       {generationBusy && !running && <progress className="block h-1.5 w-full accent-sky-800" aria-label="Local AI generation progress" />}
+      {disabledReason && !running && !generationBusy && !recovery && <p>{disabledReason}</p>}
     </div>}
     <div className="flex flex-wrap gap-2">
       {scan && <button type="button" className={secondaryButton} disabled={scan.disabled || running} onClick={scan.run}>

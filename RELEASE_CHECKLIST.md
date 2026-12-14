@@ -2,7 +2,7 @@
 
 ## Current package
 
-The release candidate retains version **0.1.0**. Build with `npm run build` to produce `.output/chrome-mv3`. Run `npm run zip` to produce `.output/applypilot-0.1.0-chrome.zip`. Run `npm run test:package` to verify the ZIP. Keep the same extension identity when verifying data upgrades. Install the production folder in a disposable browser profile with the development server stopped.
+The current package is **v0.1.1**. Build with `npm run build` to produce `.output/chrome-mv3`. Run `npm run zip` to produce `.output/applypilot-0.1.1-chrome.zip`. Run `npm run test:package` to verify the ZIP. Keep the same extension identity when verifying data upgrades. Install the production folder in a disposable browser profile with the development server stopped.
 
 ## Engineering gates
 
@@ -23,7 +23,7 @@ The release candidate retains version **0.1.0**. Build with `npm run build` to p
 
 ApplyPilot brings application preparation and tracking into Chrome’s side panel. Save applicant profiles and resumes, review suggested answers, and fill supported fields after reviewing them. Specialized support is available for Greenhouse and Lever. Generic scanning can help on compatible application forms including Ashby.
 
-Generate required textarea drafts with an installed local Ollama model and review applicant-specific answers before filling. Save reusable answers, track application statuses and interview rounds, and schedule local follow-up reminders. Application history and documents are stored in your Chrome profile. Use the employer’s form to review and submit each application.
+Generate required and optional textarea drafts with an installed local Ollama model and review applicant-specific answers before filling. Save reusable answers, track application statuses and interview rounds, and schedule local follow-up reminders. Application history and documents are stored in your Chrome profile. Use the employer’s form to review and submit each application.
 
 **Single purpose** Help people prepare and track their own job applications.
 

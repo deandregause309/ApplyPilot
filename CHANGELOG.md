@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.0 · V1 release candidate
+## v0.1.1
+
+- Use a website-attached resume as the primary local AI context when enabled. PDF, DOCX, and TXT extraction stays on device.
+- Scope tailored resumes to the application and applicant. Support explicit local and master resume fallbacks.
+- Flag earlier generated answers when the resume changes and offer explicit regeneration.
+
+## V0.1 (0.1.0)
+
+### Optional textarea autofill
+
+- Added a persistent textarea mode with **All textareas** as the default and **Required only** for the previous scope.
+- Ollama processes required questions first in sequential batches capped at five questions. Valid general-knowledge drafts can fill automatically in either mode. Applicant-specific drafts still need review.
+- Added pending question counts, separate required and optional AI fill totals, and an opt-in shortcut for extracted resume text. Needs attention focuses on unresolved fields.
 
 ### Stabilization
 

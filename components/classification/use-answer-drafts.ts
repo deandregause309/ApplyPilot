@@ -34,7 +34,7 @@ export function useAnswerDrafts(tabId: number, scope: string, profileId: string 
         const previous = (updates[key].oldValue as StoredDrafts | undefined)?.drafts;
         const background = Object.fromEntries(Object.entries(saved.drafts).filter(([id, draft]) => {
           const proposal = draft.override.proposal;
-          return proposal && ['Codex Local', 'OpenAI API'].includes(proposal.provider?.id ?? '') && !draft.approval &&
+          return proposal && ['OLLAMA_LOCAL', 'Codex Local', 'OpenAI API'].includes(proposal.provider?.id ?? '') && !draft.approval &&
             previous?.[id]?.override.proposal?.id !== proposal.id && latest.current[id]?.override.source !== 'override';
         }));
         if (!Object.keys(background).length) return;

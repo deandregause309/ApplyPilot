@@ -14,6 +14,7 @@ export function decodeGenerationPreferences(raw: unknown): GenerationPreferences
   return {
     provider: 'OLLAMA_LOCAL',
     autoFillDrafts: stored.autoFillDrafts !== false,
+    textareaMode: stored.textareaMode === 'REQUIRED_ONLY' ? stored.textareaMode : defaultGenerationPreferences.textareaMode,
     model: stored.provider === 'OLLAMA_LOCAL' && typeof stored.model === 'string' && isLocalOllamaModel(stored.model) ? stored.model : defaultGenerationPreferences.model,
     endpoint: typeof stored.endpoint === 'string' ? ollamaEndpoint(stored.endpoint) ?? defaultGenerationPreferences.endpoint : defaultGenerationPreferences.endpoint,
     timeoutSeconds: typeof stored.timeoutSeconds === 'number' && Number.isInteger(stored.timeoutSeconds) &&
@@ -71,6 +72,14 @@ export function watchGenerationSession(tabId: number, profileId: string, changed
   const key = sessionKey(tabId, profileId);
   const listener: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
     if (area === 'session' && Object.hasOwn(changes, key) || area === 'local' && Object.hasOwn(changes, preferencesKey)) changed();
+  };
+  browser.storage.onChanged.addListener(listener);
+  return () => browser.storage.onChanged.removeListener(listener);
+}
+
+export function watchGenerationPreferences(changed: () => void) {
+  const listener: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
+    if (area === 'local' && Object.hasOwn(changes, preferencesKey)) changed();
   };
   browser.storage.onChanged.addListener(listener);
   return () => browser.storage.onChanged.removeListener(listener);

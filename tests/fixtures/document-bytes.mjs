@@ -1,16 +1,18 @@
 import { zipSync } from 'fflate';
 import { TextEncoder } from 'node:util';
 
-export function sampleDocx() {
+export function sampleDocx(text = 'Built a Unicode café fixture.') {
   const encoder = new TextEncoder();
   return zipSync({
     '[Content_Types].xml': encoder.encode('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
-    'word/document.xml': encoder.encode('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>PROJECTS</w:t></w:r></w:p><w:p><w:r><w:t>Built a Unicode café fixture.</w:t></w:r></w:p></w:body></w:document>'),
+    'word/document.xml': encoder.encode('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>PROJECTS</w:t></w:r></w:p><w:p><w:r><w:t>' +
+      text.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</w:t></w:r></w:p></w:body></w:document>'),
   });
 }
 
-export function samplePdf() {
-  const page = 'BT /F1 12 Tf 72 720 Td (WORK EXPERIENCE) Tj 0 -20 Td (Maintained a PDF test library.) Tj ET';
+export function samplePdf(text = 'Maintained a PDF test library.') {
+  const lines = text.split('\n').map((line) => '0 -20 Td (' + line.replace(/[()\\]/g, '\\$&') + ') Tj');
+  const page = 'BT /F1 12 Tf 72 720 Td (WORK EXPERIENCE) Tj ' + lines.join(' ') + ' ET';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',

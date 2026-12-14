@@ -9,7 +9,7 @@ import { inputClass, secondaryButton } from '../profiles/controls';
 const contextOptions = {
   includeResume: 'Include enabled resume context',
   includeJobDescription: 'Include job description',
-  autoFillDrafts: 'Automatically fill validated general-knowledge drafts',
+  autoFillDrafts: 'Automatically fill validated textarea answers',
 } as const;
 
 export function AISettings() {

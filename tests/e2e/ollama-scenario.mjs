@@ -7,11 +7,14 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   const model = 'qwen2.5:0.5b';
   const definition = 'What is a registered agent and why is it important?';
   const reactQuestion = 'What is a database view?';
+  const project = 'Describe a professional project you delivered.';
+  const projectEvidence = 'I delivered an internal reporting dashboard.';
   const responses = new Map([
     [definition, 'Receives official notices.'],
     [reactQuestion, 'A database view presents a saved query — café.\nIt can simplify access to data.'],
     ['What is an index?', 'First sentence. Second sentence.'],
     ['What is a transaction?', 'An atomic unit of work.'],
+    [project, projectEvidence],
   ]);
   const requests = [];
   let mode = 'hold';
@@ -36,7 +39,9 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     const request = { body, input, origin: incoming.headers.origin, send: () => outgoing.end(JSON.stringify({
       done: true, message: { content: JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
         answers: input.questions.toReversed().map(({ question, questionId }) => responses.has(question) ?
-          { questionId, status: 'ready', answer: responses.get(question) } :
+          { questionId, status: 'ready', answer: responses.get(question), ...(question === project && {
+            evidence: [input.applicantSources.find(({ text }) => text === projectEvidence)?.id],
+          }) } :
           { questionId, status: 'needs_information', answer: '', missingInformation: ['Provide documented applicant experience.'] }),
       }) },
     })) };
@@ -54,7 +59,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   const status = (expected, target = panel) => eventually(expected + ' generation', async () => {
     const run = await getRun(target);
     return run?.status === expected && run;
-  }).catch(async (error) => {
+  }, expected === 'failed' ? 210 : 75).catch(async (error) => {
     const run = await getRun(target);
     throw new Error(error.message + ': ' + JSON.stringify({ status: run?.status, error: run?.error,
       execution: run?.execution?.status, results: run?.execution?.results.map(({ status, verification }) => ({ status, verification })) }), { cause: error });
@@ -64,9 +69,10 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     const [first, second] = await ui(`(async () => {
       const now = new Date().toISOString();
       const profiles = ['Fixture', 'Different'].map(name => ({ id: crypto.randomUUID(), name, createdAt: now, updatedAt: now,
-        personal: { legalFirstName: name, legalLastName: 'Applicant', email: 'sample@example.test' } }));
+        personal: { legalFirstName: name, legalLastName: 'Applicant', email: 'sample@example.test' },
+        professional: { summary: ${JSON.stringify(projectEvidence)} } }));
       await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: profiles[0].id, profiles },
-        'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: ${JSON.stringify(endpoint)}, timeoutSeconds: 20 } });
+        'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: ${JSON.stringify(endpoint)}, timeoutSeconds: 20, textareaMode: 'REQUIRED_ONLY' } });
       return profiles.map(({ id }) => id);
     })()`);
     await click('Local AI settings');
@@ -93,7 +99,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
         '<label>What is a transaction?<textarea id="transaction" required></textarea></label>');
     })()`);
     await click('Scan Page');
-    await eventually('five required AI questions', () => ui('document.querySelector("[aria-label=\\"Autofill summary\\"]")?.textContent.includes("Required AI questions5")'));
+    await eventually('five required AI questions', () => ui('document.querySelector("[aria-label=\\"Autofill summary\\"]")?.textContent.includes("AI questions pending5")'));
     await click('Autofill application');
     const firstRequest = await eventually('/api/chat batch', () => requests[0]);
     await text('Generating AI answers locally');
@@ -101,13 +107,13 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.equal(firstRequest.body.stream, false);
     assert.ok(firstRequest.origin === undefined || firstRequest.origin === 'chrome-extension://' + id);
     assert.equal(await page('document.querySelector("#phase8-first").value'), 'Fixture');
-    assert.deepEqual(firstRequest.input.questions.map(({ question }) => question).sort(),
-      [definition, reactQuestion, 'Describe a past project.', 'What is an index?', 'What is a transaction?'].sort());
+    assert.deepEqual(firstRequest.input.questions.map(({ question }) => question), [definition]);
     await page(`document.querySelector('#transaction').value = 'Hand-written website answer'`);
     await send('Page.navigate', { url: 'about:blank' }, panel);
     await fixture('standard', 'https://jobs.lever.co', other);
     const otherValues = () => evaluate(other, '[...document.querySelectorAll("textarea")].map(field => field.value)');
     const otherBefore = await otherValues();
+    mode = 'reply';
     firstRequest.send();
     await eventually('native and React DOM values with the panel closed and another tab active', async () => {
       const values = await page(`['#phase8-native','#phase8-controlled','#phase8-react-state'].map(id =>
@@ -118,9 +124,14 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await send('Page.bringToFront', {}, host);
     await send('Page.navigate', { url: panelUrl }, panel);
     const reviewed = await status('review-required');
+    assert.deepEqual(requests.flatMap(({ input }) => input.questions.map(({ question }) => question)).sort(),
+      [definition, reactQuestion, 'Describe a past project.', 'Describe a past project.', 'What is an index?', 'What is an index?',
+        'What is a transaction?'].sort());
     assert.equal(reviewed.execution.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified').length, 2);
     assert.ok(reviewed.answers.some(({ status }) => status === 'needs_information'));
     assert.ok(reviewed.issues.some(({ code }) => code === 'invalid-answer'));
+    const index = reviewed.request.questions.find(({ originalQuestion }) => originalQuestion === 'What is an index?');
+    assert.equal(reviewed.questionAttempts[index.id].attempts, 2);
     assert.ok(reviewed.issues.some(({ code }) => code === 'stale-scope'));
     assert.deepEqual(await page(`['#phase8-optional', '#phase8-method', '#index', '#transaction', '#phase8-existing'].map(id => document.querySelector(id).value)`),
       ['', '', '', 'Hand-written website answer', 'Entered on the website']);
@@ -199,10 +210,57 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await text('The employer asks applicants to complete this application without AI.');
     await click('Autofill application');
     await eventually('profile filled with zero AI questions', () => ui(`
-      document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('Required AI questions0') &&
+      document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('AI questions pending0') &&
       document.querySelector('#execution-report')?.dataset.executionStatus === 'COMPLETED'`));
     assert.equal(requests.length, requestsBeforeRestriction);
     assert.equal(await page('document.querySelector("#agent").value'), '');
+
+    await fixture('codex-background');
+    const experience = 'Please describe your 3+ years of professional experience delivering Go/Golang software to production.';
+    await page(`(() => {
+      document.querySelector('#agent').value = 'Existing required answer';
+      document.querySelector('form').insertAdjacentHTML('beforeend',
+        '<label>' + ${JSON.stringify(reactQuestion)} + '<textarea id="optional-definition"></textarea></label>' +
+        '<label>' + ${JSON.stringify(project)} + '<textarea id="optional-project"></textarea></label>' +
+        '<label>' + ${JSON.stringify(experience)} + '<textarea id="optional-experience"></textarea></label>');
+      for (const input of document.querySelectorAll('input')) input.value = 'Already populated';
+    })()`);
+    const pending = (count) => ui(`document.querySelector('[aria-label="Autofill summary"]')?.textContent.includes('AI questions pending${count}')`);
+    await click('Scan Page');
+    await eventually('required-only mode has no pending questions', () => pending(0));
+    assert.equal(await ui('document.querySelector(\'button[aria-label="Autofill application"]\').disabled'), true);
+    await eventually('switch to all textareas', () => ui(`(() => {
+      const select = [...document.querySelectorAll('select')].find(item => item.labels[0]?.textContent.startsWith('Textarea autofill mode'));
+      if (!select || select.disabled) return false;
+      select.value = 'ALL_TEXTAREAS';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`));
+    await eventually('only optional questions enable autofill', async () => await pending(4) &&
+      ui('!document.querySelector(\'button[aria-label="Autofill application"]\').disabled'));
+    const beforeOptional = requests.length;
+    await click('Autofill application');
+    const optionalRun = await status('review-required');
+    const optionalRequests = requests.slice(beforeOptional);
+    assert.deepEqual(optionalRequests.map(({ input }) => input.questions.length).sort(), [1, 1, 1, 2]);
+    for (const prompt of [project, experience]) {
+      assert.ok(optionalRequests.some(({ input }) => input.questions.length === 1 && input.questions[0].question === prompt));
+    }
+    assert.ok(optionalRun.request.questions.every(({ required }) => !required));
+    assert.ok(optionalRun.request.questions.some(({ originalQuestion }) => originalQuestion === experience));
+    assert.equal(await page('document.querySelector("#optional-definition").value'), responses.get(reactQuestion));
+    assert.equal(await page('document.querySelector("#optional-project").value'), projectEvidence);
+    assert.equal(await page('document.querySelector("#optional-experience").value'), '');
+    assert.equal(await page('document.querySelector("#agent").value'), 'Existing required answer');
+    await eventually('only unresolved optional questions appear in Needs attention', () => ui(`(() => {
+      const attention = document.querySelector('details[aria-label="Needs attention"]');
+      return attention?.textContent.includes('Go/Golang') && attention.textContent.includes('Add verified experience using the requested technology.') &&
+        !attention.textContent.includes(${JSON.stringify(reactQuestion)}) && !attention.textContent.includes(${JSON.stringify(definition)});
+    })()`));
+    await click('Undo Autofill');
+    await eventually('optional answer restored without touching the existing required answer', () => page(`
+      document.querySelector('#optional-definition').value === '' && document.querySelector('#optional-project').value === '' &&
+        document.querySelector('#agent').value === 'Existing required answer'`));
     console.log('Chrome verified local API discovery, automatic native and React textarea writes, reversed mapping, partial results, tab and profile isolation, closed-panel generation, undo, cancellation, timeout, and safe worker retry.');
   } finally {
     server.closeAllConnections();

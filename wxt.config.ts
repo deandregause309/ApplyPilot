@@ -4,6 +4,7 @@ import { createChromeDevRunner } from './scripts/chrome-dev-runner';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ollamaOrigins } from './models/ai';
+import packageJson from './package.json' with { type: 'json' };
 
 const devHost = '127.0.0.1';
 const devPort = 3000;
@@ -33,9 +34,11 @@ export default defineConfig({
   },
   manifest: {
     name: 'ApplyPilot',
+    version: packageJson.version,
+    version_name: 'V0.1.1',
     description: 'A local workspace for job applications.',
     minimum_chrome_version: '116',
-    permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications'],
+    permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications', 'offscreen'],
     host_permissions: ollamaOrigins,
     action: { default_title: 'Open ApplyPilot' },
   },

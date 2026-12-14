@@ -1,4 +1,4 @@
-# ApplyPilot
+# ApplyPilot v0.1.1
 
 ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, scans application forms, and fills selected fields after you review the proposed answers.
 
@@ -37,15 +37,18 @@ Set `APPLYPILOT_TEST_REAL_CLIPBOARD=1` when running `npm run test:scanner` to ve
 3. Click **Load unpacked** and select `.output/chrome-mv3`.
 4. Open ApplyPilot from the Extensions menu or the pinned toolbar icon.
 
-Run `npm run zip` to create `.output/applypilot-0.1.0-chrome.zip`, then `npm run test:package` to verify its contents and manifest. Production builds run independently of the development server. The version remains pre-1.0 while final release gates are open.
+Run `npm run zip` to create `.output/applypilot-0.1.1-chrome.zip`, then `npm run test:package` to verify its contents and manifest. Production builds run independently of the development server. The version remains pre-1.0 while final release gates are open.
 
 ## Local resumes and cover letters
 
 1. Run `npm run dev` and open ApplyPilot from the Chrome toolbar. Create or select a synthetic applicant in **Profiles**, then open **Resumes**.
 2. Choose the profile and document category. Pick or drop PDF, DOCX, and UTF-8 TXT files. Expand **Preview and edit document** to review the text and detected sections, or save a text correction. **Download original** returns the original file bytes.
-3. Choose an active resume and cover letter in **Resumes** or change them from **Autofill**. The first file in each category becomes active for that profile. A document can be reassigned to another profile through **Save details**.
-4. To use extracted documents with Ollama, enable the categories under **Settings → Documents** and turn on **Include enabled resume context** under **Settings → Local AI**. A change to the selected document or its extracted text invalidates affected requests and AI drafts.
-5. To attach documents, enable the categories under **Settings → Documents**. Open a test application with compatible attachment controls and click **Autofill**. The confirmation lists the files and destination. Check the website’s result and the execution report. Test **Undo Autofill** while the local file selection is still available.
+3. Choose active attachments in **Resumes** or in **Advanced diagnostics** when attachment autofill is enabled. The first file in each category becomes active for that profile. A document can be reassigned to another profile through **Save details**.
+4. Under **AI context**, turn on **Use resume text for AI** to use the applicant’s active resume. The preference applies to future applications. A readable resume selected for this application takes priority, followed by the website attachment when automatic use is enabled, the active library resume, and an explicitly selected master fallback. **Include enabled resume context** in **Settings → Local AI** also governs what Ollama receives.
+5. A resume replacement cancels affected requests and flags earlier AI drafts for review. **Regenerate AI answers** restores eligible AI fills before generating from the new resume. The existing undo checks protect website edits and other populated fields.
+
+Website uploads are identified from the scanned resume control. The content script passes the selected file's bounded bytes to an extension-only offscreen page for the existing local parsers. Extracted text and its revision live in Chrome session storage, scoped to the tab, application and applicant. The extension discards the bytes after parsing and keeps the permanent library separate. The **offscreen** permission supplies the DOM and PDF worker without exposing the parser to websites. Cross-origin frames and uploads that no longer expose a browser File may require local selection. Image-only PDFs require a text-layer copy.
+6. To attach documents, enable the categories under **Settings → Documents**. Open a test application with compatible attachment controls and click **Autofill**. The confirmation lists the files and destination. Check the website’s result and the execution report. Test **Undo Autofill** while the local file selection is still available.
 
 Original binaries, extraction metadata, text corrections, and active selections are stored in IndexedDB. Each document record and its binary are saved and deleted together. There is one active selection per profile and category. Identical files in the same profile and category are rejected by checksum. File limits and AI and attachment permissions are stored as local preferences. Document context and attachment start disabled, and existing attachments are protected by default.
 
@@ -90,7 +93,7 @@ Completeness is based on contact, professional, work, education, skills, and job
 
 The connection indicator checks the active tab in the panel's Chrome window. It updates when you switch tabs or navigate. Select the connection indicator to check again. To try both states, switch between a supported job board and an unrelated site. Reload supported tabs that were open before installation or an extension reload.
 
-The production manifest requests `sidePanel`, `storage`, `activeTab`, `scripting`, `alarms`, and `notifications`. Its automatically installed top-frame content script matches these HTTPS hosts.
+The production manifest requests `sidePanel`, `storage`, `activeTab`, `scripting`, `alarms`, `notifications`, and `offscreen`. Its automatically installed top-frame content script matches these HTTPS hosts.
 
 - Greenhouse — `boards.greenhouse.io`, `job-boards.greenhouse.io`, `job-boards.eu.greenhouse.io`
 - Lever — `jobs.lever.co`, `jobs.eu.lever.co`
@@ -262,11 +265,13 @@ Phase 8 reuses the native textarea setter, bubbling input and change events, ver
    The model download requires internet access. With the model installed, generation runs on the machine. A smaller installed model such as `qwen2.5:1.5b` can be selected on systems with limited memory.
 
 3. Start the extension with `npm run dev`. In ApplyPilot, open **Settings → Local AI** and click **Test Connection**. Choose an installed model. The default is `qwen2.5:7b` at `http://localhost:11434` with a 120-second request timeout. The timeout can be set from 5 to 240 seconds. **Test Connection** saves the endpoint and timeout. Choose answer language, length, and context options there. Existing provider preferences migrate to Ollama while preserving compatible writing and review settings.
-4. Open an application, select a profile and resume, and click **Scan Page** and **Autofill Application**. Ready profile and saved answers fill first. The worker then generates a batch for required unanswered multiline controls. With automatic draft filling enabled, validated general-knowledge answers fill in the same run. Open **Needs attention** to review applicant-specific drafts, supply missing facts, or edit answers. **Undo Autofill** restores supported values on the current application. Review and submit on the employer's page.
+4. Open an application, select a profile and resume, and click **Scan Page** and **Autofill Application**. Ready profile and saved answers fill first. **All textareas** includes eligible optional questions and is the default. Select **Required only** to limit generation to required questions. With automatic draft filling enabled, validated answers fill in the same run. Applicant-specific answers require supporting sources from the context sent to Ollama. Open **Needs attention** to supply missing facts or edit answers. **Undo Autofill** restores supported values on the current application. Review and submit on the employer's page.
 
 For a connection error, check that `/api/tags` returns a model list from the configured endpoint. If it is empty, pull a local model. If the selected model is unavailable, choose one from the installed list. An HTTP 403 can require the exact extension origin shown above. Keep the server bound to loopback and cloud features disabled. For slow generation, increase the timeout or select a smaller installed model.
 
-The service worker queries `GET /api/tags`, checks the selected model for remote metadata via `POST /api/show`, and sends `POST /api/chat` with non-streaming structured output. It validates the generated message by request and question ID, profile and resume revision, live application identity, and field limits. Missing, stale, and invalid answers are skipped individually. Once generation begins, the persisted run continues when the panel closes. If Chrome interrupts an in-flight request before its response is saved, retry from **Autofill Application**. The extension avoids resending that request automatically. [Ollama model discovery](https://docs.ollama.com/api/tags) · [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs) · [Chrome worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle/)
+The side panel and worker share the textarea eligibility rules. The service worker verifies the selected local model using `GET /api/tags` and `POST /api/show`, then sends sequential requests of up to five questions to `POST /api/chat`, with required batches first. The worker validates batch and question IDs, profile and document revisions, live application identity, and field limits. It checks each cited source ID against the applicant context supplied for that question before approving an applicant-specific draft for execution. It keeps valid answers from successful batches when another batch fails. A run continues when the panel closes. If Chrome interrupts an in-flight run, retry from **Autofill Application**. [Ollama model discovery](https://docs.ollama.com/api/tags) · [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs) · [Chrome worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle/)
+
+With resume context enabled, the worker first analyzes the full readable professional text in bounded chunks. Each structured fact must reproduce a quote from its own passage. Chrome session storage caches the analysis by resume identity, revision and model configuration. Generation searches the full passage index and sends question-specific evidence and relevant job context. An unresolved response or a grounding failure triggers a bounded second pass that also considers relevant profile facts and eligible approved saved answers. Partial drafts remain in **Needs attention** for review. **Advanced diagnostics → Resume Context Diagnostics** shows text extraction, the evidence sent for each question and the configured model context. Expand **Preview last Ollama prompt** to see the system and user messages from the latest answer request. The preview uses extension session storage and can contain applicant information.
 
 #### Verification
 
@@ -282,7 +287,11 @@ $env:APPLYPILOT_TEST_LIVE_DISCERN = '1'
 npm run test:scanner
 ```
 
-Run `npm run test:scanner -- --ollama-real-batch` against the same local model to check two answer mappings, their separate limits, and an unresolved experience question in Chrome.
+Run `npm run test:scanner -- --ollama-real-batch` against the same local model to check required and optional textarea writes, separate limits, applicant-specific draft review, and missing experience handling. Add `--dev-build` with WXT running if the development extension is the one authorized by Ollama.
+
+Run `npm run test:scanner -- --attached-resumes` against the installed local model for synthetic PDF, DOCX and TXT website uploads, resume isolation, replacement, explicit fallback, regeneration and Undo. Run `npm run test:scanner -- --discern-scan` for a read-only check of the public Discern form.
+
+Run `npm run test:scanner -- --gridunity`, `npm run test:scanner -- --gridunity-partial` and `npm run test:scanner -- --gridunity-missing` to exercise complete, partial and missing incident evidence. The `--gridunity-live` mode uses the public form and synthetic applicant data and stops before submission.
 
 #### Scanner compatibility
 

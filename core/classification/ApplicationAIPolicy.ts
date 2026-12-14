@@ -23,7 +23,7 @@ export function questionBlocksAI(field: ScannedField) {
   return fieldText(field).some((text) => hasProhibition(text, false));
 }
 
-export function applicationBlocksAI(scan: ScanResult) {
-  return [scan.jobContext?.description?.value, scan.job?.description?.value].some((text) => hasProhibition(text, true)) ||
+export function applicationBlocksAI(scan: ScanResult, manualJobDescription?: string) {
+  return [scan.jobContext?.description?.value, scan.job?.description?.value, manualJobDescription].some((text) => hasProhibition(text, true)) ||
     scan.fields.some((field) => field.visible && fieldText(field).some((text) => hasProhibition(text, true)));
 }

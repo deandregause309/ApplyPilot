@@ -79,7 +79,7 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
             entry.savedMatch === 'NORMALIZED' ? 'Normalized match' : 'Similar question'}</dd>}
           {entry.attachment && <><dt className="sr-only">Source</dt><dd>{sources[entry.source]}</dd></>}
           <dt className="sr-only">Status</dt><dd className={`font-semibold ${tone}`}>{status}</dd>
-          {field.required && <dd className="text-slate-600">Required</dd>}
+          <dd className="text-slate-600">{field.required ? 'Required' : 'Optional'}</dd>
           {fresh && <dd className="text-sky-800">New or newly required</dd>}
         </dl>
       </div>

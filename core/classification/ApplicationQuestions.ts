@@ -22,7 +22,8 @@ export function questionText(field: ScannedField) {
 
 export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
   const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
-  return isMultiline(field) && field.visible && field.interactable && !field.disabled && !field.readOnly &&
+  return (field.type === 'textarea' || field.type === 'editable' && field.multiline === true) && !field.dropdown &&
+    field.visible && field.interactable && !field.disabled && !field.readOnly &&
     field.hasValue === false && !field.invalid && !field.adapter?.invalid && !manualOnly(field) && !questionBlocksAI(field) &&
     !entry?.original.sensitive && !entry?.classification.sensitive &&
     entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&

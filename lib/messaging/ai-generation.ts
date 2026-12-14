@@ -4,7 +4,7 @@ import { cancelBackgroundAutofill, startBackgroundAutofill, stopBackgroundAIForT
 
 interface GenerationCommand {
   type: 'applypilot/ai-generation';
-  action: 'generate' | 'cancel' | 'undo';
+  action: 'generate' | 'cancel' | 'undo' | 'undo-generated';
   tabId: number;
   windowId: number;
   profileId: string;
@@ -14,7 +14,7 @@ interface GenerationCommand {
 export function isGenerationCommand(value: unknown): value is GenerationCommand {
   if (!value || typeof value !== 'object') return false;
   const { type, action, tabId, windowId, profileId, requestId } = value as Partial<GenerationCommand>;
-  return type === 'applypilot/ai-generation' && (action === 'generate' || action === 'cancel' || action === 'undo') &&
+  return type === 'applypilot/ai-generation' && (action === 'generate' || action === 'cancel' || action === 'undo' || action === 'undo-generated') &&
     typeof tabId === 'number' && Number.isSafeInteger(tabId) && tabId >= 0 &&
     typeof windowId === 'number' && Number.isSafeInteger(windowId) && windowId >= 0 &&
     typeof profileId === 'string' && /^[a-z0-9-]{1,100}$/i.test(profileId) &&
@@ -31,6 +31,9 @@ export async function routeGeneration({ action, tabId, windowId, profileId, requ
     return { error: 'The AI request changed. Refresh the application scan.' };
   }
   if (action === 'cancel') return await cancelBackgroundAutofill(session) || { error: 'This request is no longer running.' };
-  if (action === 'undo') return await undoBackgroundAutofill(tabId, profileId, requestId) || { error: 'The background fill has no undoable result.' };
+  if (action === 'undo' || action === 'undo-generated') {
+    return await undoBackgroundAutofill(tabId, profileId, requestId, action === 'undo-generated') ||
+      { error: 'The background fill has no undoable result.' };
+  }
   return startBackgroundAutofill(session, windowId);
 }

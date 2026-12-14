@@ -5,7 +5,8 @@ import { CheckField, inputClass } from '../profiles/controls';
 import type { DocumentsState } from './use-documents';
 
 const toggles = {
-  resumeContext: 'Include active resume in AI prompts', coverLetterContext: 'Include active cover letter in AI prompts',
+  resumeContext: 'Enable resume text for AI', attachedResumeContext: 'Automatically use resumes uploaded on application websites',
+  coverLetterContext: 'Include active cover letter in AI prompts',
   attachResume: 'Offer active resume attachment during autofill', attachCoverLetter: 'Offer active cover letter attachment during autofill',
   protectExisting: 'Protect existing attachments',
 } as const;

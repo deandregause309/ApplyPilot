@@ -38,6 +38,10 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
   };
   const targetTab = async () => target === 'scanned-tab' ?
     await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
+  const changingTab = (tab: Awaited<ReturnType<typeof targetTab>> | undefined) =>
+    tab?.id !== tabId || tab.windowId !== windowId ||
+    // Chrome can report loading for subframes. Background scans still verify the original page ID and URL before use.
+    tab.status === 'loading' && (target === 'active' || Boolean(tab.pendingUrl));
   const command: ScanCommand = { ...operation, type: 'applypilot/scanner-command', requestId };
   const send = (documentId?: string) => {
     traceScan('worker-dispatch', { ...scope, type: command.type });
@@ -47,7 +51,7 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
     value.executionProtocol !== executionProtocolVersion;
   try {
     const before = await targetTab();
-    if (before?.id !== tabId || before.windowId !== windowId || before.status === 'loading') return reply('tab-changed');
+    if (!before || changingTab(before)) return reply('tab-changed');
     if (restrictedPage(before.url)) return reply('restricted');
     if (before.url && !isSecureApplicationOrigin(new URL(before.url).origin)) return reply('insecure-page');
     const userRequested = command.action === 'scan' || command.action === 'automatic' && command.enabled;
@@ -84,7 +88,7 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
       }
     }
     const after = await targetTab();
-    if (after?.id !== tabId || after.windowId !== windowId || after.status === 'loading' || before.url !== after.url) return reply('tab-changed');
+    if (!after || changingTab(after) || before.url !== after.url) return reply('tab-changed');
     if (stale(response)) return reply('reconnect');
     if (response == null) return reply('content-unavailable');
     if (!isScanCommandReply(response) || response.requestId !== requestId) {

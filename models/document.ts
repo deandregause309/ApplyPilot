@@ -30,6 +30,7 @@ export interface DocumentSelection { profileId: string; category: DocumentCatego
 export interface DocumentSnapshot { documents: ApplicantDocument[]; selections: DocumentSelection[] }
 export interface DocumentPreferences {
   resumeContext: boolean;
+  attachedResumeContext: boolean;
   coverLetterContext: boolean;
   attachResume: boolean;
   attachCoverLetter: boolean;
@@ -38,7 +39,7 @@ export interface DocumentPreferences {
   contextLimit: number;
 }
 export const defaultDocumentPreferences: DocumentPreferences = {
-  resumeContext: false, coverLetterContext: false, attachResume: false, attachCoverLetter: false,
+  resumeContext: false, attachedResumeContext: false, coverLetterContext: false, attachResume: false, attachCoverLetter: false,
   protectExisting: true, maxMiB: 10, contextLimit: 8000,
 };
 export function activeDocument(snapshot: DocumentSnapshot, profileId: string, category: DocumentCategory) {

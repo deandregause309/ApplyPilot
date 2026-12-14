@@ -5,6 +5,9 @@ import { buildResumeContext, resumeContextSource } from '../../core/documents/Re
 import { defaultDocumentPreferences, documentMimes, type ApplicantDocument } from '../../models/document';
 import type { ScannedField } from '../../models/field';
 import { executionProtocolVersion, isExecutionCommand, isExecutionRequest } from '../../lib/messaging/execution';
+import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
+import { sameApplicationResumeScope, type ApplicationResume } from '../../models/application-resume';
+import { isResumeCapture, resumeBytes } from '../../lib/messaging/application-resume';
 
 describe('local documents', () => {
   it('validates file type, signature, size and UTF-8 content', async () => {
@@ -36,6 +39,76 @@ describe('local documents', () => {
       sections: [{ document: 'Resume', section: 'Projects', text: 'One proj' }],
       warning: 'Document context was shortened to the configured character limit.',
     });
+  });
+});
+
+describe('application resume context', () => {
+  const scope = { tabId: 1, pageId: crypto.randomUUID(), applicationId: 'job-a', pageUrl: 'https://example.test/a', profileId: 'alice' };
+  const document: ApplicantDocument = { id: 'master', profileId: 'alice', category: 'RESUME', name: 'Master', filename: 'master.txt',
+    format: 'txt', mime: 'text/plain', size: 10, checksum: 'master-checksum', createdAt: 'start', updatedAt: 'revision',
+    extraction: { status: 'ready', originalText: 'Master work history', warnings: [] } };
+  const snapshot = { documents: [document], selections: [{ profileId: 'alice', category: 'RESUME' as const, documentId: document.id }] };
+  const attached: ApplicationResume = { scope, source: 'ATTACHED', status: 'ready', revision: 'attachment', capturedAt: 1,
+    document: { ...document, id: 'tailored', checksum: 'tailored-checksum' } };
+  const fallback: ApplicationResume = { scope, source: 'MASTER', status: 'ready', revision: 'fallback', capturedAt: 1, documentId: document.id };
+  const settings = { ...defaultDocumentPreferences, resumeContext: true, attachedResumeContext: true };
+
+  it('prioritizes a selected attachment over the website, active library and explicit master fallback', () => {
+    const unselected = { ...snapshot, selections: [] };
+    expect(resolveApplicationResume({}, snapshot, 'alice', settings).choice?.source).toBe('ACTIVE');
+    expect(resolveApplicationResume({ fallback }, unselected, 'alice', settings).choice?.source).toBe('MASTER');
+    expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings)).toMatchObject({
+      resume: { id: 'tailored' }, context: { tailored: true }, blocked: false,
+    });
+    const selected = { ...attached, source: 'SELECTED' as const, document };
+    expect(resolveApplicationResume({ attachment: attached, fallback: selected }, snapshot, 'alice', settings).choice?.source).toBe('SELECTED');
+    expect(resolveApplicationResume({ attachment: attached, fallback: { ...selected, status: 'failed' } }, snapshot, 'alice', settings))
+      .toMatchObject({ resume: undefined, blocked: true });
+    expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, snapshot, 'alice', settings).choice?.source).toBe('ACTIVE');
+    expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, unselected, 'alice', settings)).toMatchObject({
+      blocked: true, context: { documents: [] },
+    });
+    expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', defaultDocumentPreferences)).toMatchObject({
+      resume: undefined, available: { source: 'ACTIVE', document: { id: 'master' } },
+    });
+    expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings, false).resume).toBeUndefined();
+    expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'bob', settings).resume).toBeUndefined();
+  });
+
+  it('isolates by tab, document, application, URL, and profile, and changes revision on replacement', () => {
+    expect(sameApplicationResumeScope(scope, { ...scope })).toBe(true);
+    for (const difference of [{ tabId: 2 }, { pageId: 'new-page' }, { applicationId: 'job-b' }, { pageUrl: 'https://example.test/b' }, { profileId: 'bob' }]) {
+      expect(sameApplicationResumeScope(scope, { ...scope, ...difference })).toBe(false);
+    }
+    const initial = resolveApplicationResume({ attachment: attached }, snapshot, 'alice', settings);
+    const pending = resolveApplicationResume({ attachment: { ...attached, revision: 'replacement', status: 'extracting' } }, snapshot, 'alice', settings);
+    expect(pending.context?.revision).not.toBe(initial.context?.revision);
+    expect(pending.choice?.source).toBe('ACTIVE');
+    const replacement = { ...document, id: 'new-active' };
+    const selection = { documents: [document, replacement], selections: [{ ...snapshot.selections[0]!, documentId: replacement.id }] };
+    expect(resolveApplicationResume({}, selection, 'alice', settings).context?.revision)
+      .not.toBe(resolveApplicationResume({}, snapshot, 'alice', settings).context?.revision);
+  });
+
+  it('keeps distinct employment and project paragraphs separate after redacting contact details', () => {
+    const originalText = 'WORK EXPERIENCE\n2019–2024: React dashboard\n\nContact: private@example.test\n2025–2026: Go migration';
+    const attachment = { ...attached, document: { ...attached.document!, extraction: { status: 'ready' as const, originalText, warnings: [] } } };
+    const { context } = resolveApplicationResume({ attachment }, snapshot, 'alice', settings);
+    expect(buildResumeContext(context!, [], (value) => value, [], 'Describe your Go experience').sections).toEqual([
+      { document: 'Resume', section: 'Work experience', text: '2019–2024: React dashboard\n\n2025–2026: Go migration' },
+    ]);
+  });
+
+  it('bounds file transfer and round-trips the file bytes', async () => {
+    const file = new File([new Uint8Array([0, 255, 128, 3])], 'test.txt');
+    const base64 = await resumeBytes(file);
+    expect(Array.from(atob(base64), (character) => character.charCodeAt(0))).toEqual([0, 255, 128, 3]);
+    const base = { type: 'applypilot/capture-resume', pageId: scope.pageId, pageUrl: scope.pageUrl,
+      applicationId: scope.applicationId, revision: crypto.randomUUID() };
+    expect(isResumeCapture({ ...base, action: 'transfer', base64 })).toBe(true);
+    expect(isResumeCapture({ ...base, action: 'transfer', base64: 'a'.repeat(28_000_000) })).toBe(false);
+    expect(isResumeCapture({ ...base, action: 'observe', selection: 'file', observedAt: Date.now() - 60_000,
+      userSelected: true, filename: file.name, size: file.size, mime: '' })).toBe(false);
   });
 });
 

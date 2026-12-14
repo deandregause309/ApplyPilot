@@ -19,12 +19,24 @@ export async function extractPdf(bytes: Uint8Array): Promise<ApplicantDocument['
       const reader = page.streamTextContent().getReader();
       let pageText = '';
       let ended = false;
+      let baseline: number | undefined;
+      let lineSpacing: number | undefined;
       try {
         while (length + pageText.length <= extractedTextLimit) {
           const chunk = await reader.read();
           if (chunk.done) { ended = true; break; }
           for (const item of chunk.value.items) {
             if (!('str' in item)) continue;
+            if (item.str.trim() && item.transform[1] === 0 && item.transform[2] === 0) {
+              const y = item.transform[5] as number;
+              const step = baseline === undefined ? 0 : baseline - y;
+              if (step > 0.5 && item.height > 0) {
+                const paragraph = step > (lineSpacing ?? item.height * 1.45) * 1.55;
+                if (paragraph) pageText = pageText.trimEnd() + '\n\n';
+                else lineSpacing = step;
+              }
+              baseline = y;
+            }
             const remaining = extractedTextLimit + 1 - length - pageText.length;
             pageText += (item.str.slice(0, remaining) + (item.hasEOL ? '\n' : ' ')).slice(0, remaining);
             if (length + pageText.length > extractedTextLimit) break;

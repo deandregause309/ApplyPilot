@@ -1,5 +1,7 @@
 import type { GeneratedAnswer, GenerationError, GenerationRequest, ImportedGeneration } from './AnswerGeneration';
 import type { ExecutionSession } from '../../models/execution';
+import type { OllamaStage, QuestionAttempt } from './Ollama';
+import type { ResumeRequestEvidence, resumeAnalysisCounts } from './ResumeAnalysis';
 
 export interface GenerationSession {
   version: 1;
@@ -10,8 +12,18 @@ export interface GenerationSession {
   pageUrl?: string;
   resumeRevision?: string;
   apiDispatched?: boolean;
+  questionsProcessed?: number;
+  questionAttempts?: Record<string, QuestionAttempt>;
+  requestEvidence?: Record<string, ResumeRequestEvidence>;
+  lastPrompt?: ResumeRequestEvidence['messages'];
+  resumeAnalysis?: ReturnType<typeof resumeAnalysisCounts> & { chunks: number; incomplete: boolean; cached: boolean };
+  processing?: { ids: string[]; stage: OllamaStage };
+  batchIssues?: GenerationError[];
+  failureStage?: 'preflight' | 'generation' | 'validation' | 'execution';
+  profileFillFailed?: boolean;
   execution?: ExecutionSession;
   priorExecution?: ExecutionSession;
+  priorUnresolved?: { answers: Extract<GeneratedAnswer, { status: 'needs_information' | 'partial_evidence' }>[]; issues: GenerationError[] };
   startedAt?: number;
   pendingResponse?: string;
   error?: string;
@@ -28,6 +40,6 @@ export function recordImport(session: GenerationSession, imported: ImportedGener
   for (const answer of imported.response.answers) byId.set(answer.questionId, answer);
   const answers = [...byId.values()];
   return { ...session, answers, pendingResponse: undefined, error: undefined,
-    status: answers.some(({ status }) => status === 'ready') ? 'review-required' : 'needs-information',
+    status: answers.some(({ status }) => status !== 'needs_information') ? 'review-required' : 'needs-information',
     issues: imported.issues };
 }

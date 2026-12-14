@@ -8,8 +8,11 @@ import { traceExecution, transportError, transportIssue } from './ExecutionTrace
 import type { ExecutionStage, OperationStatus, TransportCode } from '../../models/execution';
 import { documentRepository, readDocumentPreferences } from '../storage/documents';
 import { expectAttachmentTarget } from './attachment-target';
-import { documentCategories, MiB } from '../../models/document';
-import { documentContextRevision } from '../../core/documents/ResumeContext';
+import { MiB } from '../../models/document';
+import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
+import { readApplicationResumes, readTabResumes } from '../storage/application-resumes';
+import { readGenerationPreferences } from '../storage/ai';
+import { normalizeApplicationUrl } from '../../core/applications/identity';
 import { mappingRepository } from '../storage/classification';
 import { defaultSavedAnswerPreferences } from '../../models/saved-answer';
 import { contextualScope, resumeAnswerContext, savedContextWarning, savedScopeWarning } from '../../core/classification/SavedAnswerContext';
@@ -30,6 +33,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
   const cleanup = action === 'stop' || action === 'finish';
   let timer: ReturnType<typeof setTimeout> | undefined;
   let target: ReturnType<typeof expectAttachmentTarget> | undefined;
+  let pageUrl: string | undefined;
   try {
     if (backgroundText && (action === 'begin' && request.approved.some(({ kind, overwrite }) =>
       overwrite || !['SET_TEXTAREA', 'SET_CONTENTEDITABLE'].includes(kind)) ||
@@ -38,9 +42,11 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     if ((action === 'begin' || action === 'step') && !isSecureApplicationOrigin(scope.origin)) return reply('INSECURE_PAGE');
     if (!cleanup) {
       const tab = backgroundText ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
-      if (tab?.id !== tabId || tab.windowId !== windowId || tab.status === 'loading') return reply('TAB_CHANGED');
+      // Background textarea commands carry the original content page and scan IDs, including when a subframe is loading.
+      if (tab?.id !== tabId || tab.windowId !== windowId || tab.status === 'loading' && (!backgroundText || tab.pendingUrl)) return reply('TAB_CHANGED');
       if (restrictedPage(tab.url)) return reply('NO_ACCESS');
       if (tab.url && new URL(tab.url).origin !== request.scope.origin) return reply('DOCUMENT_CHANGED');
+      pageUrl = normalizeApplicationUrl(tab.url);
     }
     if (action === 'begin' || action === 'step') {
       const profiles = await profileRepository.read();
@@ -48,30 +54,29 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
       if (profiles.activeProfileId !== profileId || !profile) return reply('PROFILE_CHANGED');
       if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.expectedCallingCode !== undefined &&
         request.operation.value.expectedCallingCode !== callingCode(profile.personal.countryCallingCode)) return reply('PROFILE_CHANGED');
-      if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.savedAnswer) {
-        const { id, revision, match } = request.operation.value.savedAnswer;
+      const textValue = action === 'step' && request.operation.value.type === 'text' ? request.operation.value : undefined;
+      const documentState = textValue && (textValue.savedAnswer || textValue.documentContextRevision !== undefined) ?
+        await resolveExecutionResume(tabId, scope, pageUrl, profileId) : undefined;
+      if (textValue?.savedAnswer) {
+        const { id, revision, match } = textValue.savedAnswer;
         const answer = profile.savedAnswers.find((item) => item.id === id && item.updatedAt === revision);
         const metadata = answer?.library;
         const preferences = (await mappingRepository.read()).settings.savedAnswers ?? defaultSavedAnswerPreferences;
         if (!answer || !preferences.enabled || metadata?.archived || metadata?.enabled === false ||
-          normalizeMultiline(answer.answer) !== request.operation.value.text && answer.answer.trim() !== request.operation.value.text) return reply('STALE_PLAN');
-        if (!request.operation.reviewed && (!metadata || metadata.source === 'LEGACY')) return reply('STALE_PLAN');
+          normalizeMultiline(answer.answer) !== textValue.text && answer.answer.trim() !== textValue.text) return reply('STALE_PLAN');
+          if (action === 'step' && !request.operation.reviewed && (!metadata || metadata.source === 'LEGACY')) return reply('STALE_PLAN');
         if (metadata && metadata.source !== 'LEGACY') {
-          if (savedScopeWarning(answer) || !request.operation.reviewed && (!metadata.approved ||
+          if (savedScopeWarning(answer) || action === 'step' && !request.operation.reviewed && (!metadata.approved ||
             contextualScope(answer.question, answer.answer) || !(match === 'EXACT' && preferences.exact || match === 'NORMALIZED' && preferences.normalized))) {
             return reply('STALE_PLAN');
           }
           if ((match === 'SIMILAR' || match === 'PARTIAL') && !preferences.similar) return reply('STALE_PLAN');
-          const resume = metadata.resumeContext ? await documentRepository.selected(profileId, 'RESUME') : undefined;
-          if (savedContextWarning(answer, profile, resumeAnswerContext(resume?.metadata), preferences.freshnessDays)) return reply('STALE_PLAN');
+          if (savedContextWarning(answer, profile, resumeAnswerContext(documentState?.savedResume), preferences.freshnessDays)) return reply('STALE_PLAN');
         }
       }
-      if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.documentContextRevision !== undefined) {
-        const preferences = await readDocumentPreferences();
-        const selected = await Promise.all(documentCategories.map((category) =>
-          (category === 'RESUME' ? preferences.resumeContext : preferences.coverLetterContext) ? documentRepository.selected(profileId, category) : undefined));
-        const revision = documentContextRevision(selected.flatMap((item) => item ? [item.metadata] : []), preferences.contextLimit) ?? '';
-        if (revision !== request.operation.value.documentContextRevision) return reply('DOCUMENT_CONTEXT_CHANGED');
+      if (textValue?.documentContextRevision !== undefined &&
+        textValue.documentContextRevision !== (documentState?.context?.revision ?? '')) {
+        return reply('DOCUMENT_CONTEXT_CHANGED');
       }
     }
     const { sessionId, planId, pageId, scanId, origin } = scope;
@@ -177,4 +182,15 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     traceExecution(requestId, 'TRANSPORT_FAILURE', code);
     return reply(stage === 'CONTENT_DISPATCHED' ? transportIssue(code, 'content') : 'INTERNAL_ERROR', code);
   } finally { target?.done(); clearTimeout(timer); }
+}
+
+async function resolveExecutionResume(tabId: number, { pageId, origin }: ExecutionRequest['scope'], pageUrl: string | undefined, profileId: string) {
+  const [state, snapshot, preferences, ai] = await Promise.all([
+    readTabResumes(tabId), documentRepository.list(), readDocumentPreferences(), readGenerationPreferences(),
+  ]);
+  // Chrome can omit Tab.url without an activeTab grant. The content executor still checks its live page ID and origin.
+  const stored = [state.attachment?.scope, state.fallback?.scope].find((item) => item?.pageId === pageId &&
+    (pageUrl ? item.pageUrl === pageUrl : new URL(item.pageUrl).origin === origin));
+  const choices = stored ? await readApplicationResumes({ ...stored, profileId }) : {};
+  return resolveApplicationResume(choices, snapshot, profileId, preferences, ai.includeResume);
 }

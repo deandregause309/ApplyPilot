@@ -13,7 +13,8 @@ import type { ApplicantProfile } from '../../models/profile';
 import type { ScanResult } from '../../models/scanner';
 import { AnalysisPanel, type AnalysisRevision } from '../classification/AnalysisPanel';
 import type { AnalysisStorageState } from '../classification/use-analysis-storage';
-import { secondaryButton, type Confirm } from '../profiles/controls';
+import { inputClass, secondaryButton, type Confirm } from '../profiles/controls';
+import { ApplicationResume, useApplicationResumes } from '../resumes/ApplicationResume';
 import { ActiveDocumentSelector } from '../resumes/ActiveDocumentSelector';
 import type { DocumentsState } from '../resumes/use-documents';
 import { ApplicationStatus } from './ApplicationStatus';
@@ -29,10 +30,11 @@ import { preparationTracker, recordExecution } from '../../lib/applications/prep
 import { activeDocument } from '../../models/document';
 import { CurrentApplication } from '../history/CurrentApplication';
 import { browser } from 'wxt/browser';
-import { readGenerationSession, watchGenerationSession } from '../../lib/storage/ai';
+import { readGenerationPreferences, readGenerationSession, saveGenerationPreferences, watchGenerationPreferences, watchGenerationSession } from '../../lib/storage/ai';
 import type { GenerationSession } from '../../core/ai/GenerationSession';
 import { localAIConnection } from '../../lib/messaging/ollama-connection';
-import { defaultOllamaModel } from '../../models/ai';
+import { defaultOllamaModel, defaultGenerationPreferences, textareaAutofillModes, type GenerationPreferences, type TextareaAutofillMode } from '../../models/ai';
+import type { OllamaConnection } from '../../core/ai/Ollama';
 
 const issues: Record<ScanIssue, string> = {
   restricted: 'Chrome does not allow access to this page.',
@@ -74,6 +76,10 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const [background, setBackground] = useState<GenerationSession | null>(null);
   const targetTab = state?.tabId;
   const appIdentity = result && state ? applicationId(result, state.pageId) : undefined;
+  const resumeScope = useMemo(() => state?.pageUrl && appIdentity && profileId ? {
+    tabId: state.tabId, pageId: state.pageId, pageUrl: state.pageUrl, applicationId: appIdentity, profileId,
+  } : undefined, [state?.tabId, state?.pageId, state?.pageUrl, appIdentity, profileId]);
+  const applicationResumes = useApplicationResumes(resumeScope);
   useEffect(() => {
     if (targetTab === undefined || !profileId || !appIdentity) return;
     let mounted = true;
@@ -108,7 +114,25 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const recovery = executionRecovery(currentSession?.issue ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
   const executing = busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;
-  const [connection, setConnection] = useState<{ model: string; message: string }>({ model: defaultOllamaModel, message: 'Checking Ollama…' });
+  const [preferences, setPreferences] = useState<GenerationPreferences>();
+  const [savingMode, setSavingMode] = useState(false);
+  const [preferencesError, setPreferencesError] = useState('');
+  const [connection, setConnection] = useState<{ model: string; message: string; state?: OllamaConnection['state'] }>(
+    { model: defaultOllamaModel, message: 'Checking Ollama…' });
+  useEffect(() => {
+    let revision = 0;
+    const refresh = () => {
+      const attempt = ++revision;
+      void readGenerationPreferences().then((saved) => {
+        if (attempt === revision) { setPreferences(saved); setPreferencesError(''); }
+      }).catch(() => {
+        if (attempt === revision) setPreferencesError('Local AI settings could not be loaded. Reopen the panel to retry.');
+      });
+    };
+    const unsubscribe = watchGenerationPreferences(refresh);
+    refresh();
+    return () => { revision++; unsubscribe(); };
+  }, []);
   useEffect(() => {
     let mounted = true;
     let checking = false;
@@ -119,13 +143,20 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         const reply = await localAIConnection();
         if (mounted) setConnection(reply);
       } catch {
-        if (mounted) setConnection((previous) => ({ ...previous, message: 'Ollama connection unavailable' }));
+        if (mounted) setConnection((previous) => ({ ...previous, state: 'error', message: 'Ollama connection unavailable' }));
       } finally { checking = false; }
     }
     void refresh();
     const interval = setInterval(() => void refresh(), 20_000);
     return () => { mounted = false; clearInterval(interval); };
-  }, []);
+  }, [preferences?.model, preferences?.endpoint]);
+  async function saveMode(textareaMode: TextareaAutofillMode) {
+    setSavingMode(true);
+    setPreferencesError('');
+    try { setPreferences(await saveGenerationPreferences({ textareaMode })); }
+    catch { setPreferencesError('Could not save the textarea autofill mode. Try again.'); }
+    finally { setSavingMode(false); }
+  }
   const pageId = state?.pageId;
   useEffect(() => { if (pageId) refreshConnection(); }, [pageId, refreshConnection]);
   const newFields = new Set(currentSession && baseline?.sessionId === currentSession.scope.sessionId && result?.id !== currentSession.scope.scanId ?
@@ -261,18 +292,35 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       job={job} pageId={pageId} profileId={profile.id} openHistory={openHistory} confirm={confirm}
       resume={activeDocument(documents.snapshot, profile.id, 'RESUME')} />
     </details>}
-    {profile && <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}
+    {profile && resumeScope && <ApplicationResume key={resumeScope.applicationId + profile.id} scope={resumeScope} profile={profile}
+      documents={documents} resumes={applicationResumes ?? {}} disabled={executing} includeResume={preferences?.includeResume}
+      jobDescription={result?.jobContext?.description?.value ?? result?.job?.description?.value ?? null}
+      includeJob={preferences?.includeJobDescription === true}
+      rescan={() => void scan()} />}
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
       <p role="status"><span className="font-semibold">Ollama · {connection.model}</span> · {connection.message}</p>
       <button className={secondaryButton} type="button" onClick={openAISettings}>Local AI settings</button>
+      <label className="flex items-center gap-2">Textarea autofill mode
+        <select className={`${inputClass} mt-0 w-auto`} disabled={!preferences || savingMode || executing}
+          value={preferences?.textareaMode ?? defaultGenerationPreferences.textareaMode}
+          onChange={(event) => void saveMode(event.currentTarget.value as TextareaAutofillMode)}>
+          {Object.entries(textareaAutofillModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
     </div>
+    {preferencesError && <p role="alert" className="mb-2 text-xs text-rose-800">{preferencesError}</p>}
     {issue && <p role="alert" className="mb-2 text-xs text-amber-950">{issues[issue]}</p>}
     {result?.warnings.map((warning) => <p key={warning} className="mb-2 text-xs text-amber-950">{warning}</p>)}
     {executionMessage && <p role="alert" className="mb-2 text-xs text-rose-800">{executionMessage}</p>}
     {newFields.size > 0 && <p className="mb-2 text-xs font-medium text-sky-800">{newFields.size} new fields detected or newly required.</p>}
     {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
       scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId, url: state.pageUrl }}
-      profile={profile} storage={analysis} documents={documents} generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
+      profile={profile} storage={analysis} documents={documents} applicationResumes={applicationResumes}
+      generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
+      textareaMode={preferences?.textareaMode ?? defaultGenerationPreferences.textareaMode}
+      autoFillDrafts={preferences?.autoFillDrafts ?? false} includeResume={preferences?.includeResume}
+      aiUnavailable={savingMode ? 'Saving the textarea autofill mode…' : !preferences ? preferencesError || 'Loading Local AI settings…' :
+        connection.state && connection.state !== 'connected' ? connection.message : undefined}
       refreshScan={async () => {
         const next = await dispatch({ action: 'scan' });
         return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
@@ -283,6 +331,13 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         run: recovery === 'reopen-panel' ? () => window.location.reload() : () => void scan(),
       } : undefined}
       session={currentSession} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} scanButton={scanButton}
+      undoGenerated={generation && !generationBusy ? async () => {
+        const restored: unknown = await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo-generated',
+          requestId: generation.request.requestId, tabId: state.tabId, windowId: state.windowId, profileId });
+        if (restored !== true) return null;
+        const next = await dispatch({ action: 'scan' });
+        return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
+      } : undefined}
       trackPreparation={track} stop={() => {
         if (generationBusy && generation) {
           void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: generation.request.requestId,
@@ -309,6 +364,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         });
       }} reanalyze={() => void scan()}
       remaining={readiness ? readiness.required - readiness.completed : 0} advanced={<>
+        {profile && (documents.preferences.attachResume || documents.preferences.attachCoverLetter) &&
+          <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}
         <AdapterStatus scan={result} session={currentSession} analysis={analysisRevision?.scanId === result.id ? analysisRevision : null} />
         {!executing && result.application.status !== 'none' && <ApplicationReadiness scan={result}
           session={currentSession} newFields={newFields} highlight={highlight} />}

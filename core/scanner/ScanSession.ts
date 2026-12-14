@@ -15,6 +15,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   const view = document.defaultView;
   const browserNavigation = (view as (Window & { navigation?: EventTarget }) | null)?.navigation;
   const scanner = createFormScanner();
+  const resumeScanner = createFormScanner();
   const highlighter = createFieldHighlighter();
   let pageId = crypto.randomUUID();
   let route = document.URL;
@@ -98,6 +99,14 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   view?.addEventListener('pageshow', restore);
 
   return {
+    resumeSnapshot(fresh: boolean) {
+      checkRoute();
+      if (suspended) return null;
+      // A separate registry lets upload events identify dynamic controls without changing execution field IDs.
+      const current = fresh ? resumeScanner.scan(document, preferences) : snapshot;
+      if (fresh) resumeScanner.clear();
+      return current ? { pageId, snapshot: current } : null;
+    },
     async execute(command: ExecutionCommand, mark: (stage: ExecutionStage) => void) {
       if (Date.now() >= command.expiresAt) return executionReply(command.requestId, 'REQUEST_EXPIRED');
       if (command.action === 'begin' && !execution.running && pageId === command.scope.pageId &&
