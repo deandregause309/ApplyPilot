@@ -4,7 +4,9 @@ import process from 'node:process';
 const modes = [
   ['Profiles and clean install', 'tests/e2e/profiles.mjs'],
   ['Scanner and execution', 'tests/e2e/scanner.mjs'],
+  ['Kula application access', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_KULA'],
   ['Local AI', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_AI_ANSWERS'],
+  ['Tailored resume upload', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_TAILORED_RESUME'],
   ['GridUnity complete résumé', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_GRIDUNITY'],
   ['GridUnity partial incident', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_GRIDUNITY', 'partial'],
   ['Saved answers', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_SAVED_ANSWERS'],

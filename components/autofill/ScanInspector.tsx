@@ -15,6 +15,7 @@ import { AnalysisPanel, type AnalysisRevision } from '../classification/Analysis
 import type { AnalysisStorageState } from '../classification/use-analysis-storage';
 import { secondaryButton, type Confirm } from '../profiles/controls';
 import { ApplicationResume, useApplicationResumes } from '../resumes/ApplicationResume';
+import { applicationResumeIdentity } from '../../core/documents/ApplicationResumeIdentity';
 import { ActiveDocumentSelector } from '../resumes/ActiveDocumentSelector';
 import type { DocumentsState } from '../resumes/use-documents';
 import { ApplicationStatus } from './ApplicationStatus';
@@ -82,9 +83,13 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const [background, setBackground] = useState<GenerationSession | null>(null);
   const targetTab = state?.tabId;
   const appIdentity = result && state ? applicationId(result, state.pageId) : undefined;
+  const resumeIdentity = result && trackingUrl ? applicationResumeIdentity(result, trackingUrl) : undefined;
+  const resumeKey = resumeIdentity?.key;
+  const canonicalUrl = resumeIdentity?.canonicalUrl;
   const resumeScope = useMemo(() => state?.pageUrl && appIdentity && profileId ? {
     tabId: state.tabId, pageId: state.pageId, pageUrl: state.pageUrl, applicationId: appIdentity, profileId,
-  } : undefined, [state?.tabId, state?.pageId, state?.pageUrl, appIdentity, profileId]);
+    identity: resumeKey && canonicalUrl ? { key: resumeKey, canonicalUrl } : undefined,
+  } : undefined, [state?.tabId, state?.pageId, state?.pageUrl, appIdentity, profileId, resumeKey, canonicalUrl]);
   const applicationResumes = useApplicationResumes(resumeScope);
   useEffect(() => {
     if (targetTab === undefined || !profileId || !appIdentity) return;
@@ -319,18 +324,17 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const restricted = issue === 'restricted' || issue === 'insecure-page';
   const scanButton = { run: () => void scan(), disabled: !ready || busy || restricted || executing, busy, scanned: Boolean(result) };
   return <section aria-labelledby="application-detection">
-    <ApplicationStatus result={result} restricted={restricted} busy={busy} ready={ready && !executing} profileControl={profileControl} />
+    <ApplicationStatus result={result} restricted={restricted} busy={busy} ready={ready && !executing} profileControl={profileControl}
+      resumeControl={profile && resumeScope && <ApplicationResume key={resumeScope.applicationId + profile.id} scope={resumeScope} profile={profile}
+        documents={documents} resumes={applicationResumes} disabled={executing} includeResume={preferences?.includeResume}
+        jobDescription={result?.jobContext?.description?.value ?? result?.job?.description?.value ?? null}
+        includeJob={preferences?.includeJobDescription === true} rescan={() => void scan()} />} />
     {job && profile && pageId && <details className="mb-2 text-xs" aria-label="Application tracking controls">
       <summary className="cursor-pointer font-medium">Application tracking</summary>
       <CurrentApplication key={JSON.stringify([job.identity.key, profile.id, state?.tabId])}
       job={job} pageId={pageId} profileId={profile.id} openHistory={openHistory} confirm={confirm}
       resume={activeDocument(documents.snapshot, profile.id, 'RESUME')} />
     </details>}
-    {profile && resumeScope && <ApplicationResume key={resumeScope.applicationId + profile.id} scope={resumeScope} profile={profile}
-      documents={documents} resumes={applicationResumes ?? {}} disabled={executing} includeResume={preferences?.includeResume}
-      jobDescription={result?.jobContext?.description?.value ?? result?.job?.description?.value ?? null}
-      includeJob={preferences?.includeJobDescription === true}
-      rescan={() => void scan()} />}
     <p role="status" className="mb-2 text-xs text-slate-700"><span className="font-semibold">Ollama · {connection.model}</span> · {connection.message}</p>
     <details className="mb-2 text-xs text-slate-700">
       <summary className="cursor-pointer font-medium">Advanced AI settings</summary>

@@ -26,8 +26,8 @@ assert.equal(manifest.web_accessible_resources, undefined);
 assert.ok(!/https?:|unsafe-eval/i.test(manifest.content_security_policy?.extension_pages ?? ''));
 assert.equal(manifest.content_scripts.length, 1);
 assert.deepEqual([...manifest.content_scripts[0].matches].sort(), [
-  'https://boards.greenhouse.io/*', 'https://job-boards.eu.greenhouse.io/*', 'https://job-boards.greenhouse.io/*',
-  'https://jobs.ashbyhq.com/*', 'https://jobs.eu.lever.co/*', 'https://jobs.lever.co/*',
+  'https://boards.greenhouse.io/*', 'https://careers.kula.ai/*', 'https://job-boards.eu.greenhouse.io/*',
+  'https://job-boards.greenhouse.io/*', 'https://jobs.ashbyhq.com/*', 'https://jobs.eu.lever.co/*', 'https://jobs.lever.co/*',
 ]);
 assert.equal(manifest.content_scripts[0].all_frames, undefined);
 assert.equal(manifest.content_scripts[0].world, undefined);

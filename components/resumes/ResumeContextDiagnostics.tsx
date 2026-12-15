@@ -4,7 +4,8 @@ import type { ApplicantDocument } from '../../models/document';
 import type { ApplicationResume } from '../../models/application-resume';
 import { statusText, type OperationResult } from '../../models/execution';
 
-const sourceLabels = { ATTACHED: 'Attached to application', SELECTED: 'Selected for application', ACTIVE: 'Active library resume', MASTER: 'Selected library fallback' };
+const sourceLabels = { TAILORED: 'Tailored resume upload', LIBRARY: 'Selected from the library', ATTACHED: 'Attached to application',
+  SELECTED: 'Selected for application', ACTIVE: 'Active library resume', MASTER: 'Explicit master resume' };
 const statusLabels = {
   READY: 'Ready', PARTIAL_EVIDENCE: 'Partial evidence', NEEDS_INFORMATION: 'Needs information',
   GENERATION_ERROR: 'Generation error', VALIDATION_ERROR: 'Validation error', FILL_ERROR: 'Fill error',

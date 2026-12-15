@@ -1,5 +1,5 @@
 import { launch, type LaunchedChrome, type RemoteDebuggingPipes } from 'chrome-launcher';
-import { mkdir } from 'node:fs/promises';
+import { access, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExtensionRunner, Wxt } from 'wxt';
 
@@ -72,9 +72,11 @@ async function poll<T>(check: () => Promise<T | undefined>, timeout = 4000) {
 }
 
 async function extensionTab(protocol: ReturnType<typeof devTools>, url: string, expression: string) {
-  const { targetId } = await protocol.send<{ targetId: string }>('Target.createTarget', { url, background: true });
+  const { targetId } = await protocol.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
   try {
     const { sessionId } = await protocol.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    const navigation = await protocol.send<{ errorText?: string }>('Page.navigate', { url }, sessionId);
+    if (navigation.errorText) throw new Error(`Chrome could not open ${url}: ${navigation.errorText}`);
     const pageReady = await poll(async () => {
       const state = await protocol.send<{ result: { value?: boolean } }>('Runtime.evaluate', {
         expression: `location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`, returnByValue: true,
@@ -83,7 +85,9 @@ async function extensionTab(protocol: ReturnType<typeof devTools>, url: string, 
     });
     if (!pageReady) throw new Error(`Chrome did not load the temporary development tab at ${url}.`);
     const response = await protocol.send<{ result: { value?: { error?: string } }; exceptionDetails?: unknown }>(
-      'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+      'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId).catch((error: unknown) => {
+      throw new Error(`Chrome did not finish checking ${url}.`, { cause: error });
+    });
     if (response.exceptionDetails || response.result.value?.error) {
       throw new Error(response.result.value?.error ?? 'Chrome could not refresh the development extension.');
     }
@@ -92,7 +96,7 @@ async function extensionTab(protocol: ReturnType<typeof devTools>, url: string, 
   }
 }
 
-async function installExtension(pipes: RemoteDebuggingPipes, path: string) {
+async function installExtension(pipes: RemoteDebuggingPipes, path: string, existingProfile: boolean) {
   const protocol = devTools(pipes);
   try {
     const { id } = await protocol.send<{ id?: string }>('Extensions.loadUnpacked', { path });
@@ -103,11 +107,13 @@ async function installExtension(pipes: RemoteDebuggingPipes, path: string) {
       const { targetInfos } = await protocol.send<{ targetInfos: { type: string; url: string; targetId: string }[] }>('Target.getTargets');
       return targetInfos.filter((target) => target.type === 'service_worker' && target.url === url);
     };
-    const previous = new Set((await workers()).map(({ targetId }) => targetId));
-    // Loading the same unpacked ID can leave a registered background script from an earlier build.
-    await extensionTab(protocol, 'chrome://extensions/', `new Promise(resolve =>
-      chrome.developerPrivate.reload(${JSON.stringify(id)}, {failQuietly:true, populateErrorForUnpacked:true},
-        () => resolve({error:chrome.runtime.lastError?.message})))`);
+    const previous = new Set<string>();
+    if (existingProfile) {
+      // An existing profile can retain a registered background script from an earlier build.
+      (await workers()).forEach(({ targetId }) => previous.add(targetId));
+      // Reload from the installed extension. Chrome can destroy the page before acknowledging the call.
+      await extensionTab(protocol, origin + 'resume-parser.html', 'chrome.runtime.reload()').catch(() => {});
+    }
     const findReplacement = async () => {
       const active = await workers();
       if (active.some(({ targetId }) => previous.has(targetId))) return;
@@ -135,6 +141,7 @@ export function createChromeDevRunner(wxt: Wxt): ExtensionRunner {
 
     async openBrowser() {
       const userDataDir = join(wxt.config.wxtDir, 'chrome-profile');
+      const existingProfile = await access(join(userDataDir, 'Default', 'Preferences')).then(() => true, () => false);
       await mkdir(userDataDir, { recursive: true });
       chrome = await launch({
         chromePath: wxt.config.webExt.config.binaries?.chrome,
@@ -152,7 +159,7 @@ export function createChromeDevRunner(wxt: Wxt): ExtensionRunner {
       try {
         const pipes = chrome.remoteDebuggingPipes;
         if (!pipes) throw new Error('Chrome did not open its DevTools pipe.');
-        const extensionId = await installExtension(pipes, wxt.config.outDir);
+        const extensionId = await installExtension(pipes, wxt.config.outDir, existingProfile);
         wxt.logger.success(`Opened Chrome (PID ${chrome.pid}) with the refreshed ApplyPilot extension (${extensionId}).`);
       } catch (error) {
         chrome.kill();

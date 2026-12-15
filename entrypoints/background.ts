@@ -14,13 +14,14 @@ import { receiveAttachmentTarget } from '../lib/messaging/attachment-target';
 import { isObservation, removeObservation, routeObservation } from '../lib/applications/observation-routing';
 import { initializeReminders } from '../lib/applications/reminders';
 import { isGenerationCommand, routeGeneration, stopGenerationForTab } from '../lib/messaging/ai-generation';
-import { installBackgroundAIRecovery } from '../lib/messaging/background-ai';
+import { installBackgroundAIRecovery, stopBackgroundAIForResume } from '../lib/messaging/background-ai';
 import { checkOllama } from '../core/ai/Ollama';
 import { defaultGenerationPreferences } from '../models/ai';
 import { isResumeCapture } from '../lib/messaging/application-resume';
 import { routeResumeCapture } from '../lib/messaging/resume-capture-routing';
 import { removeApplicationResumes, removeOtherPageResumes, watchResumeReplacements } from '../lib/storage/application-resumes';
 import { normalizeApplicationUrl } from '../core/applications/identity';
+import { watchResumeAssociations } from '../lib/storage/resume-associations';
 
 export default defineBackground({
   type: 'module',
@@ -28,6 +29,7 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
+    watchResumeAssociations(stopBackgroundAIForResume);
     watchResumeReplacements((tabId, attachmentChanged, fallbackChanged, jobChanged) => {
       void readGenerationPreferences().then((ai) => {
         if (jobChanged || ai.includeResume && (fallbackChanged || attachmentChanged)) {

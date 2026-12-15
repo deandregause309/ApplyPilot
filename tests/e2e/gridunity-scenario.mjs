@@ -97,6 +97,7 @@ async function withGridUnityOllamaFixture(options) {
 async function runGridUnity({ root, panel, host, send, page, ui, text, click, eventually, scan, fixture,
   ollamaEndpoint, ollamaModel, live, missing, partial, selectedResumePath, reportPath, chats, fixtureOllama }) {
   const selectedPath = selectedResumePath ? resolve(selectedResumePath) : join(root, 'testing.pdf');
+  const directUpload = live || !fixtureOllama && !missing;
   const resumeName = basename(selectedPath);
   const masterPath = join(root, 'unrelated-master.txt');
   await writeFile(masterPath, 'Unrelated master resume. Managed textile purchases for Example Technologies.');
@@ -155,13 +156,12 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   if (!live) assert.match(scanned.jobContext.requiredQualifications.value, /Terraform/);
   await text('No accessible application resume.');
   await text('Job description available.');
-  const chooseResume = 'input[aria-label="Select this job’s resume"]';
-  await ui(`document.querySelector(${JSON.stringify(chooseResume)}).closest('details').open = true`);
-  const { root: { nodeId: resumeRoot } } = await send('DOM.getDocument', {}, panel);
-  const resumeInput = await send('DOM.querySelector', { nodeId: resumeRoot, selector: chooseResume }, panel);
-  await send('DOM.setFileInputFiles', { nodeId: resumeInput.nodeId, files: [live ? selectedPath : masterPath] }, panel);
-  await text('Using selected resume');
-  if (!live) {
+  if (directUpload) {
+    const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
+    const input = await send('DOM.querySelector', { nodeId, selector: 'input[aria-label="Upload Tailored Resume"]' }, panel);
+    await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [selectedPath] }, panel);
+    await text(`${resumeName} · Ready for AI`);
+  } else {
     const { root: { nodeId } } = await send('DOM.getDocument', {}, host);
     const input = await send('DOM.querySelector', { nodeId, selector: '#attached-resume' }, host);
     await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [selectedPath] }, host);
@@ -210,17 +210,37 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   const containsUnrelated = /Example Technologies|Unrelated profile history|textile purchases/i;
   assert.equal(containsUnrelated.test(JSON.stringify(run.request.applicant)), false);
   assert.equal(run.request.resume?.filename, resumeName);
-  assert.equal(run.request.resume?.source, live ? 'SELECTED' : 'ATTACHED');
+  assert.equal(run.request.resume?.source, directUpload ? 'TAILORED' : 'ATTACHED');
   assert.equal(run.request.scope.profileId, profileId);
-  const selection = await ui(`(async () => {
+  const selection = directUpload ? await ui(`(async () => {
+    const entries = Object.entries(await chrome.storage.local.get(null));
+    const row = entries.find(([key, value]) => key.startsWith('application.resume-association.v1.') &&
+      value.tailored?.profileId === ${JSON.stringify(profileId)})?.[1].tailored;
+    if (!row) return;
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('applypilot-documents');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const document = await new Promise((resolve, reject) => {
+        const request = database.transaction('documents').objectStore('documents').get(row.documentId);
+        request.onsuccess = () => resolve(request.result?.metadata);
+        request.onerror = () => reject(request.error);
+      });
+      return { scope: { profileId: row.profileId, applicationId: row.applicationId, pageUrl: row.canonicalUrl },
+        filename: row.filename, source: 'TAILORED', extractedCharacters: document?.extraction.originalText.length,
+        pages: document?.extraction.pageCount };
+    } finally { database.close(); }
+  })()`) : await ui(`(async () => {
     const key = ${JSON.stringify('application.resume.v1.' + run.request.scope.tabId)};
-    const { attachment, fallback } = (await chrome.storage.session.get(key))[key] ?? {};
-    const selected = ${live} ? fallback : attachment;
+    const { attachment: selected } = (await chrome.storage.session.get(key))[key] ?? {};
     return selected && { scope: selected.scope, filename: selected.document?.filename, source: selected.source,
       extractedCharacters: selected.document?.extraction.originalText.length, pages: selected.document?.extraction.pageCount };
   })()`);
   assert.equal(selection.scope.profileId, profileId);
-  assert.equal(selection.scope.applicationId, run.request.scope.applicationId);
+  assert.equal(selection.scope.applicationId, directUpload ? JSON.stringify(['ashby', 'jobs.ashbyhq.com', 'gridunity', gridUnityPosting.split('/').at(-1)]) :
+    run.request.scope.applicationId);
   assert.equal(new URL(selection.scope.pageUrl).pathname, gridUnityPosting + '/application');
   assert.equal(selection.extractedCharacters, run.request.resume.extractedCharacters);
   assert.ok(chats?.length >= 3);

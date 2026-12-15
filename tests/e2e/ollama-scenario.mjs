@@ -73,6 +73,17 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       execution: run?.execution?.status, results: run?.execution?.results.map(({ status, verification }) => ({ status, verification })) }), { cause: error });
   });
   const submitted = () => page('document.querySelector("form")?.dataset.submissions');
+  const uploadProjectResume = async () => {
+    await eventually('upload control enabled', () => ui('Boolean(document.querySelector(\'input[aria-label="Upload Tailored Resume"]:enabled\'))'));
+    await ui(`(() => {
+      const input = document.querySelector('input[aria-label="Upload Tailored Resume"]');
+      const files = new DataTransfer();
+      files.items.add(new File([${JSON.stringify(projectEvidence)}], 'project.txt', { type: 'text/plain' }));
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await text('project.txt · Ready for AI');
+  };
   try {
     const [first, second] = await ui(`(async () => {
       const now = new Date().toISOString();
@@ -107,6 +118,8 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
         '<label>What is a transaction?<textarea id="transaction" required></textarea></label>');
     })()`);
     await click('Scan Page');
+    await text('Upload Tailored Resume');
+    await uploadProjectResume();
     await eventually('required and optional AI questions', () => ui(`(() => {
       const pending = [...document.querySelectorAll('[aria-label="Textarea AI diagnostics"] dt')]
         .find(node => node.textContent === 'AI questions pending')?.nextElementSibling?.textContent;
@@ -280,6 +293,8 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     })()`);
     const pending = (count) => ui(`document.querySelector('[aria-label="Textarea AI diagnostics"]')?.textContent.includes('AI questions pending${count}')`);
     await click('Scan Page');
+    await text('Upload Tailored Resume');
+    await uploadProjectResume();
     await eventually('only optional questions enable autofill', async () => await pending(5) &&
       ui('!document.querySelector(\'button[aria-label="Autofill application"]\').disabled'));
     const beforeOptional = requests.length;

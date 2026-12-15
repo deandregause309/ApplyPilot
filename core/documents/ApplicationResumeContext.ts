@@ -1,4 +1,4 @@
-import type { ApplicationResume } from '../../models/application-resume';
+import type { ApplicationResume, ResumeAssociation, ResumeAssociations } from '../../models/application-resume';
 import { activeDocument, type ApplicantDocument, type DocumentPreferences, type DocumentSnapshot } from '../../models/document';
 import type { ApplicantProfile } from '../../models/profile';
 import { documentContextRevision, type ResumeContextSource } from './ResumeContext';
@@ -9,7 +9,7 @@ function readable(document: ApplicantDocument | undefined): document is Applican
 }
 
 export function resolveApplicationResume(
-  { attachment, fallback }: { attachment?: ApplicationResume; fallback?: ApplicationResume },
+  { attachment, fallback, associations = {} }: { attachment?: ApplicationResume; fallback?: ApplicationResume; associations?: ResumeAssociations },
   snapshot: DocumentSnapshot, profileId: string, preferences: DocumentPreferences, includeResume = true,
 ) {
   const owned = (document: ApplicantDocument | undefined) =>
@@ -19,29 +19,42 @@ export function resolveApplicationResume(
   const selected = fallback?.source === 'SELECTED' && fallback.scope.profileId === profileId ? fallback : undefined;
   const attached = attachment?.scope.profileId === profileId && attachment.status !== 'removed' ? attachment : undefined;
   const active = activeDocument(snapshot, profileId, 'RESUME');
+  const linked = (association: ResumeAssociation | undefined) => {
+    if (association?.profileId !== profileId || association.status !== 'ready') return;
+    const document = owned(snapshot.documents.find(({ id, checksum }) => id === association.documentId && checksum === association.checksum));
+    return document && { ...document, filename: association.filename };
+  };
+  const { tailored: upload, library, master } = associations;
   const candidates = [
+    { source: 'TAILORED', document: linked(upload), revision: upload?.revision },
+    { source: 'LIBRARY', document: linked(library), revision: library?.revision },
+    { source: 'MASTER', document: linked(master), revision: master?.revision },
     { source: 'ATTACHED', document: ready(attached), revision: attached?.revision },
     { source: 'SELECTED', document: ready(selected), revision: selected?.revision },
     { source: 'MASTER', document: fallback?.source === 'MASTER' && fallback.scope.profileId === profileId ?
       owned(snapshot.documents.find(({ id }) => id === fallback.documentId)) : undefined, revision: fallback?.revision },
   ] as const;
   const waitingForAttachment = attached?.status === 'extracting' || attached?.status === 'detected';
-  const available = waitingForAttachment ? undefined : candidates.find(({ document }) => document);
-  const enabled = includeResume && (available?.source === 'ATTACHED' || waitingForAttachment || (selected?.useForAI ?? Boolean(attached || fallback)));
+  const explicit = candidates.slice(0, 3).find(({ document }) => document);
+  const available = upload ? explicit?.source === 'TAILORED' ? explicit : undefined :
+    explicit ?? (waitingForAttachment ? undefined : candidates.slice(3).find(({ document }) => document));
+  const enabled = includeResume && Boolean(upload || library || master || available?.source === 'ATTACHED' || waitingForAttachment ||
+    (selected?.useForAI ?? Boolean(attached || fallback)));
   const choice = enabled ? available : undefined;
   const resume = choice?.document;
   const tailored = Boolean(resume);
-  const blocked = Boolean(enabled && !resume && (attached || fallback));
+  const blocked = Boolean(upload && !resume || enabled && !resume && (attached || fallback));
   const cover = includeResume && preferences.coverLetterContext && !tailored && !blocked ?
     activeDocument(snapshot, profileId, 'COVER_LETTER') : undefined;
   const documents = [resume, cover].filter((item): item is ApplicantDocument => Boolean(item));
   const limit = preferences.contextLimit;
   const documentRevision = documentContextRevision(documents, limit);
   const revision = choice ? JSON.stringify([choice.source, choice.revision, documentRevision]) : blocked ?
-    JSON.stringify([attachment?.revision, attachment?.status, fallback?.revision, fallback?.status]) : documentRevision;
-  const context: ResumeContextSource | undefined = revision ? { documents, limit, revision, tailored, blocked,
+    JSON.stringify([upload?.revision, upload?.status, attachment?.revision, attachment?.status, fallback?.revision, fallback?.status]) : documentRevision;
+  const context: ResumeContextSource | undefined = revision || !resume ? { documents, limit, revision, tailored, blocked,
+    requiresResume: !resume,
     ...(choice && { resumeSource: choice.source }) } : undefined;
-  const savedResume = available?.document ?? (!attached && !fallback ? owned(active) : undefined);
+  const savedResume = available?.document ?? (!upload && !library && !master && !attached && !fallback ? owned(active) : undefined);
   return { context, resume, choice, available, active, blocked, savedResume, enabled };
 }
 

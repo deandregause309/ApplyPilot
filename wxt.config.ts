@@ -35,7 +35,7 @@ export default defineConfig({
   manifest: {
     name: 'ApplyPilot',
     version: packageJson.version,
-    version_name: 'V0.1.1',
+    version_name: `V${packageJson.version}`,
     description: 'A local workspace for job applications.',
     minimum_chrome_version: '116',
     permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications', 'offscreen'],

@@ -6,11 +6,27 @@ export interface ApplicationResumeScope {
   applicationId: string;
   pageUrl: string;
   profileId: string;
+  identity?: { key: string; canonicalUrl: string };
 }
+
+export interface ResumeAssociation {
+  applicationId: string;
+  canonicalUrl: string;
+  profileId: string;
+  revision: string;
+  status: 'extracting' | 'ready' | 'failed';
+  uploadedAt: number;
+  filename: string;
+  documentId?: string;
+  checksum?: string;
+  message?: string;
+}
+
+export type ResumeAssociations = Partial<Record<'tailored' | 'library' | 'master', ResumeAssociation>>;
 
 export interface ApplicationResume {
   scope: ApplicationResumeScope;
-  source: 'ATTACHED' | 'SELECTED' | 'MASTER';
+  source: 'TAILORED' | 'LIBRARY' | 'ATTACHED' | 'SELECTED' | 'MASTER';
   revision: string;
   status: 'detected' | 'extracting' | 'ready' | 'unavailable' | 'failed' | 'removed';
   capturedAt: number;

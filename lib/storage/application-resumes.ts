@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
-import { sameApplicationResumeScope, type ApplicationResume, type ApplicationResumeScope } from '../../models/application-resume';
+import { sameApplicationResumeScope, type ApplicationResume, type ApplicationResumeScope, type ResumeAssociations } from '../../models/application-resume';
+import { readResumeAssociations, resumeAssociationKey } from './resume-associations';
 
 const prefix = 'application.resume.v1.';
 const keyFor = (tabId: number) => prefix + tabId;
@@ -22,12 +23,15 @@ export async function updateTabResumes<T>(tabId: number, update: (state: TabResu
   });
 }
 
-export type ApplicationResumes = TabResumes;
+export type ApplicationResumes = TabResumes & { associations?: ResumeAssociations };
 
 export async function readApplicationResumes(scope: ApplicationResumeScope): Promise<ApplicationResumes> {
-  const { attachment, fallback, jobDescription } = await readTabResumes(scope.tabId);
+  const [{ attachment, fallback, jobDescription }, associations] = await Promise.all([
+    readTabResumes(scope.tabId), readResumeAssociations(scope),
+  ]);
   const samePage = attachment && sameApplicationResumeScope({ ...attachment.scope, profileId: scope.profileId }, scope);
   return {
+    associations,
     attachment: samePage && attachment.scope.profileId === scope.profileId ? attachment :
       samePage && attachment.status !== 'removed' ? { scope, source: 'ATTACHED', revision: attachment.revision, status: 'unavailable',
         capturedAt: attachment.capturedAt, message: 'Select this applicant’s resume for this application.' } as ApplicationResume : undefined,
@@ -36,9 +40,10 @@ export async function readApplicationResumes(scope: ApplicationResumeScope): Pro
   };
 }
 
-export function watchApplicationResumes(tabId: number, notify: () => void) {
+export function watchApplicationResumes(scope: ApplicationResumeScope, notify: () => void) {
+  const associationKey = resumeAssociationKey(scope);
   const listener: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
-    if (area === 'session' && keyFor(tabId) in changes) notify();
+    if (area === 'session' && keyFor(scope.tabId) in changes || area === 'local' && associationKey && associationKey in changes) notify();
   };
   browser.storage.onChanged.addListener(listener);
   return () => browser.storage.onChanged.removeListener(listener);

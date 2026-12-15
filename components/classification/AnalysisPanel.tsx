@@ -31,9 +31,12 @@ import { reviewAnswerIdentity, reviewFieldIdentity } from './ReviewRevision';
 import type { AnalysisStorageState } from './use-analysis-storage';
 import { useAnswerDrafts } from './use-answer-drafts';
 import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
+import { applicationResumeIdentity } from '../../core/documents/ApplicationResumeIdentity';
 import { readApplicationResumes, type ApplicationResumes } from '../../lib/storage/application-resumes';
+import { resumeAssociationKey, resumeAssociationRevision } from '../../lib/storage/resume-associations';
+import type { ApplicationResumeScope } from '../../models/application-resume';
 import { resumeCaptureTimeout } from '../../lib/messaging/application-resume';
-import { readDocumentPreferences } from '../../lib/storage/documents';
+import { documentRepository, readDocumentPreferences } from '../../lib/storage/documents';
 import type { DocumentsState } from '../resumes/use-documents';
 import { ResumeContextDiagnostics } from '../resumes/ResumeContextDiagnostics';
 import { CurrentAnswerSave } from './SavedAnswerActions';
@@ -296,7 +299,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const rejectedBeforeGeneration = new Set(entries.flatMap(({ field, entry }) =>
     isMultiline(field) && field.hasValue === false &&
       field.visible && field.interactable && (aiBlocked || !aiEligible(field, entry)) ? [field.id] : []));
-  if (resumeDecision?.blocked && current) {
+  if ((resumeDecision?.blocked || resumeDecision?.context?.requiresResume) && current) {
     for (const { id } of autofillGenerationQuestions({ ...current, documents: undefined }, 'ALL_TEXTAREAS', true)) {
       if (eligible.some((question) => question.id === id)) continue;
       rejectedBeforeGeneration.add(id);
@@ -397,6 +400,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       const preferences = aiUnavailable ? undefined : await readGenerationPreferences();
       const documentPreferences = await readDocumentPreferences();
       let scopedResumes: ApplicationResumes = {};
+      let resumeScope: ApplicationResumeScope | undefined;
       if (page.url && preferences) {
         if (target || regenerate && !canRestoreAI || !regenerate && !selected.length) {
           const latest = await refreshScan();
@@ -404,23 +408,28 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           fresh = latest;
         }
         if (applicationId(fresh, page.documentId) !== appId) throw new Error('The application changed during Autofill. Scan the current page and retry.');
-        const scope = { tabId: page.tabId, pageId: page.documentId, pageUrl: page.url, applicationId: appId, profileId: profile.id };
-        scopedResumes = await readApplicationResumes(scope);
-        const extracting = () => [scopedResumes.attachment, scopedResumes.fallback]
-          .some((item) => item?.status === 'extracting' && Date.now() - item.capturedAt < resumeCaptureTimeout);
+        resumeScope = { tabId: page.tabId, pageId: page.documentId, pageUrl: page.url, applicationId: appId, profileId: profile.id,
+          identity: applicationResumeIdentity(fresh, page.url) };
+        scopedResumes = await readApplicationResumes(resumeScope);
+        const extracting = () => {
+          const upload = scopedResumes.associations?.tailored;
+          return upload ? upload.status === 'extracting' && Date.now() - upload.uploadedAt < resumeCaptureTimeout :
+            [scopedResumes.attachment, scopedResumes.fallback].some((item) =>
+              item?.status === 'extracting' && Date.now() - item.capturedAt < resumeCaptureTimeout);
+        };
         const deadline = Date.now() + resumeCaptureTimeout;
-        while (resolveApplicationResume(scopedResumes, documents.snapshot, profile.id, documentPreferences,
-          preferences.includeResume).enabled && extracting() && Date.now() < deadline) {
+        while (preferences.includeResume && extracting() && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 150));
-          scopedResumes = await readApplicationResumes(scope);
+          scopedResumes = await readApplicationResumes(resumeScope);
         }
       }
-      const resolved = resolveApplicationResume(scopedResumes, documents.snapshot, profile.id, documentPreferences,
+      const currentDocuments = scopedResumes.associations ? { ...documents, snapshot: await documentRepository.list() } : documents;
+      const resolved = resolveApplicationResume(scopedResumes, currentDocuments.snapshot, profile.id, documentPreferences,
         preferences?.includeResume ?? includeResume === true);
       const nextSavedResume = resumeAnswerContext(resolved.savedResume);
       const nextJobRevision = generationJobRevision(fresh, scopedResumes.jobDescription?.text);
       const nextPlan = prepareAutofillPlan({ scan: fresh, tabId: page.tabId, documentId: page.documentId, profile,
-        settings, mappings, documents, documentRevision: resolved.context?.revision,
+        settings, mappings, documents: currentDocuments, documentRevision: resolved.context?.revision,
         jobRevision: nextJobRevision, savedResumeContext: nextSavedResume })({ overrides: analyzed?.overrides, bindings });
       const next = { scan: fresh, tabId: page.tabId, pageId: page.documentId, profile, plan: nextPlan,
         documents: resolved.context, manualJobDescription: scopedResumes.jobDescription?.text,
@@ -458,6 +467,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       traceAutofill('AI_QUESTIONS_COLLECTED', context);
       await saveGenerationSession({ ...startGeneration(request), captureDiagnostics,
         windowId: page.windowId, pageUrl: page.url,
+        resumeAssociationKey: resumeScope && resumeAssociationKey(resumeScope),
+        resumeAssociationRevision: resumeScope && resumeAssociationRevision(scopedResumes.associations),
         resumeRevision: nextSavedResume, priorExecution, priorUnresolved, profileFillFailed: standardIssues });
       setCaptureDiagnostics(false);
       traceAutofill('AI_REQUEST_PREPARED', context);
@@ -561,6 +572,16 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       </dl>
       {message && <p role="status" className="text-xs text-sky-900">{message}</p>}
     </fieldset>}
+    <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining}
+      aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
+      phase={displayPhase === 'COMPLETED' && (remaining || aiCount) ? 'PARTIALLY_COMPLETED' : displayPhase}
+      disabledReason={unavailable}
+      fillingTextarea={currentGeneration?.processing?.stage === 'filling'}
+      generationProgress={generationBusy && aiQuestions.length ? `${Math.min(processed + 1, aiQuestions.length)} of ${aiQuestions.length}` : undefined}
+      blocked={executing || starting || generationBusy || !profile || !plan || !draftsLoaded || !documents.loaded || storageError}
+      generationBusy={generationBusy} priorUndo={priorUndo} undoBusy={executing || starting} fill={() => void autofill()} stop={stop}
+      undo={() => { setFillPhase('IDLE'); undo(); }} recovery={recovery}
+      retry={plan && retry.length ? () => fillReviewed(plan, retry) : undefined} />
     <details className="mt-3 rounded-lg border border-slate-200 bg-white text-sm" aria-label="Advanced diagnostics">
       <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700">Advanced Diagnostics</summary>
       <div className="space-y-3 border-t border-slate-100 px-3 py-2">
@@ -679,16 +700,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         {advanced}
       </div>
     </details>
-    <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining}
-      aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
-      phase={displayPhase === 'COMPLETED' && (remaining || aiCount) ? 'PARTIALLY_COMPLETED' : displayPhase}
-      disabledReason={unavailable}
-      fillingTextarea={currentGeneration?.processing?.stage === 'filling'}
-      generationProgress={generationBusy && aiQuestions.length ? `${Math.min(processed + 1, aiQuestions.length)} of ${aiQuestions.length}` : undefined}
-      blocked={executing || starting || generationBusy || !profile || !plan || !draftsLoaded || !documents.loaded || storageError}
-      generationBusy={generationBusy} priorUndo={priorUndo} undoBusy={executing || starting} fill={() => void autofill()} stop={stop}
-      undo={() => { setFillPhase('IDLE'); undo(); }} recovery={recovery}
-      retry={plan && retry.length ? () => fillReviewed(plan, retry) : undefined} />
   </section>;
 
   function renderRow({ entry, field, override, identity, operation }: (typeof entries)[number]) {

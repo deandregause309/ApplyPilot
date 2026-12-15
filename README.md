@@ -1,4 +1,4 @@
-# ApplyPilot v0.1.1
+# ApplyPilot v0.1.2
 
 ApplyPilot is a local-first Chrome extension for job applications. The side panel manages applicant profiles and saved answers, scans application forms, and fills selected fields after you review the proposed answers.
 
@@ -37,18 +37,19 @@ Set `APPLYPILOT_TEST_REAL_CLIPBOARD=1` when running `npm run test:scanner` to ve
 3. Click **Load unpacked** and select `.output/chrome-mv3`.
 4. Open ApplyPilot from the Extensions menu or the pinned toolbar icon.
 
-Run `npm run zip` to create `.output/applypilot-0.1.1-chrome.zip`, then `npm run test:package` to verify its contents and manifest. Production builds run independently of the development server. The version remains pre-1.0 while final release gates are open.
+Run `npm run zip` to create `.output/applypilot-0.1.2-chrome.zip`, then `npm run test:package` to verify its contents and manifest. Production builds run independently of the development server. The version remains pre-1.0 while final release gates are open.
 
 ## Local resumes and cover letters
 
 1. Run `npm run dev` and open ApplyPilot from the Chrome toolbar. Create or select a synthetic applicant in **Profiles**, then open **Resumes**.
 2. Choose the profile and document category. Pick or drop PDF, DOCX, and UTF-8 TXT files. Expand **Preview and edit document** to review the text and detected sections, or save a text correction. **Download original** returns the original file bytes.
 3. Choose active attachments in **Resumes** or in **Advanced diagnostics** when attachment autofill is enabled. The first file in each category becomes active for that profile. A document can be reassigned to another profile through **Save details**.
-4. Open **Application resume** to see the resume in use. A readable attachment on this application takes priority, followed by an explicitly selected application-specific file and an explicitly selected master fallback. ApplyPilot waits for local extraction before sending experience questions. **Include enabled resume context** in **Settings → Local AI** controls resume use.
-5. A resume replacement cancels affected requests and flags earlier AI drafts for review. **Regenerate AI answers** restores eligible AI fills before generating from the new resume. The existing undo checks protect website edits and other populated fields.
+4. Open **Autofill** and choose **Upload Tailored Resume** below the applicant selector. Browse or drop a PDF, DOCX, or UTF-8 TXT file. ApplyPilot extracts the text locally, activates it for the job, and restores it when the same applicant returns to that job.
+5. **Advanced resume options** lets you explicitly choose a library resume or the active master for this job. The direct upload takes priority. ApplyPilot waits for readable resume text before generating experience answers. Replace or remove the application upload from Autofill. Removing the association leaves the original in **Resumes**.
+6. Replacing a resume invalidates earlier AI context and cancels affected requests. Use **Advanced Diagnostics → Regenerate AI answers** to refresh eligible previous fills with the new resume. The existing Undo checks protect values entered or edited on the website.
 
 Website uploads are identified from the scanned resume control. The content script passes the selected file's bounded bytes to an extension-only offscreen page for the existing local parsers. Extracted text and its revision live in Chrome session storage, scoped to the tab, application and applicant. The extension discards the bytes after parsing and keeps the permanent library separate. The **offscreen** permission supplies the DOM and PDF worker without exposing the parser to websites. Cross-origin frames and uploads that no longer expose a browser File may require local selection. Image-only PDFs require a text-layer copy.
-6. To attach documents, enable the categories under **Settings → Documents**. Open a test application with compatible attachment controls and click **Autofill**. The confirmation lists the files and destination. Check the website’s result and the execution report. Test **Undo Autofill** while the local file selection is still available.
+7. To attach documents, enable the categories under **Settings → Documents**. Open a test application with compatible attachment controls and click **Autofill**. The confirmation lists the files and destination. Check the website’s result and the execution report. Test **Undo Autofill** while the local file selection is still available.
 
 Original binaries, extraction metadata, text corrections, and active selections are stored in IndexedDB. Each document record and its binary are saved and deleted together. There is one active selection per profile and category. Identical files in the same profile and category are rejected by checksum. File limits and AI and attachment permissions are stored as local preferences. Document context and attachment start disabled, and existing attachments are protected by default.
 
@@ -98,6 +99,7 @@ The production manifest requests `sidePanel`, `storage`, `activeTab`, `scripting
 - Greenhouse — `boards.greenhouse.io`, `job-boards.greenhouse.io`, `job-boards.eu.greenhouse.io`
 - Lever — `jobs.lever.co`, `jobs.eu.lever.co`
 - Ashby — `jobs.ashbyhq.com`
+- Kula — `careers.kula.ai`, using the generic scanner
 
 For other HTTP or HTTPS pages, use Chrome 116 or later, click the ApplyPilot toolbar icon on the current tab. The toolbar action grants temporary access through [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) and opens the side panel. ApplyPilot uses the grant to install its scanner on demand. Chrome restricts access to internal pages, cross-origin frames, and closed shadow roots. WXT adds development-only permissions for hot reloading.
 
@@ -265,7 +267,7 @@ Phase 8 reuses the native textarea setter, bubbling input and change events, ver
    The model download requires internet access. With the model installed, generation runs on the machine. A smaller installed model such as `qwen2.5:1.5b` can be selected on systems with limited memory.
 
 3. Start the extension with `npm run dev`. In ApplyPilot, open **Settings → Local AI** and click **Test Connection**. Choose an installed model. The default is `qwen2.5:7b` at `http://localhost:11434` with a 120-second request timeout. The timeout can be set from 5 to 240 seconds. **Test Connection** saves the endpoint and timeout. Choose answer language, length, and context options there. Existing provider preferences migrate to Ollama while preserving compatible writing and review settings.
-4. Open the application, select a profile, and click **Scan Page** and **Autofill Application**. Ready profile and saved answers fill first. The worker processes eligible required and optional textareas and writes each grounded answer as soon as it validates. **Advanced Diagnostics** shows missing information and field errors. **Undo Autofill** restores eligible fills. Review and submit on the employer’s page.
+4. Open the application, select a profile, and click **Scan Page**. Use **Upload Tailored Resume** for experience questions, then click **Autofill Application**. Ready profile and saved answers fill first. The worker processes eligible required and optional textareas and writes each grounded answer as soon as it validates. **Advanced Diagnostics** shows missing information and field errors. **Undo Autofill** restores eligible fills. Review and submit on the employer’s page.
 
 For a connection error, check that `/api/tags` returns a model list from the configured endpoint. If it is empty, pull a local model. If the selected model is unavailable, choose one from the installed list. An HTTP 403 can require the exact extension origin shown above. Keep the server bound to loopback and cloud features disabled. For slow generation, increase the timeout or select a smaller installed model.
 
@@ -302,6 +304,8 @@ npm run test:scanner
 Run `npm run test:scanner -- --ollama-real-batch` against the same local model to check required and optional textarea writes, separate limits, applicant-specific draft review, and missing experience handling. Add `--dev-build` with WXT running if the development extension is the one authorized by Ollama.
 
 Run `npm run test:scanner -- --attached-resumes` against the installed local model for synthetic PDF, DOCX and TXT website uploads, resume isolation, replacement, explicit fallback, regeneration and Undo. Run `npm run test:scanner -- --discern-scan` for a read-only check of the public Discern form.
+
+Run `npm run test:scanner -- --tailored-resume` after a production build to verify direct uploads in Chrome against a deterministic local Ollama API fixture.
 
 Run `npm run test:scanner -- --gridunity`, `npm run test:scanner -- --gridunity-partial` and `npm run test:scanner -- --gridunity-missing` to exercise complete, partial and missing incident evidence. The `--gridunity-live` mode uses the public form and synthetic applicant data and stops before submission.
 

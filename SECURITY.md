@@ -21,7 +21,7 @@
 | `scripting` | Injects or reconnects the scanner on a permitted page. Registration alone covers the six declared ATS hosts. |
 | `alarms` | Restores and checks local follow-up and retention tasks. |
 | `notifications` | Displays scheduled follow-ups on the user’s device. |
-| HTTPS content-script matches | Top-frame application detection on Greenhouse boards, including the regional board, Lever global and EU, and Ashby. Needed for supported discovery after opt-in. |
+| HTTPS content-script matches | Top-frame application detection on Greenhouse boards, including the regional board, Lever global and EU, Ashby, and `careers.kula.ai`. Needed for supported discovery after opt-in. |
 | Local AI host permissions | HTTP access to `localhost` and `127.0.0.1` for the Ollama service. |
 
 The application workflow uses the listed ATS matches and active-tab access. Downloads use user-initiated local file links.

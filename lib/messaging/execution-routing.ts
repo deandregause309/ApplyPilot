@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser';
 import { profileRepository } from '../storage/profiles';
 import { contentResponseMs, executionEnvelope, executionProtocolVersion, executionReply,
   isExecutionReply, isSecureApplicationOrigin, type ExecutionCommand, type ExecutionRequest } from './execution';
-import { restrictedPage } from './scan-routing';
+import { restrictedPage, routeScan } from './scan-routing';
 import { callingCode } from '../../core/ats/GreenhouseOptions';
 import { traceExecution, transportError, transportIssue } from './ExecutionTrace';
 import type { ExecutionStage, OperationStatus, TransportCode } from '../../models/execution';
@@ -10,7 +10,9 @@ import { documentRepository, readDocumentPreferences } from '../storage/document
 import { expectAttachmentTarget } from './attachment-target';
 import { MiB } from '../../models/document';
 import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
-import { readApplicationResumes, readTabResumes } from '../storage/application-resumes';
+import { readApplicationResumes } from '../storage/application-resumes';
+import { applicationResumeIdentity } from '../../core/documents/ApplicationResumeIdentity';
+import { applicationId } from '../../core/classification/ApplicationQuestions';
 import { readGenerationPreferences } from '../storage/ai';
 import { normalizeApplicationUrl } from '../../core/applications/identity';
 import { mappingRepository } from '../storage/classification';
@@ -56,7 +58,10 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
         request.operation.value.expectedCallingCode !== callingCode(profile.personal.countryCallingCode)) return reply('PROFILE_CHANGED');
       const textValue = action === 'step' && request.operation.value.type === 'text' ? request.operation.value : undefined;
       const documentState = textValue && (textValue.savedAnswer || textValue.documentContextRevision !== undefined) ?
-        await resolveExecutionResume(tabId, scope, pageUrl, profileId) : undefined;
+        await resolveExecutionResume(tabId, windowId, scope, pageUrl, profileId) : undefined;
+      if (textValue && (textValue.savedAnswer || textValue.documentContextRevision !== undefined) && !documentState) {
+        return reply('DOCUMENT_CONTEXT_CHANGED');
+      }
       if (textValue?.savedAnswer) {
         const { id, revision, match } = textValue.savedAnswer;
         const answer = profile.savedAnswers.find((item) => item.id === id && item.updatedAt === revision);
@@ -184,13 +189,16 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
   } finally { target?.done(); clearTimeout(timer); }
 }
 
-async function resolveExecutionResume(tabId: number, { pageId, origin }: ExecutionRequest['scope'], pageUrl: string | undefined, profileId: string) {
-  const [state, snapshot, preferences, ai] = await Promise.all([
-    readTabResumes(tabId), documentRepository.list(), readDocumentPreferences(), readGenerationPreferences(),
+async function resolveExecutionResume(tabId: number, windowId: number, { pageId, origin }: ExecutionRequest['scope'],
+  pageUrl: string | undefined, profileId: string) {
+  const [reply, snapshot, preferences, ai] = await Promise.all([
+    routeScan({ type: 'applypilot/scanner-request', action: 'latest', tabId, windowId, requestId: crypto.randomUUID() }, 'scanned-tab'),
+    documentRepository.list(), readDocumentPreferences(), readGenerationPreferences(),
   ]);
-  // Chrome can omit Tab.url without an activeTab grant. The content executor still checks its live page ID and origin.
-  const stored = [state.attachment?.scope, state.fallback?.scope].find((item) => item?.pageId === pageId &&
-    (pageUrl ? item.pageUrl === pageUrl : new URL(item.pageUrl).origin === origin));
-  const choices = stored ? await readApplicationResumes({ ...stored, profileId }) : {};
+  const scan = reply.state?.latest;
+  const url = reply.state?.pageUrl ?? normalizeApplicationUrl(scan?.application.url);
+  if (reply.issue || !scan || !url || reply.state?.pageId !== pageId || (pageUrl ? url !== pageUrl : new URL(url).origin !== origin)) return;
+  const choices = await readApplicationResumes({ tabId, pageId, pageUrl: url, profileId, applicationId: applicationId(scan, pageId),
+    identity: applicationResumeIdentity(scan, url) });
   return resolveApplicationResume(choices, snapshot, profileId, preferences, ai.includeResume);
 }

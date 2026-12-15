@@ -12,6 +12,8 @@ Application history can contain job URLs, employer and role details, an optional
 
 Profiles, saved answers, and preferences use Chrome extension local storage. Application history and documents use extension IndexedDB. Scan state and undo data use temporary memory in the extension. Follow-up reminders use Chrome alarms and notifications. A notification can display a reminder message or job details on your device.
 
+Uploading or choosing a tailored resume in Autofill stores the association between the job, applicant, and document in Chrome extension local storage. The file and extracted text stay in the local document library. **Remove tailored resume** clears the job association. Use **Resumes** to delete the original file.
+
 The extension has no ApplyPilot server or telemetry service. It uses application page access for its job application workflow. It does not request Chrome cookies, browsing history, email access, or blanket access to websites.
 
 ## When data leaves the extension
@@ -28,6 +30,6 @@ Export or delete profiles in **Profiles**, original documents in **Resumes**, sa
 
 ## Permissions and publisher review
 
-ApplyPilot uses storage, sidePanel, activeTab, scripting, alarms, and notifications for the job application workflow. Declared content-script access is limited to the listed Greenhouse, Lever, and Ashby HTTPS hosts. Other application pages require a toolbar gesture. Ollama access uses HTTP host permissions limited to localhost and 127.0.0.1. Permission purposes and safeguards are detailed in [SECURITY.md](SECURITY.md).
+ApplyPilot uses storage, sidePanel, activeTab, scripting, alarms, and notifications for the job application workflow. Declared content-script access is limited to the listed Greenhouse, Lever, and Ashby HTTPS hosts and `careers.kula.ai`. Other application pages require a toolbar gesture. Ollama access uses HTTP host permissions limited to localhost and 127.0.0.1. Permission purposes and safeguards are detailed in [SECURITY.md](SECURITY.md).
 
 Before posting this policy, the publisher should review the Chrome Web Store privacy disclosure, affirm its applicable Limited Use commitments, and confirm that the published listing, dashboard declarations, and support process match the extension. [Chrome Web Store program policies](https://developer.chrome.com/docs/webstore/program-policies/policies)

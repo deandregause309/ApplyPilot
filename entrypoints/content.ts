@@ -20,6 +20,7 @@ export default defineContentScript({
     'https://jobs.lever.co/*',
     'https://jobs.eu.lever.co/*',
     'https://jobs.ashbyhq.com/*',
+    'https://careers.kula.ai/*',
   ],
   runAt: 'document_start',
   main(ctx) {

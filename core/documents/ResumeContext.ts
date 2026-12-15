@@ -4,7 +4,8 @@ import { documentHeading, documentSections, type DocumentSection } from './Text'
 import { normalizeText } from '../classification/TextNormalizer';
 import { fingerprint } from '../classification/SavedAnswerContext';
 
-export interface ResumeContextSource { documents: ApplicantDocument[]; limit: number; revision: string; tailored?: boolean; blocked?: boolean;
+export interface ResumeContextSource { documents: ApplicantDocument[]; limit: number; revision?: string; tailored?: boolean; blocked?: boolean;
+  requiresResume?: boolean;
   resumeSource?: ApplicationResume['source'] | 'ACTIVE' }
 export type ResumeSection = { document: 'Resume' | 'Cover letter'; section: DocumentSection; text: string };
 export const resumeRoleHeading = /^[^\n|•]{2,100}\|[^\n|]{0,85}\b(?:engineer|developer|manager|architect|lead|analyst|consultant|administrator|director|specialist)\b/i;

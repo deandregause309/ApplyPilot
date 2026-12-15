@@ -6,7 +6,10 @@ import { buildAutofillPlan } from '../../core/classification/AutofillPlanBuilder
 import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
 import { resumeAnswerContext } from '../../core/classification/SavedAnswerContext';
 import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
+import { applicationResumeIdentity } from '../../core/documents/ApplicationResumeIdentity';
 import { readApplicationResumes } from '../storage/application-resumes';
+import { resumeAssociationRevision } from '../storage/resume-associations';
+import type { ResumeAssociations } from '../../models/application-resume';
 import { applicationId } from '../../core/classification/ApplicationQuestions';
 import { approvedOperation, preflight } from '../../core/execution/Preflight';
 import type { AnswerOverride } from '../../models/classification';
@@ -76,8 +79,12 @@ async function contextFor(session: GenerationSession, signal: AbortSignal) {
   }
   const pageUrl = reply.state.pageUrl ?? scan.application.url;
   const pageId = reply.state.pageId;
-  const resumes = pageUrl ? await readApplicationResumes({ tabId, profileId, pageId, pageUrl, applicationId: applicationId(scan, pageId) }) : {};
+  const resumes = pageUrl ? await readApplicationResumes({ tabId, profileId, pageId, pageUrl, applicationId: applicationId(scan, pageId),
+    identity: applicationResumeIdentity(scan, pageUrl) }) : {};
   const resolved = resolveApplicationResume(resumes, stored, profileId, preferences, settings.includeResume);
+  if (session.resumeAssociationRevision !== undefined && session.resumeAssociationRevision !== resumeAssociationRevision(resumes.associations)) {
+    throw new Error('The application resume selection changed. Retry Autofill Application.');
+  }
   const savedResumeContext = resumeAnswerContext(resolved.savedResume);
   if (session.resumeRevision !== savedResumeContext) throw new Error('The application resume changed. Scan the application and retry.');
   const current = { tabId, profile, scan, pageId, documents: resolved.context, manualJobDescription: resumes.jobDescription?.text,
@@ -316,6 +323,15 @@ export function stopBackgroundAIForTab(tabId: number) {
   }
   void pendingAutomaticSessions().then(async (sessions) => {
     for (const session of sessions.filter(({ request }) => request.scope.tabId === tabId)) await cancelBackgroundAutofill(session);
+  }).catch(() => {});
+}
+
+export function stopBackgroundAIForResume(key: string) {
+  void pendingAutomaticSessions().then(async (sessions) => {
+    const matching = sessions.filter((session) => session.resumeAssociationKey === key);
+    if (!matching.length) return;
+    const revision = resumeAssociationRevision((await browser.storage.local.get(key))[key] as ResumeAssociations | undefined);
+    await Promise.all(matching.filter((session) => session.resumeAssociationRevision !== revision).map(cancelBackgroundAutofill));
   }).catch(() => {});
 }
 

@@ -6,7 +6,9 @@ import { defaultDocumentPreferences, documentMimes, type ApplicantDocument } fro
 import type { ScannedField } from '../../models/field';
 import { executionProtocolVersion, isExecutionCommand, isExecutionRequest } from '../../lib/messaging/execution';
 import { resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
-import { sameApplicationResumeScope, type ApplicationResume } from '../../models/application-resume';
+import { applicationResumeIdentity } from '../../core/documents/ApplicationResumeIdentity';
+import { sameApplicationResumeScope, type ApplicationResume, type ResumeAssociation } from '../../models/application-resume';
+import type { ScanResult } from '../../models/scanner';
 import { isResumeCapture, resumeBytes } from '../../lib/messaging/application-resume';
 
 describe('local documents', () => {
@@ -54,6 +56,41 @@ describe('application resume context', () => {
     document: { ...document, id: 'tailored', checksum: 'tailored-checksum' } };
   const fallback: ApplicationResume = { scope, source: 'MASTER', status: 'ready', revision: 'fallback', capturedAt: 1, documentId: document.id };
   const settings = { ...defaultDocumentPreferences, resumeContext: true, attachedResumeContext: true };
+
+  it('prefers the durable upload, then the library choice, then the explicit master', () => {
+    const library = { ...document, id: 'library', checksum: 'library-checksum' };
+    const tailored = attached.document!;
+    const stored = { ...snapshot, documents: [document, library, tailored] };
+    const link = (item: ApplicantDocument): ResumeAssociation => ({ applicationId: scope.applicationId, canonicalUrl: scope.pageUrl,
+      profileId: scope.profileId, revision: item.id, status: 'ready', uploadedAt: 1, filename: item.filename, documentId: item.id, checksum: item.checksum });
+    const associations = { tailored: link(tailored), library: link(library), master: link(document) };
+    const resolve = (choices: typeof associations | Partial<typeof associations>) =>
+      resolveApplicationResume({ attachment: attached, associations: choices }, stored, 'alice', settings);
+
+    expect(resolve(associations).choice?.source).toBe('TAILORED');
+    expect(resolve({ library: associations.library, master: associations.master }).choice?.source).toBe('LIBRARY');
+    expect(resolve({ master: associations.master }).choice?.source).toBe('MASTER');
+    for (const status of ['extracting', 'failed'] as const) {
+      const waiting = resolve({ ...associations, tailored: { ...associations.tailored, status } });
+      expect(waiting).toMatchObject({ blocked: true, context: { documents: [] } });
+      expect(waiting.context?.revision).not.toBe(resolve(associations).context?.revision);
+    }
+    expect(resolve({ ...associations, tailored: { ...associations.tailored, checksum: 'wrong' } }).blocked).toBe(true);
+    expect(resolveApplicationResume({}, stored, 'alice', settings).context).toMatchObject({ documents: [], requiresResume: true });
+  });
+
+  it('uses stable ATS keys across URL variants and distinguishes jobs at the same company', () => {
+    const scan = { platform: { id: 'ashby' }, application: { status: 'detected', title: 'Engineer', company: 'Fixture' } } as ScanResult;
+    const first = 'https://jobs.ashbyhq.com/fixture/ffffffff-0000-4000-8000-000000000001';
+    const second = first.replace(/1$/, '2');
+    const identity = applicationResumeIdentity(scan, first + '/application?utm_source=first');
+    expect(identity?.canonicalUrl).toBe(first + '/application');
+    expect(applicationResumeIdentity(scan, first + '?gh_src=other')).toEqual(identity);
+    expect(applicationResumeIdentity(scan, second)?.key).not.toBe(identity?.key);
+    expect(applicationResumeIdentity(scan, 'https://fixture.test/apply?id=1')?.key)
+      .not.toBe(applicationResumeIdentity(scan, 'https://fixture.test/apply?id=2')?.key);
+    expect(applicationResumeIdentity(scan, 'https://jobs.ashbyhq.com/custom-form')?.canonicalUrl).toBe('https://jobs.ashbyhq.com/custom-form');
+  });
 
   it('uses a website attachment first and requires an explicit library fallback', () => {
     const unselected = { ...snapshot, selections: [] };

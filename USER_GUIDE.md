@@ -20,7 +20,9 @@ Install Ollama and download a local model. Follow the [Ollama setup in the READM
 
 After **Scan Page**, click **Autofill Application**. ApplyPilot fills ready profile and saved fields first. It then sends eligible unanswered textareas to local Ollama, starting with required questions and continuing to optional ones. It writes and verifies each usable answer before requesting the next one. **Stop Autofill** cancels the remaining work. **Undo Autofill** restores eligible writes from the run.
 
-ApplyPilot uses the readable resume attached to this application first. You can also choose a tailored file under **Application resume > Select resume for AI**. Choose a library resume explicitly to use it as a fallback. ApplyPilot extracts PDF, DOCX, and TXT locally and waits for the application resume to finish extracting before generating experience answers. Use **Advanced resume options** to control resume context or paste a missing job description.
+Choose **Upload Tailored Resume** directly below the applicant selector in **Autofill**. Browse or drop a PDF, DOCX, or UTF-8 TXT file. When it shows **Ready for AI**, its extracted text is available to Ollama. ApplyPilot remembers the file for the current applicant and job. **Advanced resume options** lets you explicitly choose a library resume, choose the master resume for this job, or paste a missing job description.
+
+Use **Replace tailored resume** to update the source for new answers. Values already on the employer’s page stay in place. **Advanced Diagnostics → Regenerate AI answers** refreshes eligible previous AI fills while preserving edits. **Remove tailored resume** removes the application link. Delete the original separately from the **Resumes** library if desired.
 
 **Advanced Diagnostics** shows missing facts and field errors. A useful answer can still fill when it describes related documented work and a specific requested fact is unavailable. **Regenerate** requests a fresh answer for the question. You can supply verified facts under the field’s advanced controls. Review the completed form on the employer’s website before submitting it yourself.
 

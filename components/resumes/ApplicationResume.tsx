@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react';
-import { prepareDocument } from '../../core/documents/DocumentService';
+import { useEffect, useRef, useState } from 'react';
 import { profileResumeReview, resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
 import { readApplicationResumes, updateTabResumes, watchApplicationResumes, type ApplicationResumes } from '../../lib/storage/application-resumes';
 import { saveGenerationPreferences } from '../../lib/storage/ai';
@@ -9,6 +8,8 @@ import { inputClass } from '../profiles/controls';
 import type { DocumentsState } from './use-documents';
 import { resumeCaptureTimeout } from '../../lib/messaging/application-resume';
 import { jobTextLimit } from '../../models/ats';
+import { selectApplicationResume, uploadTailoredResume } from '../../lib/applications/tailored-resume';
+import { updateResumeAssociation } from '../../lib/storage/resume-associations';
 
 export function useApplicationResumes(scope: ApplicationResumeScope | undefined) {
   const [stored, setStored] = useState<{ scope: ApplicationResumeScope; resumes: ApplicationResumes }>();
@@ -21,23 +22,28 @@ export function useApplicationResumes(scope: ApplicationResumeScope | undefined)
         if (attempt === revision) setStored({ scope, resumes });
       }).catch(() => {});
     };
-    const unsubscribe = watchApplicationResumes(scope.tabId, refresh);
+    const unsubscribe = watchApplicationResumes(scope, refresh);
     refresh();
     return () => { revision++; unsubscribe(); };
   }, [scope]);
   return stored?.scope === scope ? stored?.resumes : undefined;
 }
 
-export function ApplicationResume({ profile, scope, documents, resumes, includeResume, disabled, rescan, jobDescription, includeJob }: {
-  profile: ApplicantProfile; scope: ApplicationResumeScope; documents: DocumentsState; resumes: ApplicationResumes;
+export function ApplicationResume({ profile, scope, documents, resumes: loadedResumes, includeResume, disabled, rescan, jobDescription, includeJob }: {
+  profile: ApplicantProfile; scope: ApplicationResumeScope; documents: DocumentsState; resumes?: ApplicationResumes;
   includeResume?: boolean; disabled: boolean; rescan: () => void;
   jobDescription: string | null;
   includeJob: boolean;
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const [uploadPhase, setUploadPhase] = useState('');
   const [manual, setManual] = useState<string>();
-  const { attachment, fallback } = resumes;
+  const resumes = loadedResumes ?? {};
+  const { attachment, fallback, associations } = resumes;
+  const tailored = associations?.tailored;
+  const interruptedUpload = tailored?.status === 'extracting' && Date.now() - tailored.uploadedAt >= resumeCaptureTimeout;
   const resolved = resolveApplicationResume(resumes, documents.snapshot, profile.id, documents.preferences, includeResume === true);
   const observed = attachment?.status === 'removed' ? undefined : attachment;
   const staleExtraction = observed?.status === 'extracting' && Date.now() - observed.capturedAt >= resumeCaptureTimeout;
@@ -49,84 +55,107 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
   const aiStatus = includeResume === undefined ? 'Checking AI settings…' :
     !resolved.enabled ? 'Resume context is off.' :
     resolved.choice?.source === 'ATTACHED' ? 'AI context ready · Using attached resume' :
-    resolved.choice?.source === 'SELECTED' ? 'AI context ready · Using selected resume' :
+    resolved.choice?.source === 'SELECTED' || resolved.choice?.source === 'LIBRARY' ? 'AI context ready · Using selected resume' :
     resolved.choice?.source === 'MASTER' ? 'AI context ready · Using master resume' :
     resolved.blocked ? 'Experience answers require readable resume text. Select a resume below.' : 'No resume selected for AI.';
   const selectedFilename = fallback?.source === 'SELECTED' && resolved.available?.source !== 'ATTACHED' ? fallback.filename : undefined;
   const available = resolved.available?.source === 'ATTACHED' ? undefined : resolved.available;
   const options = documents.snapshot.documents.filter(({ profileId, category }) => profileId === profile.id && category === 'RESUME');
   const review = resolved.context?.tailored ? profileResumeReview(resolved.resume, profile) : undefined;
+  const activeMaster = resolved.active;
+  const masterId = associations?.master?.documentId;
+  const libraryId = associations?.library?.documentId;
+  const canUpload = Boolean(scope.identity && loadedResumes && documents.loaded && !documents.error && !busy);
 
   async function run(action: () => Promise<unknown>) {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     setError('');
     try { await action(); }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not update application resume.'); }
-    finally { setBusy(false); }
+    finally { running.current = false; setBusy(false); setUploadPhase(''); }
+  }
+  function upload(files: FileList | null) {
+    if (!canUpload || !files?.length) return;
+    if (files.length !== 1) { setError('Choose one tailored resume.'); return; }
+    const file = files[0]!;
+    void run(async () => {
+      setUploadPhase('Validating resume…');
+      const ready = await uploadTailoredResume(scope, file, documents.preferences.maxMiB, () => setUploadPhase('Extracting resume text…'));
+      if (ready && includeResume === false) await saveGenerationPreferences({ includeResume: true });
+    });
   }
   function setFallback(value: Resume | undefined) {
     return updateTabResumes(scope.tabId, (next) => ({ next: { ...next, fallback: value }, result: true }));
   }
-  async function select(file: File) {
-    const pending: Resume = { scope, source: 'SELECTED', revision: crypto.randomUUID(), status: 'extracting',
-      capturedAt: Date.now(), filename: file.name, size: file.size, mime: file.type, useForAI: true };
-    await setFallback(pending);
-    if (includeResume !== true) await saveGenerationPreferences({ includeResume: true });
-    let next: Resume;
-    try {
-      const { metadata } = await prepareDocument(file, profile.id, 'RESUME', documents.preferences.maxMiB, () => {});
-      next = { ...pending, status: metadata.extraction.status === 'ready' ? 'ready' : 'failed',
-        document: metadata, message: metadata.extraction.warnings[0] };
-    } catch (problem) {
-      next = { ...pending, status: 'failed', message: problem instanceof Error ? problem.message : 'Local resume parsing failed.' };
-    }
-    await updateTabResumes(scope.tabId, (state) => state.fallback?.revision === pending.revision ?
-      { next: { ...state, fallback: next }, result: true } : undefined);
-  }
-  return <fieldset className="my-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs" disabled={disabled || busy || !documents.loaded}>
-    <legend className="px-1 text-sm font-medium">Application resume</legend>
-    {observed?.filename && <p className="font-medium wrap-anywhere">{observed.filename} · Detected from application</p>}
-    {status && <p role="status">{observed?.replaced ? 'Resume replaced. ' : ''}{status} {observed?.message}</p>}
-    {(available || selectedFilename) && <p className="font-medium wrap-anywhere">{available?.document?.filename ?? selectedFilename} · {
-      selectedFilename ? 'Selected for this application' : 'Master fallback'} · {
-      available ? 'Text extracted' : fallback?.status === 'extracting' ? 'Extracting text' : 'Text unavailable'}</p>}
-    <p role="status">{aiStatus}</p>
-    {review && <p role="status">{review} Review the difference before using generated answers.</p>}
-    <details>
-      <summary className="cursor-pointer font-medium">Select resume for AI</summary>
-      <p className="mt-2">Choosing a file lets local Ollama use its extracted text for this application.
-        {includeResume === false && ' This also turns on resume sharing in Local AI settings.'}</p>
-      <label className="mt-2 block">Select this job’s resume
-        <input aria-label="Select this job’s resume" type="file" className={inputClass} accept=".pdf,.docx,.txt" onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          event.currentTarget.value = '';
-          if (file) void run(() => select(file));
-        }} />
-      </label>
-      {options.length > 0 && <label className="mt-2 block">Master resume fallback
-        <select className={inputClass} value={fallback?.source === 'MASTER' ? fallback.documentId : ''} onChange={(event) => {
-          const documentId = event.currentTarget.value;
-          void run(async () => {
-            await setFallback(documentId ? { scope, source: 'MASTER', revision: crypto.randomUUID(), status: 'ready',
-              capturedAt: Date.now(), documentId } : undefined);
-            if (documentId && !includeResume) await saveGenerationPreferences({ includeResume: true });
-          });
-        }}>
-          <option value="">None selected</option>
-          {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
-      </label>}
-      {fallback?.source === 'SELECTED' && <button className="mt-2 underline" type="button" onClick={() => void run(() => setFallback(undefined))}>
-        Remove selected resume
-      </button>}
-      {fallback?.status === 'extracting' && <p role="status">Extracting selected resume text…</p>}
-      {fallback?.message && <p role="status">{fallback.message}</p>}
-    </details>
+  return <fieldset className="my-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs">
+    <legend className="px-1 text-sm font-medium">Tailored Resume</legend>
+    {!loadedResumes ? <p role="status">Loading application resume…</p> : scope.identity ?
+      <label className="block cursor-pointer rounded-lg border border-dashed border-slate-400 p-2.5 text-center focus-within:ring-2 focus-within:ring-sky-600"
+      onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = canUpload ? 'copy' : 'none'; }}
+      onDrop={(event) => { event.preventDefault(); upload(event.dataTransfer.files); }}>
+      <span className="block font-semibold">{tailored ? 'Replace tailored resume' : 'Upload Tailored Resume'}</span>
+      <span className="block text-slate-600">Browse or drop a PDF, DOCX, or TXT file up to {documents.preferences.maxMiB} MB.</span>
+      {includeResume === false && <span className="block text-slate-600">Uploading enables resume context in Local AI settings.</span>}
+      <input aria-label={tailored ? 'Replace tailored resume' : 'Upload Tailored Resume'} className="sr-only" type="file"
+        accept=".pdf,.docx,.txt" disabled={!canUpload} onChange={(event) => { upload(event.currentTarget.files); event.currentTarget.value = ''; }} />
+    </label> : <p>Scan the application to upload a tailored resume.</p>}
+    {tailored && <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="min-w-0 wrap-anywhere" role="status"><span className="font-medium">{tailored.filename}</span> · {
+        uploadPhase || (interruptedUpload ? 'Extraction interrupted. Replace the resume to retry.' :
+          tailored.status === 'extracting' ? 'Extracting resume text…' : tailored.status === 'failed' ? 'Extraction failed' :
+          resolved.available?.source !== 'TAILORED' ? 'Resume unavailable' : resolved.choice ? 'Ready for AI' : 'Text extracted · AI context is off')}</p>
+      <button type="button" className="underline" disabled={!canUpload}
+        onClick={() => void run(() => updateResumeAssociation(scope, 'tailored', () => null))}>Remove tailored resume</button>
+    </div>}
+    {uploadPhase && !tailored && <p role="status">{uploadPhase}</p>}
+    {tailored?.message && <p role="alert">{tailored.message}</p>}
+    {!tailored && <>
+      {observed?.filename && <p className="font-medium wrap-anywhere">{observed.filename} · Detected from application</p>}
+      {status && <p role="status">{observed?.replaced ? 'Resume replaced. ' : ''}{status} {observed?.message}</p>}
+      {(available || selectedFilename) && <p className="font-medium wrap-anywhere">{available?.document?.filename ?? selectedFilename} · {
+        available?.source === 'MASTER' ? 'Master fallback' : 'Selected for this application'} · {
+        available ? 'Text extracted' : fallback?.status === 'extracting' ? 'Extracting text' : 'Text unavailable'}</p>}
+      {(observed || available || selectedFilename) && <p role="status">{aiStatus}</p>}
+    </>}
     <details aria-label="Advanced resume options">
       <summary className="cursor-pointer font-medium">Advanced resume options</summary>
-      <div className="mt-2 space-y-2">
+      <fieldset className="mt-2 space-y-2" disabled={disabled || busy || !documents.loaded || !loadedResumes}>
+        {review && <p role="status">{review} Review the difference before using generated answers.</p>}
+        {scope.identity && (options.length > 0 || libraryId) && <label className="block">Resume from library for this application
+          <select className={inputClass} value={libraryId ?? ''} onChange={(event) => {
+            const document = options.find(({ id }) => id === event.currentTarget.value);
+            void run(async () => {
+              await selectApplicationResume(scope, 'library', document);
+              if (document && includeResume === false) await saveGenerationPreferences({ includeResume: true });
+            });
+          }}>
+            <option value="">None selected</option>
+            {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            {libraryId && !options.some(({ id }) => id === libraryId) && <option value={libraryId}>
+              {associations?.library?.filename} (unavailable)
+            </option>}
+          </select>
+        </label>}
+        {scope.identity && (activeMaster || masterId) && <label className="block">Master resume for this application
+          <select className={inputClass} value={masterId ?? ''} onChange={(event) => {
+            const document = event.currentTarget.value === activeMaster?.id ? activeMaster : undefined;
+            void run(async () => {
+              await selectApplicationResume(scope, 'master', document);
+              if (document && includeResume === false) await saveGenerationPreferences({ includeResume: true });
+            });
+          }}>
+            <option value="">None selected</option>
+            {activeMaster && <option value={activeMaster.id}>{activeMaster.name}</option>}
+            {masterId && masterId !== activeMaster?.id && <option value={masterId}>{associations?.master?.filename}</option>}
+          </select>
+        </label>}
+        {fallback && <button className="underline" type="button" onClick={() => void run(() => setFallback(undefined))}>
+          Remove previous session resume selection
+        </button>}
         <label className="flex items-center gap-2">
-          <input type="checkbox" checked={resolved.enabled} onChange={(event) => {
+          <input type="checkbox" checked={includeResume === true} onChange={(event) => {
             const resumeContext = event.currentTarget.checked;
             void run(async () => {
               if (fallback?.source === 'SELECTED') await setFallback({ ...fallback, useForAI: resumeContext, revision: crypto.randomUUID() });
@@ -152,7 +181,7 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
             <button type="submit" className="mt-1 underline">Save job description</button>
           </form>
         </details>}
-      </div>
+      </fieldset>
     </details>
     {error && <p role="alert">{error}</p>}
   </fieldset>;

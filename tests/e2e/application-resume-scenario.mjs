@@ -165,15 +165,8 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
   })()`);
   await scan();
   await text('Resume detected, but file content is unavailable.');
-  await eventually('manual resume fallback picker', () => ui(`(() => {
-    const input = [...document.querySelectorAll('input[type=file]')].find(node => node.getAttribute('aria-label')?.includes('job'));
-    if (!input || input.matches(':disabled')) return false;
-    input.closest('details').open = true;
-    return true;
-  })()`));
-  await setFile(panel, 'input[aria-label="Select this job’s resume"]', 'second.docx');
-  await text('Using selected resume');
-  assert.ok((await records()).some(({ fallback }) => fallback?.source === 'SELECTED' && fallback.document.extraction.originalText.includes(docxFact)));
+  await setFile(panel, 'input[aria-label="Upload Tailored Resume"]', 'second.docx');
+  await text('second.docx · Ready for AI');
   const dropPoint = await evaluate(other, `(() => {
     const label = document.querySelector('#resume').closest('label');
     label.addEventListener('dragover', event => event.preventDefault());
@@ -194,19 +187,20 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
     return row?.filename === 'tailored.pdf' && row.status === 'ready' && row;
   }, 360);
   assert.equal(dropped.document.extraction.originalText.includes(reactFact), true);
-  await text('Using selected resume');
+  await text('second.docx · Ready for AI');
   await evaluate(other, `(() => {
     const resume = document.querySelector('#resume');
     resume.value = '';
     resume.closest('label').querySelector('[data-upload-status]').dataset.uploadedFilename = 'replaced-on-site.pdf';
   })()`);
   await scan();
-  await text('Resume detected, but file content is unavailable.');
-  await text('Using selected resume');
-  assert.ok((await records()).some(({ attachment }) => attachment?.filename === 'replaced-on-site.pdf' &&
-    attachment.status === 'unavailable' && attachment.revision !== dropped.revision));
+  await text('second.docx · Ready for AI');
+  await eventually('website replaces its attachment without changing the tailored resume', async () =>
+    (await records()).some(({ attachment }) => attachment?.filename === 'replaced-on-site.pdf' &&
+      attachment.status === 'unavailable' && attachment.revision !== dropped.revision));
   await click('Resumes');
   await text('master.txt');
+  await text('second.docx');
   assert.ok(!await ui('document.body.innerText.includes("tailored.pdf")'));
   console.log('Chrome verified PDF, DOCX and TXT website resume capture, attachment and job-specific selection, two-tab and profile isolation, local grounded autofill, replacement, regeneration and Undo.');
 }

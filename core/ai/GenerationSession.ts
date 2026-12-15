@@ -10,6 +10,8 @@ export interface GenerationSession {
   windowId?: number;
   pageUrl?: string;
   resumeRevision?: string;
+  resumeAssociationKey?: string;
+  resumeAssociationRevision?: string;
   apiDispatched?: boolean;
   questionsProcessed?: number;
   questionAttempts?: Record<string, QuestionAttempt>;

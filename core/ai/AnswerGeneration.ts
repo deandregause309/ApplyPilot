@@ -89,6 +89,12 @@ export function generationJobRevision(scan: ScanResult, description?: string) {
   return fingerprint(buildJobContext(scan, description));
 }
 
+function resumeAllowsQuestion(documents: ResumeContextSource | undefined, question: ApplicationQuestion) {
+  if (!documents || generalKnowledgeQuestion(question)) return true;
+  if (documents.blocked) return false;
+  return !documents.requiresResume || !/^(?:project|technical|professional|behavioral)/i.test(question.category);
+}
+
 export function autofillGenerationQuestions(current: CurrentApplication, mode: TextareaAutofillMode, refreshDrafts = false, targetId?: string,
   regenerate = false) {
   const jobRevision = generationJobRevision(current.scan, current.manualJobDescription);
@@ -99,14 +105,14 @@ export function autofillGenerationQuestions(current: CurrentApplication, mode: T
       !canRefreshOllamaDraft(proposal, refreshDrafts, jobRevision, requested);
   }).map(({ fieldId }) => fieldId));
   return generationQuestions(current, targetId ? [targetId] : regenerate ? current.scan.fields.map(({ id }) => id) : [])
-    .filter((question) => !current.documents?.blocked || generalKnowledgeQuestion(question))
+    .filter((question) => resumeAllowsQuestion(current.documents, question))
     .filter(({ required, fieldId }) => (required || mode === 'ALL_TEXTAREAS') && !existing.has(fieldId))
     .sort((first, second) => Number(second.required) - Number(first.required));
 }
 
 export function generationScope({ scan, tabId, pageId, profile, documents }: CurrentApplication): GenerationRequest['scope'] {
   return { tabId, applicationId: applicationId(scan, pageId), profileId: profile.id, profileRevision: profileContextRevision(profile),
-    ...(documents ? { documentRevision: documents.revision } : {}) };
+    ...(documents?.revision ? { documentRevision: documents.revision } : {}) };
 }
 
 export function matchesGenerationScope(request: GenerationRequest, current: CurrentApplication) {
@@ -152,7 +158,7 @@ export function prepareGeneration(current: CurrentApplication, selectedIds: read
   const questions = generationQuestions(current, regenerate).filter(({ id }) => ids.has(id))
     .sort((first, second) => Number(second.required) - Number(first.required));
   if (questions.length !== ids.size) return null;
-  if (current.documents?.blocked && questions.some((question) => !generalKnowledgeQuestion(question))) return null;
+  if (questions.some((question) => !resumeAllowsQuestion(current.documents, question))) return null;
   const job = buildJobContext(current.scan, current.manualJobDescription);
   const jobPayload = ollamaJobContext(job, settings.includeJobDescription);
   const documents = settings.includeResume ? current.documents : undefined;

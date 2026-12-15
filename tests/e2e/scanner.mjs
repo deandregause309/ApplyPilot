@@ -14,6 +14,7 @@ import { build } from 'vite';
 import { sampleDocx, samplePdf } from '../fixtures/document-bytes.mjs';
 import { exerciseOllama } from './ollama-scenario.mjs';
 import { exerciseApplicationResumes } from './application-resume-scenario.mjs';
+import { exerciseTailoredResume, tailoredResumeFixtures } from './tailored-resume-scenario.mjs';
 import { exerciseGridUnity, gridUnityForm, gridUnityOverview, gridUnityPosting } from './gridunity-scenario.mjs';
 import { withLocalOllama } from './local-ollama.mjs';
 
@@ -27,6 +28,9 @@ const regionalGreenhouseOrigin = 'https://job-boards.eu.greenhouse.io';
 const fixtureOrigin = 'https://career.fixture.invalid';
 const insecureFixtureOrigin = 'http://career.fixture.invalid';
 const ashbyOrigin = 'https://jobs.ashbyhq.com';
+const kulaOrigin = 'https://careers.kula.ai';
+const kulaPath = '/aifund/65027-software-engineer-ai-systems-united-states/apply';
+const kulaTest = argv.includes('--kula') || env.APPLYPILOT_TEST_KULA === '1';
 const ollamaConnectionTest = argv.includes('--ollama-connection');
 const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1' || ollamaConnectionTest;
 const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1' || argv.includes('--dev-build');
@@ -34,6 +38,7 @@ const aiAnswerTest = env.APPLYPILOT_TEST_AI_ANSWERS === '1' || argv.includes('--
 const liveDiscern = argv.includes('--discern-scan') ? 'scan' : argv.includes('--discern') ? '1' : env.APPLYPILOT_TEST_LIVE_DISCERN;
 const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
+const tailoredResumeTest = env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
 const gridUnityLive = argv.includes('--gridunity-live');
 const gridUnityMissing = argv.includes('--gridunity-missing');
 const gridUnityPartial = argv.includes('--gridunity-partial') || env.APPLYPILOT_TEST_GRIDUNITY === 'partial';
@@ -151,6 +156,20 @@ assets.set('/fixture/jobs/602', assets.get('/__applypilot/greenhouse-modern.html
 assets.set('/fixture/jobs/603', assets.get('/__applypilot/native-three.html'));
 assets.set(leverPosting + '/apply', assets.get('/__applypilot/lever-application.html'));
 assets.set(leverPosting, { type: 'text/html; charset=utf-8', text: '<!doctype html><main><h1>Fixture Lever Engineer</h1></main>' });
+if (kulaTest) assets.set(kulaPath, { type: 'text/html; charset=utf-8', text: `<!doctype html>
+  <title>Software Engineer, AI Systems</title><h1>Software Engineer, AI Systems</h1>
+  <form aria-label="Application form">
+    <h2>Personal Information</h2>
+    <label>First name<input name="firstName" autocomplete="given-name" required></label>
+    <label>Last name<input name="lastName" autocomplete="family-name" required></label>
+    <label>Email<input name="email" type="email" required></label>
+    <label>Resume<input name="resume" type="file" accept=".pdf,.docx"></label>
+    <label>Describe a project you delivered.<textarea name="project"></textarea></label>
+    <button>Submit application</button>
+  </form>` });
+if (tailoredResumeTest) for (const [path, html] of Object.entries(tailoredResumeFixtures)) {
+  assets.set(path, { type: 'text/html; charset=utf-8', text: html });
+}
 if (gridUnity && !gridUnityLive) {
   assets.set(gridUnityPosting + '/application', { type: 'text/html; charset=utf-8', text: gridUnityForm });
   assets.set(gridUnityPosting, { type: 'text/html; charset=utf-8', text: gridUnityOverview });
@@ -256,7 +275,7 @@ async function run() {
   const panel = await attach();
   const other = await attach();
   const patterns = [knownOrigin, regionalLeverOrigin, fixtureOrigin, ...(trackingTest ? [insecureFixtureOrigin] : []),
-    greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin, ashbyOrigin]
+    greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin, ashbyOrigin, ...(kulaTest ? [kulaOrigin] : [])]
     .map((origin) => ({ urlPattern: origin + '/*' }));
   await send('Fetch.enable', { patterns }, host);
   await send('Fetch.enable', { patterns }, other);
@@ -336,7 +355,7 @@ async function run() {
   };
 
   await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, panel);
-  if (!liveDiscern && !liveAlchemi && !realOllamaBatch && !attachedResumes && !gridUnity && !aiAnswerTest && !ollamaConnectionTest) {
+  if (!liveDiscern && !liveAlchemi && !realOllamaBatch && !attachedResumes && !tailoredResumeTest && !gridUnity && !aiAnswerTest && !ollamaConnectionTest) {
     // Keep fixture regressions independent of any Ollama process on the test machine.
     await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: 'http://127.0.0.1:1' } })`);
   }
@@ -345,6 +364,39 @@ async function run() {
   await text('Application detected');
   assert.equal(await ui('document.documentElement.scrollWidth <= innerWidth'), true);
   await text('Active profile');
+  if (kulaTest) {
+    await ui(`(async () => {
+      const now = new Date().toISOString();
+      const profile = { id: crypto.randomUUID(), name: 'Kula Fixture', createdAt: now, updatedAt: now,
+        personal: { legalFirstName: 'Fixture', legalLastName: 'Applicant', email: 'fixture@example.test' } };
+      await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, profiles: [profile], activeProfileId: profile.id } });
+    })()`);
+    const url = kulaOrigin + kulaPath;
+    const navigation = await send('Page.navigate', { url }, host);
+    assert.equal(navigation.errorText, undefined);
+    await eventually('Kula application document', () => page(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+    const automatic = await eventually('automatic Kula scan without a toolbar grant', async () => {
+      const { state } = await command('latest');
+      return state?.pageUrl === url && state.auto && state.latest?.application.status === 'detected' && state.latest;
+    });
+    assert.equal(automatic.adapter.id, 'generic');
+    assert.equal(automatic.fields.filter(({ required }) => required).length, 3);
+    assert.ok(automatic.fields.some(({ type }) => type === 'textarea'));
+    await text('Upload Tailored Resume');
+    await click('Autofill application');
+    await eventually('verified Kula profile values', () => page(`document.querySelector('[name="firstName"]').value === 'Fixture' &&
+      document.querySelector('[name="lastName"]').value === 'Applicant' && document.querySelector('[name="email"]').value === 'fixture@example.test'`));
+    await click('Undo Autofill');
+    await eventually('Kula Undo', () => page(`Array.from(document.querySelectorAll('input')).every(input => !input.value)`));
+    assert.deepEqual(runtimeErrors, []);
+    assert.deepEqual(fetchErrors, []);
+    console.log('Chrome verified Kula application access, generic detection, tailored-resume controls, profile fills, and Undo.');
+    return;
+  }
+  if (tailoredResumeTest) {
+    await exerciseTailoredResume({ root, panel, host, send, page, ui, text, click, eventually, ollamaModel });
+    return;
+  }
   if (gridUnity) {
     await exerciseGridUnity({ root, panel, host, send, page, ui, text, click, eventually, scan, fixture,
       ollamaEndpoint, ollamaModel, fixtureOllama: gridUnityFixture, live: gridUnityLive, missing: gridUnityMissing, partial: gridUnityPartial,
@@ -1920,9 +1972,9 @@ async function run() {
   await proposal('Name', 'Fixture Alpha Candidate');
   await eventually('invalid LinkedIn proposal', () => card('LinkedIn Profile',
     '(card) => card.textContent.includes("This points to a job application") && !card.textContent.includes("Include in autofill")'));
-  await eventually('Ashby counts required and optional AI questions', () => ui(`
+  await eventually('Ashby detects both textareas and gates the experience question until a resume is ready', () => ui(`
     document.querySelector('[aria-label="Autofill summary"]')?.textContent.startsWith('Detected textareas2Filled textareas0') &&
-    document.querySelector('[aria-label="Textarea AI diagnostics"]')?.textContent.includes('AI questions pending2')
+    document.querySelector('[aria-label="Textarea AI diagnostics"]')?.textContent.includes('AI questions pending1')
       && !document.querySelector('button[aria-label="Autofill application"]')?.disabled
   `));
   const registeredAgent = 'What is a registered agent and why is it important?';
@@ -2470,7 +2522,11 @@ async function run() {
     await send('Page.bringToFront', {}, host);
     const navigation = await send('Page.navigate', { url: origin + leverPosting + '/apply' + search }, host);
     assert.equal(navigation.errorText, undefined);
-    await eventually('hosted Lever fixture', () => page('document.readyState === "complete" && Boolean(window.leverFixture)'));
+    await eventually('hosted Lever fixture', async () => {
+      const { frameTree } = await send('Page.getFrameTree', {}, host);
+      return (!navigation.loaderId || frameTree.frame.loaderId === navigation.loaderId) &&
+        page('document.readyState === "complete" && Boolean(window.leverFixture)');
+    });
   }
   const leverStats = () => ui(`JSON.parse(document.querySelector('[aria-label="ATS integration"] pre').textContent)`);
   const leverBenchmarks = [];
@@ -2480,8 +2536,9 @@ async function run() {
     await click('Autofill');
     await leverPage(knownOrigin, '?source=PRIVATE_TRACKING');
     await click('Scan Page');
+    const adapter = enabled ? 'Lever adapter 1.0.0' : 'Generic adapter 1.0.0';
+    await eventually(adapter, () => ui(`document.querySelector('[aria-label="ATS integration"]')?.textContent.includes(${JSON.stringify(adapter)})`));
     await openAdvanced();
-    await text(enabled ? 'Lever adapter 1.0.0' : 'Generic adapter 1.0.0');
     await analyzed();
     await proposal('Full name', '王 Zoë Fixture');
     const names = ['Full name', 'Email', 'Phone', 'Current company', 'LinkedIn URL'];

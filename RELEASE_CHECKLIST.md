@@ -2,7 +2,9 @@
 
 ## Current package
 
-The current package is **v0.1.1**. Build with `npm run build` to produce `.output/chrome-mv3`. Run `npm run zip` to produce `.output/applypilot-0.1.1-chrome.zip`. Run `npm run test:package` to verify the ZIP. Keep the same extension identity when verifying data upgrades. Install the production folder in a disposable browser profile with the development server stopped.
+The current package is **v0.1.2**. Build with `npm run build` to produce `.output/chrome-mv3`. Run `npm run zip` to produce `.output/applypilot-0.1.2-chrome.zip`. Run `npm run test:package` to verify the ZIP. Keep the same extension identity when verifying data upgrades. Install the production folder in a disposable browser profile with the development server stopped.
+
+See the [v0.1.2 verification report](V0.1.2_REPORT.md) for the current package’s test results and remaining limitations.
 
 ## Engineering gates
 

@@ -99,6 +99,16 @@ export const documentRepository = {
     });
     announce();
   },
+  async saveApplicationResume(metadata: ApplicantDocument, binary: Blob) {
+    const saved = await transaction('readwrite', async (documents) => {
+      const duplicate = verified(await result(documents.index('duplicate').get([metadata.profileId, metadata.category, metadata.checksum])));
+      if (duplicate) return duplicate.metadata;
+      await result(documents.add({ id: metadata.id, metadata, binary }));
+      return metadata;
+    });
+    if (saved.id === metadata.id) announce();
+    return saved;
+  },
   async update(id: string, edit: (current: ApplicantDocument) => ApplicantDocument, expectedRevision?: string) {
     await transaction('readwrite', async (documents, selections) => {
       const row = verified(await result(documents.get(id)));

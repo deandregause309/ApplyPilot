@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.2
+
+- Upload, replace, or remove a tailored PDF, DOCX, or TXT resume directly from Autofill.
+- Restore application resume choices by job and applicant. Reuse matching library files by checksum and preserve the master selection.
+- Invalidate stale AI context on replacement. Keep existing website values until the applicant explicitly regenerates eligible AI answers.
+- Recognize hosted Kula application forms on `careers.kula.ai` through the generic scanner.
+
 ## v0.1.1
 
 - Use a website-attached resume as the primary local AI context when enabled. PDF, DOCX, and TXT extraction stays on device.
