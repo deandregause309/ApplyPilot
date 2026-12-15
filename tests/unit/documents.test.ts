@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { acceptsDocument, attachmentCategory, attachmentCompatibility } from '../../core/documents/Attachment';
 import { extractDocument, validateDocument } from '../../core/documents/DocumentService';
-import { buildResumeContext, resumeContextSource } from '../../core/documents/ResumeContext';
+import { buildResumeContext, documentContextRevision, resumeContextSource } from '../../core/documents/ResumeContext';
 import { defaultDocumentPreferences, documentMimes, type ApplicantDocument } from '../../models/document';
 import type { ScannedField } from '../../models/field';
 import { executionProtocolVersion, isExecutionCommand, isExecutionRequest } from '../../lib/messaging/execution';
@@ -35,6 +35,8 @@ describe('local documents', () => {
     expect(resumeContextSource(snapshot, 'bob', preferences)).toBeUndefined();
     expect(resumeContextSource(snapshot, 'alice', defaultDocumentPreferences)).toBeUndefined();
     const source = resumeContextSource(snapshot, 'alice', preferences)!;
+    expect(documentContextRevision([{ ...document, extraction: { ...document.extraction, correctedText: 'Corrected content.' } }], 8))
+      .not.toBe(source.revision);
     expect(buildResumeContext(source, ['Built tests.'], (value) => value, ['Education'])).toEqual({
       sections: [{ document: 'Resume', section: 'Projects', text: 'One proj' }],
       warning: 'Document context was shortened to the configured character limit.',
@@ -53,9 +55,9 @@ describe('application resume context', () => {
   const fallback: ApplicationResume = { scope, source: 'MASTER', status: 'ready', revision: 'fallback', capturedAt: 1, documentId: document.id };
   const settings = { ...defaultDocumentPreferences, resumeContext: true, attachedResumeContext: true };
 
-  it('prioritizes a selected attachment over the website, active library and explicit master fallback', () => {
+  it('uses a website attachment first and requires an explicit library fallback', () => {
     const unselected = { ...snapshot, selections: [] };
-    expect(resolveApplicationResume({}, snapshot, 'alice', settings).choice?.source).toBe('ACTIVE');
+    expect(resolveApplicationResume({}, snapshot, 'alice', settings).choice).toBeUndefined();
     expect(resolveApplicationResume({ fallback }, unselected, 'alice', settings).choice?.source).toBe('MASTER');
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings)).toMatchObject({
       resume: { id: 'tailored' }, context: { tailored: true }, blocked: false,
@@ -64,15 +66,15 @@ describe('application resume context', () => {
     expect(resolveApplicationResume({ fallback: selected }, snapshot, 'alice', defaultDocumentPreferences).resume).toBe(document);
     expect(resolveApplicationResume({ fallback: { ...selected, useForAI: false } }, snapshot, 'alice', settings).resume).toBeUndefined();
     expect(resolveApplicationResume({ fallback: selected }, snapshot, 'alice', settings, false).resume).toBeUndefined();
-    expect(resolveApplicationResume({ attachment: attached, fallback: selected }, snapshot, 'alice', settings).choice?.source).toBe('SELECTED');
+    expect(resolveApplicationResume({ attachment: attached, fallback: selected }, snapshot, 'alice', settings).choice?.source).toBe('ATTACHED');
     expect(resolveApplicationResume({ attachment: attached, fallback: { ...selected, status: 'failed' } }, snapshot, 'alice', settings))
-      .toMatchObject({ resume: undefined, blocked: true });
+      .toMatchObject({ resume: { id: 'tailored' }, blocked: false });
     expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, snapshot, 'alice', settings).blocked).toBe(true);
     expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, unselected, 'alice', settings)).toMatchObject({
       blocked: true, context: { documents: [] },
     });
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', defaultDocumentPreferences)).toMatchObject({
-      resume: undefined, available: { source: 'MASTER', document: { id: 'master' } },
+      resume: { id: 'tailored' }, available: { source: 'ATTACHED' },
     });
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings, false).resume).toBeUndefined();
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'bob', settings).resume).toBeUndefined();
@@ -89,8 +91,9 @@ describe('application resume context', () => {
     expect(pending.blocked).toBe(true);
     const replacement = { ...document, id: 'new-active' };
     const selection = { documents: [document, replacement], selections: [{ ...snapshot.selections[0]!, documentId: replacement.id }] };
-    expect(resolveApplicationResume({}, selection, 'alice', settings).context?.revision)
-      .not.toBe(resolveApplicationResume({}, snapshot, 'alice', settings).context?.revision);
+    expect(resolveApplicationResume({}, selection, 'alice', settings).context?.revision).toBeUndefined();
+    expect(resolveApplicationResume({ fallback: { ...fallback, documentId: replacement.id } }, selection, 'alice', settings).context?.revision)
+      .not.toBe(resolveApplicationResume({ fallback }, snapshot, 'alice', settings).context?.revision);
   });
 
   it('keeps distinct employment and project paragraphs separate after redacting contact details', () => {

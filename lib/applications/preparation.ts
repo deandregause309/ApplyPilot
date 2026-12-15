@@ -46,7 +46,7 @@ export function recordExecution(track: TrackPreparation, session: ExecutionSessi
   const id = session.scope.sessionId;
   track(outcome, `execution:${id}`, (item) => {
     if (item.executions.some((execution) => execution.id === id)) return false;
-    const summary: ExecutionSummary = { id, at: session.completedAt ?? Date.now(), outcome, verified, attempted: operations.length,
+    const summary: ExecutionSummary = { id, at: session.completedAt ?? Date.now(), outcome, verified, attempted: session.operations.length,
       saved: plan.entries.flatMap(({ fieldId, savedAnswerId }) => savedAnswerId && filled.has(fieldId) ? [savedAnswerId] : []),
       manual: plan.entries.filter(({ fieldId, source }) => source === 'override' && filled.has(fieldId)).length };
     item.executions = [...item.executions, summary].slice(-1000);

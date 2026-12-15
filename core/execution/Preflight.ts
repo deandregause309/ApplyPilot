@@ -14,7 +14,8 @@ import { attachmentCategory } from '../documents/Attachment';
 
 export interface PreparedOperation { operation: FillOperation; row: ExecutionRow; field: ScannedField }
 
-export function approvedOperation(entry: PlanEntry, field: ScannedField, override?: AnswerOverride, phoneCode?: string): PreparedOperation | null {
+export function approvedOperation(entry: PlanEntry, field: ScannedField, override?: AnswerOverride, phoneCode?: string,
+  automaticTextarea = false): PreparedOperation | null {
   const kind = fillKinds.find((candidate) => candidate === entry.operation);
   const reviewed = entry.reviewStatus === 'approved';
   const ref = { id: field.id, fieldId: field.id, frameId: field.frameId };
@@ -27,10 +28,12 @@ export function approvedOperation(entry: PlanEntry, field: ScannedField, overrid
     return { operation: { ...ref, kind, reviewed: true, overwrite: field.hasValue === true, attachment,
       value: { type: 'document', reference: attachment } }, field, row };
   }
-  if ((entry.source === 'ai-generated' || entry.source === 'imported') && (!reviewed || !aiEligible(field, entry))) return null;
+  const automatic = automaticTextarea && entry.source === 'ai-generated' &&
+    (kind === 'SET_TEXTAREA' || kind === 'SET_CONTENTEDITABLE') && aiEligible(field, entry);
+  if ((entry.source === 'ai-generated' || entry.source === 'imported') && (!aiEligible(field, entry) || !reviewed && !automatic)) return null;
   if (!kind || !entry.selected || entry.status !== 'READY' || entry.validation !== 'valid' || entry.formatted === null ||
     entry.scanId !== field.scanId || entry.fieldId !== field.id || entry.frameId !== field.frameId ||
-    (entry.semantic === 'UNKNOWN' && !(field.dropdown && reviewed) && (!isMultiline(field) || !reviewed && entry.source !== 'saved-answer')) ||
+    (entry.semantic === 'UNKNOWN' && !(field.dropdown && reviewed) && (!isMultiline(field) || !reviewed && !automatic && entry.source !== 'saved-answer')) ||
     blockedFields.has(entry.original.semantic) || blockedFields.has(entry.semantic) || manualOnly(field) ||
     (!field.interactable && !(entry.optionDiscovery && field.visible && field.tagName === 'select' && !field.readOnly)) ||
     ((entry.review || entry.classification.sensitive || field.hasValue) && !reviewed) ||

@@ -23,7 +23,7 @@ const backgroundVerificationMs = 2400;
 const backgroundOperationMs = 3500;
 export const planLifetimeMs = 30 * 60_000;
 type Snapshot = ReturnType<Handler['read']>;
-interface RestorePoint { operation: FillOperation; before: Snapshot; after: Snapshot }
+interface RestorePoint { operation: FillOperation; before: Snapshot; after: Snapshot; resolve: Active['resolve'] }
 interface Active {
   owner: string;
   scope: ExecutionScope;
@@ -249,7 +249,7 @@ export function createExecutionSession(document: Document, sources: {
           const value = operation.value;
           const forUndo = value.type === 'document' && value.payload ?
             { ...operation, value: { ...value, payload: { ...value.payload, base64: '' } } } : operation;
-          session.undo.set(operation.id, { operation: forUndo, before, after });
+          session.undo.set(operation.id, { operation: forUndo, before, after, resolve: session.resolve });
         }
       } catch { /* An unverified or replaced field is unavailable for undo. */ }
     }
@@ -262,12 +262,13 @@ export function createExecutionSession(document: Document, sources: {
     if (!point) return null;
     const { operation, before, after } = point;
     const result = measure(session, operation);
-    const isDropdown = Boolean(session.resolve.original(operation.fieldId)?.field.dropdown);
+    const originalSession = { ...session, resolve: point.resolve };
+    const isDropdown = Boolean(point.resolve.original(operation.fieldId)?.field.dropdown);
     const verificationTimeout = session.backgroundText ? backgroundVerificationMs : session.settings.verificationTimeout;
     const deadline = performance.now() + Math.min(isDropdown ? session.settings.operationTimeout : verificationTimeout, expiresAt - Date.now());
     const signal = session.controller.signal;
     let handlerId: OperationResult['handler'] = null;
-    const resolve = () => handler(session, operation, deadline, (id) => { handlerId = id; });
+    const resolve = () => handler(originalSession, operation, deadline, (id) => { handlerId = id; });
     try {
       const current = resolve();
       mark('FIELD_RESOLVED');
@@ -303,17 +304,24 @@ export function createExecutionSession(document: Document, sources: {
         if (command.approved.some(({ fieldId, frameId }) =>
           scan.liveFields.get(fieldId)?.field.frameId !== frameId)) return reply('FIELD_UNAVAILABLE');
         const now = Date.now();
+        const continuing = command.backgroundText && active?.backgroundText && active.owner === command.owner &&
+          active.scope.sessionId === command.scope.sessionId && scoped(active.scope);
+        const undo = continuing && active ? active.undo : new Map<string, RestorePoint>();
         const history = previous.filter(({ session, expiresAt }) => expiresAt > now && scoped(session.scope));
-        if ((command.backgroundText || active?.backgroundText) && active?.finished && active.undo.size && scoped(active.scope)) {
+        const reviewedTextarea = command.approved.some(({ kind, reviewed }) =>
+          reviewed && (kind === 'SET_TEXTAREA' || kind === 'SET_CONTENTEDITABLE'));
+        const previousTextarea = active && [...active.approved.values()].some(({ kind, reviewed }) =>
+          reviewed && (kind === 'SET_TEXTAREA' || kind === 'SET_CONTENTEDITABLE'));
+        if (!continuing && (command.backgroundText || active?.backgroundText || reviewedTextarea || previousTextarea) &&
+          active?.finished && active.undo.size && scoped(active.scope)) {
           history.unshift({ session: { ...active, controller: new AbortController() }, expiresAt: now + undoMs });
         }
         dispose();
-        // A reviewed draft can follow the background textarea fill and its prior profile batch.
-        previous = history.slice(0, 2);
+        previous = history.slice(0, 12);
         active = { owner: command.owner, scope: command.scope, controller: new AbortController(),
           resolve: createElementResolver(document, scan, sources.rescan), approved: new Map(command.approved.map((ref) => [ref.id, ref])),
           dependencies: relatedDropdowns(scan),
-          attempted: new Set(), settings: command.settings, undo: new Map(), finished: false, busy: false, finishPending: false,
+          attempted: new Set(), settings: command.settings, undo, finished: false, busy: false, finishPending: false,
           backgroundText: command.backgroundText };
         arm(idleMs);
         return reply();

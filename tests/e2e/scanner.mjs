@@ -281,8 +281,8 @@ async function run() {
     if (value === 'Autofill finished') return ['COMPLETED', 'PARTIALLY_COMPLETED'].includes(document.getElementById('execution-report')?.dataset.autofillPhase)
       || document.getElementById('execution-report')?.textContent === value;
     if (document.body.innerText.includes(value)) return true;
-    const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"],details[aria-label="Other detected fields"]')]
-      .find(node => !node.open && node.textContent.includes(value));
+    const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"],details[aria-label="Other detected fields"],details[aria-label="Advanced resume options"]')]
+      .find(node => node.textContent.includes(value));
     if (detail) {
       detail.open = true;
       const parent = detail.parentElement.closest('details');
@@ -1605,8 +1605,8 @@ async function run() {
   await click('Scan Page');
   await text('Application detected');
   await text('Fixture Engineer');
-  await text('Contact email');
   assert.equal(await ui('document.querySelector(\'details[aria-label="Advanced diagnostics"]\').open'), false);
+  await text('Contact email');
   const standard = (await command('latest')).state.latest;
   assert.ok(standard.counts.total >= 17);
   const field = (label) => standard.fields.find((item) => item.label === label);
@@ -1921,7 +1921,8 @@ async function run() {
   await eventually('invalid LinkedIn proposal', () => card('LinkedIn Profile',
     '(card) => card.textContent.includes("This points to a job application") && !card.textContent.includes("Include in autofill")'));
   await eventually('Ashby counts required and optional AI questions', () => ui(`
-    document.querySelector('[aria-label="Autofill summary"]')?.textContent === 'Detected6Filled0AI questions pending2'
+    document.querySelector('[aria-label="Autofill summary"]')?.textContent.startsWith('Detected textareas2Filled textareas0') &&
+    document.querySelector('[aria-label="Textarea AI diagnostics"]')?.textContent.includes('AI questions pending2')
       && !document.querySelector('button[aria-label="Autofill application"]')?.disabled
   `));
   const registeredAgent = 'What is a registered agent and why is it important?';

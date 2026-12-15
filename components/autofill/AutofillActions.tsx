@@ -11,18 +11,20 @@ const sessionLabels = {
 
 export interface ScanActionButton { run: () => void; disabled: boolean; busy: boolean; scanned: boolean }
 
-export function AutofillActions({ session, count = 0, remaining = 0, aiPending = false, generationBusy = false, priorUndo = false, phase = 'IDLE',
-  blocked, fill, stop, undo, retry, recovery, scan, disabledReason, generationProgress }: {
+export function AutofillActions({ session, count = 0, remaining = 0, aiPending = false, generationBusy = false, priorUndo = false, undoBusy = false, phase = 'IDLE',
+  blocked, fill, stop, undo, retry, recovery, scan, disabledReason, generationProgress, fillingTextarea }: {
   session: ExecutionSession | null; count?: number; remaining?: number; blocked: boolean;
   aiPending?: boolean;
   generationBusy?: boolean;
   priorUndo?: boolean;
+  undoBusy?: boolean;
   phase?: AutofillPhase;
   fill?: () => void; stop?: () => void; undo?: () => void; retry?: () => void;
   recovery?: { label: string; run: () => void };
   scan?: ScanActionButton;
   disabledReason?: string;
   generationProgress?: string;
+  fillingTextarea?: boolean;
 }) {
   const running = busySession(session);
   const restoredIds = new Set(session?.restorations.map(({ id }) => id));
@@ -36,7 +38,7 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
     {(session || phase !== 'IDLE' || scan?.scanned) && <div className="mb-2 space-y-1 text-xs text-slate-700">
       <p id="execution-report" role="status" data-autofill-phase={phase} data-execution-status={session?.status}
         className="font-semibold text-slate-900">
-        {(!stopping && (generationProgress ? `Generating AI answers locally (${generationProgress})` : workflowLabels[phase])) ||
+        {(!stopping && (generationProgress ? `${fillingTextarea ? 'Filling textarea' : 'Generating answer'} ${generationProgress}…` : workflowLabels[phase])) ||
           (session ? sessionLabels[session.status] : 'Ready to autofill')}
       </p>
       {session && <>
@@ -61,7 +63,7 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
           disabled={blocked} onClick={recovery.run}>{recovery.label}</button> :
         <button type="button" aria-label="Autofill application" className={`${primaryButton} flex-1`}
           disabled={blocked || (!count && !aiPending)} onClick={fill}>Autofill Application</button>}
-      <button type="button" className={secondaryButton} disabled={running || generationBusy || Boolean(recovery) || !canUndo}
+      <button type="button" className={secondaryButton} disabled={running || undoBusy || generationBusy || Boolean(recovery) || !canUndo}
         onClick={undo}>Undo Autofill</button>
       {!running && !generationBusy && !recovery && retry && <button type="button" className={secondaryButton} disabled={blocked} onClick={retry}>Retry failed fields</button>}
     </div>

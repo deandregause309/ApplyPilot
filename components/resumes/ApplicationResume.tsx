@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { prepareDocument } from '../../core/documents/DocumentService';
 import { profileResumeReview, resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
 import { readApplicationResumes, updateTabResumes, watchApplicationResumes, type ApplicationResumes } from '../../lib/storage/application-resumes';
-import { saveDocumentPreferences } from '../../lib/storage/documents';
 import { saveGenerationPreferences } from '../../lib/storage/ai';
 import type { ApplicationResumeScope, ApplicationResume as Resume } from '../../models/application-resume';
 import type { ApplicantProfile } from '../../models/profile';
@@ -42,7 +41,7 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
   const resolved = resolveApplicationResume(resumes, documents.snapshot, profile.id, documents.preferences, includeResume === true);
   const observed = attachment?.status === 'removed' ? undefined : attachment;
   const staleExtraction = observed?.status === 'extracting' && Date.now() - observed.capturedAt >= resumeCaptureTimeout;
-  const status = !observed ? resolved.available || resolved.active ? '' : 'No accessible resume.' :
+  const status = !observed ? resolved.available ? '' : 'No accessible application resume.' :
     observed.status === 'unavailable' ? 'Resume detected, but file content is unavailable.' :
     staleExtraction || observed.status === 'failed' ? 'Resume parsing failed.' :
     observed.status === 'extracting' ? 'Extracting resume text…' :
@@ -51,10 +50,9 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
     !resolved.enabled ? 'Resume context is off.' :
     resolved.choice?.source === 'ATTACHED' ? 'AI context ready · Using attached resume' :
     resolved.choice?.source === 'SELECTED' ? 'AI context ready · Using selected resume' :
-    resolved.choice?.source === 'ACTIVE' ? 'AI context ready · Using active resume' :
     resolved.choice?.source === 'MASTER' ? 'AI context ready · Using master resume' :
     resolved.blocked ? 'Experience answers require readable resume text. Select a resume below.' : 'No resume selected for AI.';
-  const selectedFilename = fallback?.source === 'SELECTED' ? fallback.filename : undefined;
+  const selectedFilename = fallback?.source === 'SELECTED' && resolved.available?.source !== 'ATTACHED' ? fallback.filename : undefined;
   const available = resolved.available?.source === 'ATTACHED' ? undefined : resolved.available;
   const options = documents.snapshot.documents.filter(({ profileId, category }) => profileId === profile.id && category === 'RESUME');
   const review = resolved.context?.tailored ? profileResumeReview(resolved.resume, profile) : undefined;
@@ -86,48 +84,14 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
       { next: { ...state, fallback: next }, result: true } : undefined);
   }
   return <fieldset className="my-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs" disabled={disabled || busy || !documents.loaded}>
-    <legend className="px-1 text-sm font-medium">AI context</legend>
+    <legend className="px-1 text-sm font-medium">Application resume</legend>
     {observed?.filename && <p className="font-medium wrap-anywhere">{observed.filename} · Detected from application</p>}
     {status && <p role="status">{observed?.replaced ? 'Resume replaced. ' : ''}{status} {observed?.message}</p>}
     {(available || selectedFilename) && <p className="font-medium wrap-anywhere">{available?.document?.filename ?? selectedFilename} · {
-      selectedFilename ? 'Selected for this application' : available?.source === 'MASTER' ? 'Master fallback' : 'Active resume'} · {
+      selectedFilename ? 'Selected for this application' : 'Master fallback'} · {
       available ? 'Text extracted' : fallback?.status === 'extracting' ? 'Extracting text' : 'Text unavailable'}</p>}
     <p role="status">{aiStatus}</p>
-    <p role="status">Job description {jobDescription ? 'available' : resumes.jobDescription ? 'added manually' : 'unavailable'}. {
-      (jobDescription || resumes.jobDescription) && (includeJob ? 'Enabled for AI.' : 'Job description sharing is off.')}</p>
-    {!jobDescription && <details>
-      <summary className="cursor-pointer font-medium">Add job description</summary>
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        const value = (manual ?? resumes.jobDescription?.text ?? '').trim();
-        void run(() => updateTabResumes(scope.tabId, (state) => ({ next: { ...state,
-          jobDescription: value ? { scope, text: value, revision: crypto.randomUUID() } : undefined }, result: true })));
-      }}>
-        <label className="block">Job description
-          <textarea className={inputClass} maxLength={jobTextLimit} rows={4}
-            value={manual ?? resumes.jobDescription?.text ?? ''} onChange={(event) => setManual(event.currentTarget.value)} />
-        </label>
-        <button type="submit" className="mt-1 underline">Save job description</button>
-      </form>
-    </details>}
     {review && <p role="status">{review} Review the difference before using generated answers.</p>}
-    <label className="flex items-center gap-2">
-      <input type="checkbox" checked={resolved.enabled} onChange={(event) => {
-        const resumeContext = event.currentTarget.checked;
-        void run(async () => {
-          if (fallback?.source === 'SELECTED') await setFallback({ ...fallback, useForAI: resumeContext, revision: crypto.randomUUID() });
-          else await saveDocumentPreferences({ resumeContext });
-          if (resumeContext && includeResume !== true) await saveGenerationPreferences({ includeResume: true });
-          if (resumeContext) rescan();
-        });
-      }} /> Use resume text for AI
-    </label>
-    <label className="flex items-center gap-2">
-      <input type="checkbox" checked={documents.preferences.attachedResumeContext} onChange={(event) => {
-        const attachedResumeContext = event.currentTarget.checked;
-        void run(async () => { await saveDocumentPreferences({ attachedResumeContext }); if (attachedResumeContext) rescan(); });
-      }} /> Automatically use resumes uploaded on application websites
-    </label>
     <details>
       <summary className="cursor-pointer font-medium">Select resume for AI</summary>
       <p className="mt-2">Choosing a file lets local Ollama use its extracted text for this application.
@@ -142,8 +106,11 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
       {options.length > 0 && <label className="mt-2 block">Master resume fallback
         <select className={inputClass} value={fallback?.source === 'MASTER' ? fallback.documentId : ''} onChange={(event) => {
           const documentId = event.currentTarget.value;
-          void run(() => setFallback(documentId ? { scope, source: 'MASTER', revision: crypto.randomUUID(), status: 'ready',
-            capturedAt: Date.now(), documentId } : undefined));
+          void run(async () => {
+            await setFallback(documentId ? { scope, source: 'MASTER', revision: crypto.randomUUID(), status: 'ready',
+              capturedAt: Date.now(), documentId } : undefined);
+            if (documentId && !includeResume) await saveGenerationPreferences({ includeResume: true });
+          });
         }}>
           <option value="">None selected</option>
           {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
@@ -154,6 +121,38 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
       </button>}
       {fallback?.status === 'extracting' && <p role="status">Extracting selected resume text…</p>}
       {fallback?.message && <p role="status">{fallback.message}</p>}
+    </details>
+    <details aria-label="Advanced resume options">
+      <summary className="cursor-pointer font-medium">Advanced resume options</summary>
+      <div className="mt-2 space-y-2">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={resolved.enabled} onChange={(event) => {
+            const resumeContext = event.currentTarget.checked;
+            void run(async () => {
+              if (fallback?.source === 'SELECTED') await setFallback({ ...fallback, useForAI: resumeContext, revision: crypto.randomUUID() });
+              await saveGenerationPreferences({ includeResume: resumeContext });
+              if (resumeContext) rescan();
+            });
+          }} /> Use resume text for AI
+        </label>
+        <p role="status">Job description {jobDescription ? 'available' : resumes.jobDescription ? 'added manually' : 'unavailable'}. {
+          (jobDescription || resumes.jobDescription) && (includeJob ? 'Enabled for AI.' : 'Job description sharing is off.')}</p>
+        {!jobDescription && <details>
+          <summary className="cursor-pointer font-medium">Add job description</summary>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const value = (manual ?? resumes.jobDescription?.text ?? '').trim();
+            void run(() => updateTabResumes(scope.tabId, (state) => ({ next: { ...state,
+              jobDescription: value ? { scope, text: value, revision: crypto.randomUUID() } : undefined }, result: true })));
+          }}>
+            <label className="block">Job description
+              <textarea className={inputClass} maxLength={jobTextLimit} rows={4}
+                value={manual ?? resumes.jobDescription?.text ?? ''} onChange={(event) => setManual(event.currentTarget.value)} />
+            </label>
+            <button type="submit" className="mt-1 underline">Save job description</button>
+          </form>
+        </details>}
+      </div>
     </details>
     {error && <p role="alert">{error}</p>}
   </fieldset>;

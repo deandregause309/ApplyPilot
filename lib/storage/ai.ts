@@ -13,14 +13,14 @@ export function decodeGenerationPreferences(raw: unknown): GenerationPreferences
   const stored = raw && typeof raw === 'object' ? raw as Partial<GenerationPreferences> : {};
   return {
     provider: 'OLLAMA_LOCAL',
-    autoFillDrafts: stored.autoFillDrafts !== false,
-    textareaMode: stored.textareaMode === 'REQUIRED_ONLY' ? stored.textareaMode : defaultGenerationPreferences.textareaMode,
+    autoFillDrafts: true,
+    textareaMode: 'ALL_TEXTAREAS',
     model: stored.provider === 'OLLAMA_LOCAL' && typeof stored.model === 'string' && isLocalOllamaModel(stored.model) ? stored.model : defaultGenerationPreferences.model,
     endpoint: typeof stored.endpoint === 'string' ? ollamaEndpoint(stored.endpoint) ?? defaultGenerationPreferences.endpoint : defaultGenerationPreferences.endpoint,
     timeoutSeconds: typeof stored.timeoutSeconds === 'number' && Number.isInteger(stored.timeoutSeconds) &&
       stored.timeoutSeconds >= 5 && stored.timeoutSeconds <= 240 ? stored.timeoutSeconds : defaultGenerationPreferences.timeoutSeconds,
     includeResume: stored.includeResume !== false,
-    includeJobDescription: stored.includeJobDescription !== false,
+    includeJobDescription: true,
     language: writingLanguages.find((item) => item === stored.language) ?? defaultGenerationPreferences.language,
     style: writingStyles.find((item) => item === stored.style) ?? defaultGenerationPreferences.style,
     length: writingLengths.find((item) => item === stored.length) ?? defaultGenerationPreferences.length,

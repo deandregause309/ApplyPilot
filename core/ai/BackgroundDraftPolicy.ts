@@ -85,30 +85,37 @@ export function relevantExperienceExcerpts(question: string, sources: readonly {
     });
   }).sort((a, b) => b.score - a.score || b.jobRelevance - a.jobRelevance);
   const best = ranked[0]?.id;
-  return ranked.filter(({ id }) => id === best).slice(0, 3).map(({ id, text }) => ({ id, text }));
+  return ranked.filter(({ id }) => id === best).slice(0, 5).map(({ id, text }) => ({ id, text }));
 }
 
 export function draftFromExperienceExcerpts(question: string, excerpts: readonly { text: string }[]) {
   const incident = asksForIncidentReview(question);
   const controls = asksForGuardrails(question);
-  const action = /^(?:apply|applied|balance|build|built|configure[ds]?|construct(?:ed)?|create[ds]?|develop(?:ed)?|enable[ds]?|enforce[ds]?|establish(?:ed)?|facilitat(?:e|ed)|implement(?:ed)?|investigat(?:e|ed)|lead|led|monitor(?:ed)?|operate[ds]?|provid(?:e|ed)|support(?:ed)?|troubleshoot|troubleshot)\b/i;
-  const relevant = incident ? /\b(?:incident reviews?|root[- ]cause|outage|troubleshoot\w*|post[- ]?mortems?|Datadog|CloudWatch|logging defaults?)\b/i :
+  const action = /^(?:apply|applied|balance|build|built|chang(?:e|ed)|configure[ds]?|construct(?:ed)?|create[ds]?|develop(?:ed)?|enable[ds]?|enforce[ds]?|establish(?:ed)?|facilitat(?:e|ed)|implement(?:ed)?|investigat(?:e|ed)|isolat(?:e|ed)|lead|led|monitor(?:ed)?|operate[ds]?|provid(?:e|ed)|support(?:ed)?|troubleshoot|troubleshot)\b/i;
+  const relevant = incident ? /\b(?:incident reviews?|operational debriefs?|root[- ]cause|outage|troubleshoot\w*|post[- ]?mortems?|Datadog|CloudWatch|logging defaults?|production failures?|retry (?:loop|limit)|dead[- ]letter|replay test)\b/i :
     controls ? /\b(?:IAM|RBAC|segmentation|secrets management|Okta|SOC 2|least[- ]privilege|policy checks?|Datadog|CloudWatch|logging defaults?|encryption)\b/i :
       /\b(?:self[- ]service|independent\w*|(?:their|its) own|reusable deployment|provision\w*)\b/i;
   const roleContext = /^At [^,]{2,100},\s+/i;
   const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-  const lines = excerpts.flatMap(({ text }) => {
+  const statements = excerpts.flatMap(({ text }) => {
     const [, ...bullets] = evidenceBlocks(text);
     return (bullets.length ? bullets : [text]).flatMap((bullet) => {
-      const normalized = bullet.replace(/^\s*[-•▪*]\s+/, '').replace(/\s+/g, ' ').trim();
-      return Array.from(segmenter.segment(normalized), ({ segment }) => segment)
+      const normalized = bullet.replace(/^\s*(?:work experience|professional experience|employment history|projects)\s*\r?\n/i, '')
+        .replace(/^\s*[-•▪*]\s+/, '').replace(/\s+/g, ' ').trim();
+      const lines = Array.from(segmenter.segment(normalized), ({ segment }) => segment)
         .flatMap((sentence) => sentence.split(/;\s+/)).map((statement) => statement.trim().replace(/[.!?]$/, ''));
+      const first = lines.findIndex((line) => action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) && relevant.test(line));
+      if (first < 0) return [];
+      const followup = incident ? /\b(?:retry|dead[- ]letter|replay test|caus\w*)\b/i :
+        controls ? /\b(?:\bchecks? blocked|(?:required|enforced) encryption|deploy without manual approval)\b/i :
+          /\b(?:verified|confirmed|observed|provisioning time|without (?:help|assistance)|independently)\b/i;
+      return lines.slice(first).filter((line, index) => index === 0 ||
+        action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) && relevant.test(line) || followup.test(line));
     });
   });
-  const statements = [...new Set(lines.filter((line) => action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) && relevant.test(line)))];
   const heading = excerpts.map(({ text }) => experienceHeading(text)).find(Boolean);
   const employer = heading?.match(/^([^|]{2,100})\|\s*[^|]+\b(?:engineer|developer|manager|architect|analyst|consultant|administrator|director|specialist)\b/i)?.[1]?.trim();
-  return statements.slice(0, 3).map((statement, index) => {
+  return [...new Set(statements)].slice(0, 6).map((statement, index) => {
     const context = roleContext.exec(statement)?.[0] ?? (index === 0 && employer ? `At ${employer}, ` : '');
     const firstPerson = statement.replace(roleContext, '').replace(action, (verb) => 'I ' + verb.toLowerCase());
     return context + firstPerson + '.';
@@ -191,11 +198,12 @@ function selfServiceDetails(question: string, answer: string, source: readonly s
     (!describesHandoff(answer) || !describesTeam(answer) || !source.some((text) => describesHandoff(text) && describesTeam(text)))) {
     missing.push('Identify who used the automation and how they operated independently.');
   }
-  const problem = /\b(?:manual (?:work|set ?up|provision\w*|deploy\w*|release\w*|requests?|approvals?|steps?)|depend\w* on|blocked|bottleneck|wait\w* for|before this|original problem|previously|interrupt\w*|pain point)\b/i;
+  const problem = /\b(?:manual (?:work|set ?up|provision\w*|deploy\w*|release\w*|requests?|approvals?|steps?)|depend\w* on|reli(?:ed|es|ance) on|blocked|bottleneck|wait\w* for|before this|original problem|previously|interrupt\w*|pain point|had to (?:request|ask|wait))\b/i;
   if (/\bwhat was the problem\b/.test(prompt) && (!problem.test(answer) || !source.some((text) => describesHandoff(text) && problem.test(text)))) {
     missing.push('Describe the original problem or dependency that the automation addressed.');
   }
-  const describesResult = (text: string) => /\b(?:saved|adopted|verified|measured|confirmed|reduced|improved|avoided|from \d+ .+ to \d+|demonstrated|successfully)\b.{0,100}\b(?:handoff|provision\w*|self service|automation|set ?up|environment|deploy\w*|release|sandbox|setup|independent\w*|help)\b|\b(?:provision\w*|self service|automation|environment|deploy\w*|release|sandbox|setup|handoff)\b.{0,60}\b(?:adopted|reduced|improved|saved|verified|confirmed|took|fell)\b/.test(normalizeText(text));
+  const describesResult = (text: string) => /\b(?:saved|adopted|verified|measured|confirmed|reduced|improved|avoided|from \d+ .+ to \d+|demonstrated|successfully)\b.{0,100}\b(?:handoff|provision\w*|self service|automation|set ?up|environment|deploy\w*|release|sandbox|setup|independent\w*|help)\b|\b(?:provision\w*|self service|automation|environment|deploy\w*|release|sandbox|setup|handoff)\b.{0,60}\b(?:adopted|reduced|improved|saved|verified|confirmed|took|fell)\b/.test(normalizeText(text)) ||
+    describesTeam(text) && /\b(?:created|provisioned|deployed|launched|operated|set up|managed|used|ran)\b.{0,100}\b(?:without (?:help|assistance|support)|on (?:their|its) own|independently)\b/.test(normalizeText(text));
   if (/\b(?:how did (?:you|your team) know|measure success|how did you verify)\b/.test(prompt) &&
     (!describesResult(answer) || !source.some((text) => describesHandoff(text) && describesResult(text)))) {
     missing.push('Describe how you verified that the team could use the automation independently.');
@@ -231,7 +239,7 @@ export function missingExperienceDetails(question: string, answer: string, sourc
     const gaps = new Set([...best.missing, ...incidentEvidence(question, answer).missing]);
     return [...gaps];
   }
-  if (asksForSelfService(question)) return selfServiceDetails(question, answer, sources.flatMap(implementationEvidence));
+  if (asksForSelfService(question)) return selfServiceDetails(question, answer, sources.map((source) => implementationEvidence(source).join(' ')));
   const missing = missingGuardrailDetails(question, answer);
   return missing ? [missing] : [];
 }

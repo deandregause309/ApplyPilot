@@ -2,6 +2,7 @@ import { activeDocument, type ApplicantDocument, type DocumentPreferences, type 
 import type { ApplicationResume } from '../../models/application-resume';
 import { documentHeading, documentSections, type DocumentSection } from './Text';
 import { normalizeText } from '../classification/TextNormalizer';
+import { fingerprint } from '../classification/SavedAnswerContext';
 
 export interface ResumeContextSource { documents: ApplicantDocument[]; limit: number; revision: string; tailored?: boolean; blocked?: boolean;
   resumeSource?: ApplicationResume['source'] | 'ACTIVE' }
@@ -16,7 +17,8 @@ export function employmentPassages(text: string) {
 }
 
 export function documentContextRevision(documents: ApplicantDocument[], limit: number) {
-  return documents.length ? JSON.stringify([limit, documents.map(({ id, updatedAt, checksum }) => [id, updatedAt, checksum])]) : undefined;
+  return documents.length ? JSON.stringify([limit, documents.map(({ id, updatedAt, checksum, extraction }) =>
+    [id, updatedAt, checksum, fingerprint(extraction.correctedText ?? extraction.originalText)])]) : undefined;
 }
 
 export function resumeContextSource(snapshot: DocumentSnapshot, profileId: string, preferences: DocumentPreferences): ResumeContextSource | undefined {

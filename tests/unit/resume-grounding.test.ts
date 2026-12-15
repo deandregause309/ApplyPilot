@@ -120,6 +120,20 @@ describe('resume evidence and claim grounding', () => {
     ]);
   });
 
+  it('retains the documented dependency, handoff, and incident outcomes when composing correction evidence', () => {
+    const selfService = 'Describe a self-service tool you built for another team. What was the problem, and how did you know it succeeded?';
+    const automation = 'At Harborline Systems, I built a Terraform self-service sandbox for the analytics team because it depended on platform staff for setup. ' +
+      'The team verified the handoff by creating a sandbox without help.';
+    const incident = 'At Harborline Systems, I facilitated the operational debrief after queue service degradation. ' +
+      'I isolated an unbounded retry loop as the cause. I changed the queue policy to enforce a permanent retry limit and route failed messages to a dead-letter queue. ' +
+      'A replay test verified that malformed events no longer blocked the queue.';
+    for (const [question, source] of [[selfService, 'WORK EXPERIENCE\n' + automation], [incidentQuestion, incident]] as const) {
+      const answer = draftFromExperienceExcerpts(question, [{ text: source }]);
+      expect(missingExperienceDetails(question, answer, [source])).toEqual([]);
+      expect(groundingWarning(answer, [source], false, question === incidentQuestion)).toBeUndefined();
+    }
+  });
+
   it('rejects converting proposed or separately attributed work into a personal implementation', () => {
     expect(groundingWarning('I built the portal.', ['I planned to build the portal.'], false)).toBeTruthy();
     expect(groundingWarning('I built the portal.', ['The vendor built the portal.'], false)).toBeTruthy();

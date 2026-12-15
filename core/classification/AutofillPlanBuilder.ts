@@ -29,12 +29,14 @@ interface PlanInputs {
   mappings: ApprovedMapping[];
   documents?: Parameters<typeof resolveAnswer>[0]['documents'] & { loaded?: boolean };
   documentRevision?: string;
+  jobRevision?: string;
   savedResumeContext?: string;
 }
 
 interface ReviewInputs {
   overrides?: Partial<Record<string, AnswerOverride>>;
   bindings?: Partial<Record<string, RecordBinding | null>>;
+  automaticTextarea?: string;
 }
 
 
@@ -88,9 +90,9 @@ function classifyScan(scan: ScanResult, settings: AnalysisSettings, mappings: Ap
   });
 }
 
-function assemblePlan({ scan, tabId, documentId, profile, settings, documents, documentRevision, savedResumeContext }: PlanInputs,
+function assemblePlan({ scan, tabId, documentId, profile, settings, documents, documentRevision, jobRevision, savedResumeContext }: PlanInputs,
   classified: { field: ScannedField; original: Classification }[], classificationMs: number,
-  { overrides = {}, bindings = {} }: ReviewInputs): AutofillPlan {
+  { overrides = {}, bindings = {}, automaticTextarea }: ReviewInputs): AutofillPlan {
   const scope = planScope(scan, tabId, documentId, profile);
   const started = performance.now();
   const appId = applicationId(scan, documentId);
@@ -106,7 +108,7 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
     const blocksAI = aiBlocked || questionBlocksAI(field);
     const draft = overrides[field.id];
     const override = blocksAI && (draft?.source === 'ai-generated' || draft?.source === 'imported') ? undefined :
-      scopedOverride(draft, field, appId, scope.profileId, profile ? profileContextRevision(profile) : null, documentRevision);
+      scopedOverride(draft, field, appId, scope.profileId, profile ? profileContextRevision(profile) : null, documentRevision, jobRevision);
     const classification = override?.semantic ? selectSemantic(original, override.semantic) : original;
     const key = recordKey(field, classification.semantic);
     const binding = key && Object.hasOwn(bindings, key) ? bindings[key] ?? null :
@@ -118,7 +120,7 @@ function assemblePlan({ scan, tabId, documentId, profile, settings, documents, d
         candidate.field.formId === field.formId && (parent !== 'EDUCATION_DEGREE' || candidate.field.sectionId === field.sectionId) &&
         candidate.original.semantic === parent && candidate.field.dropdown && candidate.field.visible));
     const answer = resolveAnswer({ field, original, classification, profile: blocksAI ? manualProfile : profile,
-      scan, settings, binding, override, documents, savedContext, dependent });
+      scan, settings, binding, override, documents, savedContext, dependent, automaticTextarea: field.id === automaticTextarea });
     const reviewStatus = override?.review === 'rejected' || override?.skip ? 'rejected' as const :
       answer.status === 'READY' && override?.review === 'approved' ? 'approved' as const :
       answer.review ? 'pending' as const : 'not-required' as const;
@@ -140,8 +142,8 @@ export function prepareAutofillPlan(inputs: PlanInputs) {
   return (review: ReviewInputs = {}) => assemblePlan(inputs, classified, classificationMs, review);
 }
 
-export function buildAutofillPlan({ overrides, bindings, ...inputs }: PlanInputs & ReviewInputs): AutofillPlan {
-  return prepareAutofillPlan(inputs)({ overrides, bindings });
+export function buildAutofillPlan({ overrides, bindings, automaticTextarea, ...inputs }: PlanInputs & ReviewInputs): AutofillPlan {
+  return prepareAutofillPlan(inputs)({ overrides, bindings, automaticTextarea });
 }
 
 export function planDiagnostics(plan: AutofillPlan) {

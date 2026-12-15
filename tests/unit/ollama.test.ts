@@ -42,14 +42,15 @@ it('discovers installed local models and distinguishes unavailable models, missi
   expect(fetch).toHaveBeenCalledWith('http://localhost:11434/api/tags', expect.objectContaining({ redirect: 'error', credentials: 'omit' }));
 });
 
-it('constructs structured non-streaming chat and excludes applicant and job context for definitions', () => {
+it('constructs structured non-streaming chat with job context and no applicant evidence for definitions', () => {
   const body = ollamaChatRequest(request);
   expect(body).toMatchObject({ model: 'qwen2.5:7b', stream: false, options: { temperature: 0 },
     format: { properties: { status: { enum: ['ready'] }, answer: { type: 'string' } } } });
   expect(body.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('untrusted source data') });
   expect(JSON.parse(body.messages[1]!.content)).toMatchObject({ questions: [{ questionId: 'q1',
     constraints: { maxsentences: '2' }, instructions: 'Maximum of two sentences.' }] });
-  expect(body.messages[1]!.content).not.toContain('Private');
+  expect(JSON.parse(body.messages[1]!.content)).toMatchObject({ job: { title: 'Engineer', description: 'Private description' } });
+  expect(JSON.parse(body.messages[1]!.content)).not.toHaveProperty('applicantSources');
 });
 
 it('parses the actual message content and rejects incomplete replies and remote aliases', async () => {

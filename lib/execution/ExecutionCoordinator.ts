@@ -58,12 +58,13 @@ async function send(session: ExecutionSession, action: Action, panelId: string, 
 
 export function createExecutionCoordinator(publish: (session: ExecutionSession) => void, options: {
   deliver?: (request: ExecutionRequest) => Promise<unknown>; initial?: ExecutionSession; continueOnFieldChange?: boolean;
+  append?: boolean;
 } = {}) {
   const panelId = crypto.randomUUID();
   const deliver = options.deliver ?? ((request) => browser.runtime.sendMessage(request));
-  async function dispatch(session: ExecutionSession, action: Action) {
+  async function dispatch(session: ExecutionSession, action: Action, publishTransfer = true) {
     const response = await send(session, action, panelId, deliver);
-    if (state?.scope.sessionId === session.scope.sessionId) {
+    if (publishTransfer && state?.scope.sessionId === session.scope.sessionId) {
       update({ owner: response.owner ?? state.owner, transfers: [...state.transfers, { requestId: response.requestId, action: action.action,
         issue: response.issue, resultStatus: response.result?.status, ...response.delivery }] });
     }
@@ -85,18 +86,25 @@ export function createExecutionCoordinator(publish: (session: ExecutionSession) 
       stopRequested = false;
       stopping = undefined;
       begun = false;
+      const prior = options.append && state?.scope.sessionId === batch.scope.sessionId ? state : undefined;
       state = { ...batch, operations: operations.map(({ row }) => row), status: 'VALIDATING', startedAt: Date.now(),
         completedAt: null, currentField: null, issue: null, results: [], restorations: [], transfers: [], newFields: 0, undoDurationMs: null };
       const session = state;
-      publish(session);
+      if (!prior) publish(session);
       const results: OperationResult[] = [];
       let issue: ExecutionIssue | null = null;
+      let rejected: ExecutionSession | undefined;
       try {
         const initial = await dispatch(session, { action: 'begin', approved: operations.map(({ operation: { id, fieldId, frameId, kind, reviewed, overwrite, attachment } }) =>
-          ({ id, fieldId, frameId, kind, reviewed, overwrite, ...(attachment ? { attachment } : {}) })), settings });
+          ({ id, fieldId, frameId, kind, reviewed, overwrite, ...(attachment ? { attachment } : {}) })), settings }, !prior);
         issue = initial.issue;
         if (!issue) {
           begun = true;
+          if (prior) {
+            results.push(...prior.results);
+            update({ operations: [...prior.operations, ...session.operations], results: [...results], startedAt: prior.startedAt,
+              transfers: [...prior.transfers, ...state.transfers], restorations: prior.restorations });
+          }
           if (!stopRequested) update({ status: 'RUNNING' });
           for (const { row, operation } of operations) {
             if (stopRequested || issue) break;
@@ -121,11 +129,18 @@ export function createExecutionCoordinator(publish: (session: ExecutionSession) 
           const final = await dispatch(session, { action: 'finish' });
           issue ??= final.issue;
         }
+        if (prior && !begun) {
+          // A rejected begin leaves the previous content scope available for Undo.
+          state = prior;
+          publish(prior);
+          rejected = { ...session, status: 'FAILED', issue, completedAt: Date.now() };
+        } else {
+          update({ currentField: null, completedAt: Date.now(), issue,
+            status: stopRequested ? 'CANCELLED' : issue ? 'FAILED' : results.some(failedOperation) ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED' });
+        }
         begun = false;
-        update({ currentField: null, completedAt: Date.now(), issue,
-          status: stopRequested ? 'CANCELLED' : issue ? 'FAILED' : results.some(failedOperation) ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED' });
       }
-      return state;
+      return rejected ?? state;
     },
     stop() {
       if (!state || !['VALIDATING', 'RUNNING', 'CANCELLING'].includes(state.status)) return;
@@ -134,11 +149,11 @@ export function createExecutionCoordinator(publish: (session: ExecutionSession) 
       update({ status: 'CANCELLING' });
       if (begun) stopping = dispatch(state, { action: 'stop' });
     },
-    async undo() {
-      if (!state || busySession(state)) return;
-      const session = state;
+    async undo(session = state) {
+      if (!session || busySession(state)) return;
       const pending = session.results.filter(({ id, undo }) => undo && !session.restorations.some((result) => result.id === id)).reverse();
       if (!pending.length) return;
+      state = session;
       const previous = [...session.restorations];
       const start = performance.now();
       let issue: ExecutionIssue | null = null;

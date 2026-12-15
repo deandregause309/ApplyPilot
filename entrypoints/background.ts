@@ -21,7 +21,6 @@ import { isResumeCapture } from '../lib/messaging/application-resume';
 import { routeResumeCapture } from '../lib/messaging/resume-capture-routing';
 import { removeApplicationResumes, removeOtherPageResumes, watchResumeReplacements } from '../lib/storage/application-resumes';
 import { normalizeApplicationUrl } from '../core/applications/identity';
-import { readDocumentPreferences } from '../lib/storage/documents';
 
 export default defineBackground({
   type: 'module',
@@ -29,9 +28,9 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
-    watchResumeReplacements((tabId, attachmentChanged, fallbackChanged) => {
-      void Promise.all([readDocumentPreferences(), readGenerationPreferences()]).then(([documents, ai]) => {
-        if (ai.includeResume && (fallbackChanged || attachmentChanged && documents.resumeContext && documents.attachedResumeContext)) {
+    watchResumeReplacements((tabId, attachmentChanged, fallbackChanged, jobChanged) => {
+      void readGenerationPreferences().then((ai) => {
+        if (jobChanged || ai.includeResume && (fallbackChanged || attachmentChanged)) {
           stopGenerationForTab(tabId);
         }
       }).catch(() => {});

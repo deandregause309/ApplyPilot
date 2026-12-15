@@ -40,7 +40,7 @@ export async function routeResumeCapture(message: ResumeCapture, sender: Paramet
   const profileId = profiles.activeProfileId;
   if (!profileId) return false;
   const scope = { tabId: tab.id, pageId: message.pageId, applicationId: message.applicationId, pageUrl: message.pageUrl, profileId };
-  const enabled = preferences.resumeContext && preferences.attachedResumeContext && ai.includeResume;
+  const enabled = ai.includeResume;
 
   if (message.action === 'observe') {
     const { revision, selection, observedAt, filename, mime, size, userSelected } = message;
@@ -71,8 +71,7 @@ export async function routeResumeCapture(message: ResumeCapture, sender: Paramet
     attachment.revision !== message.revision || attachment.status !== 'extracting' || !attachment.filename ||
     !attachment.size || !enabled) return false;
   const finish = async (document: ApplicantDocument | undefined, error?: string) => {
-    const [documents, ai] = await Promise.all([readDocumentPreferences(), readGenerationPreferences()]);
-    const allowed = documents.resumeContext && documents.attachedResumeContext && ai.includeResume;
+    const allowed = (await readGenerationPreferences()).includeResume;
     return updateTabResumes(scope.tabId, (state) => {
       if (state.attachment?.revision !== attachment.revision || state.attachment.status !== 'extracting') return;
       return { next: { ...state, attachment: { ...attachment,

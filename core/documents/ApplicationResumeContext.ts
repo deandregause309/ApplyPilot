@@ -17,24 +17,21 @@ export function resolveApplicationResume(
   const ready = (record: ApplicationResume | undefined) => record?.scope.profileId === profileId && record.status === 'ready' ?
     owned(record.document) : undefined;
   const selected = fallback?.source === 'SELECTED' && fallback.scope.profileId === profileId ? fallback : undefined;
-  const attached = preferences.attachedResumeContext && attachment?.status !== 'removed' ? attachment : undefined;
+  const attached = attachment?.scope.profileId === profileId && attachment.status !== 'removed' ? attachment : undefined;
   const active = activeDocument(snapshot, profileId, 'RESUME');
   const candidates = [
-    { source: 'SELECTED', document: ready(selected), revision: selected?.revision },
     { source: 'ATTACHED', document: ready(attached), revision: attached?.revision },
+    { source: 'SELECTED', document: ready(selected), revision: selected?.revision },
     { source: 'MASTER', document: fallback?.source === 'MASTER' && fallback.scope.profileId === profileId ?
       owned(snapshot.documents.find(({ id }) => id === fallback.documentId)) : undefined, revision: fallback?.revision },
-    { source: 'ACTIVE', document: owned(active), revision: undefined },
   ] as const;
-  // A failed explicit choice needs attention before a different resume can supply the answer.
-  const available = selected ? candidates[0].document ? candidates[0] : undefined :
-    candidates.find(({ source, document }) => document && (source !== 'ACTIVE' || (!attachment || attachment.status === 'removed') && !fallback));
-  const enabled = includeResume && (selected?.useForAI ?? preferences.resumeContext);
+  const waitingForAttachment = attached?.status === 'extracting' || attached?.status === 'detected';
+  const available = waitingForAttachment ? undefined : candidates.find(({ document }) => document);
+  const enabled = includeResume && (available?.source === 'ATTACHED' || waitingForAttachment || (selected?.useForAI ?? Boolean(attached || fallback)));
   const choice = enabled ? available : undefined;
   const resume = choice?.document;
-  // A resolved resume is the primary professional record, including an active library resume.
   const tailored = Boolean(resume);
-  const blocked = Boolean(enabled && !resume && (attachment && attachment.status !== 'removed' || fallback));
+  const blocked = Boolean(enabled && !resume && (attached || fallback));
   const cover = includeResume && preferences.coverLetterContext && !tailored && !blocked ?
     activeDocument(snapshot, profileId, 'COVER_LETTER') : undefined;
   const documents = [resume, cover].filter((item): item is ApplicantDocument => Boolean(item));
@@ -44,7 +41,7 @@ export function resolveApplicationResume(
     JSON.stringify([attachment?.revision, attachment?.status, fallback?.revision, fallback?.status]) : documentRevision;
   const context: ResumeContextSource | undefined = revision ? { documents, limit, revision, tailored, blocked,
     ...(choice && { resumeSource: choice.source }) } : undefined;
-  const savedResume = available?.document;
+  const savedResume = available?.document ?? (!attached && !fallback ? owned(active) : undefined);
   return { context, resume, choice, available, active, blocked, savedResume, enabled };
 }
 

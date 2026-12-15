@@ -34,7 +34,7 @@ function operationFor(field: ScannedField, value: AnswerValue): Operation {
   return 'SET_TEXT';
 }
 
-export function resolveAnswer({ field, classification, original, profile, scan, settings, binding, override, documents, savedContext, dependent }: {
+export function resolveAnswer({ field, classification, original, profile, scan, settings, binding, override, documents, savedContext, dependent, automaticTextarea }: {
   field: ScannedField;
   classification: Classification;
   original: Classification;
@@ -46,6 +46,7 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
   documents?: { snapshot: DocumentSnapshot; preferences: DocumentPreferences };
   savedContext?: SavedMatchContext;
   dependent?: boolean;
+  automaticTextarea?: boolean;
 }): Resolution {
   const { semantic } = classification;
   const result: Resolution = {
@@ -331,6 +332,11 @@ export function resolveAnswer({ field, classification, original, profile, scan, 
   }
   result.optionDiscovery = discoverOptions;
   result.validation = 'valid';
+  if (automaticTextarea && result.source === 'ai-generated' && !protectedField &&
+    aiEligible(field, { original, classification })) {
+    result.operation = operationFor(field, value);
+    return finish('READY');
+  }
   const reviewed = override?.review === 'approved';
   const mappingUncertainty = classification.confidence < settings.threshold && result.source !== 'saved-answer';
   const review = protectedField || classification.sensitive || classification.strategy === 'manual' || manual ||

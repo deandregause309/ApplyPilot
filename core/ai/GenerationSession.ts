@@ -17,13 +17,17 @@ export interface GenerationSession {
   captureDiagnostics?: boolean;
   draftAttempts?: Record<string, OllamaDraftAttempt[]>;
   lastPrompt?: OllamaRequestEvidence['messages'];
-  processing?: { ids: string[]; stage: OllamaStage };
+  processing?: { ids: string[]; stage: OllamaStage | 'filling' };
   batchIssues?: GenerationError[];
   failureStage?: 'preflight' | 'generation' | 'validation' | 'execution';
   profileFillFailed?: boolean;
   execution?: ExecutionSession;
   priorExecution?: ExecutionSession;
-  priorUnresolved?: { answers: Extract<GeneratedAnswer, { status: 'needs_information' | 'partial_evidence' }>[]; issues: GenerationError[] };
+  priorUnresolved?: {
+    answers: Extract<GeneratedAnswer, { status: 'needs_information' | 'partial_evidence' }>[];
+    issues: GenerationError[];
+    revisions: Record<string, string>;
+  };
   startedAt?: number;
   pendingResponse?: string;
   error?: string;
@@ -33,6 +37,10 @@ export interface GenerationSession {
 
 export function startGeneration(request: GenerationRequest): GenerationSession {
   return { version: 1, request, createdAt: new Date().toISOString(), status: 'prompt-ready', answers: [], issues: [] };
+}
+
+export function isGeneratedExecution(execution: ExecutionSession | undefined) {
+  return Boolean(execution && execution.owner === execution.scope.sessionId);
 }
 
 export type GenerationQuestionStatus = 'READY' | 'PARTIAL_EVIDENCE' | 'NEEDS_INFORMATION' |
@@ -45,8 +53,7 @@ export function generationQuestionStatus(session: GenerationSession, questionId:
   if (issues.some(({ code }) => code === 'execution-failed') ||
     result && (result.status !== 'FILLED' && result.status !== 'ALREADY_CORRECT' || result.verification !== 'verified')) return 'FILL_ERROR';
   const answer = session.answers.find((answer) => answer.questionId === questionId);
-  if (!result && answer?.status === 'ready' && session.status === 'failed' && session.failureStage === 'execution' &&
-    session.request.preferences.autoFillDrafts) return 'FILL_ERROR';
+  if (!result && answer?.status === 'ready' && session.status === 'failed' && session.failureStage === 'execution') return 'FILL_ERROR';
   if (answer) return answer.status === 'ready' ? 'READY' : answer.status === 'partial_evidence' ? 'PARTIAL_EVIDENCE' : 'NEEDS_INFORMATION';
   if (issues.some(({ code }) => code === 'stale-scope') || session.failureStage === 'preflight') return;
   if (issues.some(({ code }) => code === 'invalid-answer')) return 'VALIDATION_ERROR';

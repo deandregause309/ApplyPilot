@@ -44,7 +44,7 @@ export function watchApplicationResumes(tabId: number, notify: () => void) {
   return () => browser.storage.onChanged.removeListener(listener);
 }
 
-export function watchResumeReplacements(notify: (tabId: number, attachmentChanged: boolean, fallbackChanged: boolean) => void) {
+export function watchResumeReplacements(notify: (tabId: number, attachmentChanged: boolean, fallbackChanged: boolean, jobChanged: boolean) => void) {
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'session') return;
     for (const [key, change] of Object.entries(changes)) {
@@ -53,7 +53,10 @@ export function watchResumeReplacements(notify: (tabId: number, attachmentChange
       const next = change.newValue as TabResumes | undefined;
       const attachmentChanged = old?.attachment?.revision !== next?.attachment?.revision;
       const fallbackChanged = old?.fallback?.revision !== next?.fallback?.revision;
-      if (attachmentChanged || fallbackChanged) notify(Number(key.slice(prefix.length)), attachmentChanged, fallbackChanged);
+      const jobChanged = old?.jobDescription?.revision !== next?.jobDescription?.revision;
+      if (attachmentChanged || fallbackChanged || jobChanged) {
+        notify(Number(key.slice(prefix.length)), attachmentChanged, fallbackChanged, jobChanged);
+      }
     }
   });
 }

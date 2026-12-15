@@ -16,7 +16,7 @@ import { defaultAnalysisSettings, type AutofillPlan } from '../../models/classif
 import { fieldTypes, type FieldType, type ScannedField } from '../../models/field';
 import { emptyEducation, emptyEmployment, emptyProfile, emptySavedAnswer, type ApplicantProfile } from '../../models/profile';
 import { scanSchemaVersion, type ScanResult } from '../../models/scanner';
-import { autofillGenerationQuestions, buildBatchPrompt, generationQuestions, matchesGenerationScope, parseGenerationResponse, prepareGeneration } from '../../core/ai/AnswerGeneration';
+import { autofillGenerationQuestions, buildBatchPrompt, generationJobRevision, generationQuestions, matchesGenerationScope, parseGenerationResponse, prepareGeneration } from '../../core/ai/AnswerGeneration';
 import { chatGpt } from '../../core/ai/ChatGPT';
 import { generationQuestionStatus, recordImport, startGeneration } from '../../core/ai/GenerationSession';
 import { applicantEvidence, relevantApplicantEvidence } from '../../core/ai/ApplicantContext';
@@ -574,11 +574,48 @@ describe('application textarea answers', () => {
     if (!imported.ok) throw new Error(imported.error.message);
     const draft = imported.value.overrides[optional.id]!;
     const pending = { ...current, plan: build([optional], { profile, overrides: { [optional.id]: draft } }) };
+    expect(approvedOperation(entry(pending.plan), optional, draft)).toBeNull();
+    const automatic = entry(build([optional], { profile, automaticTextarea: optional.id, overrides: { [optional.id]: draft } }));
+    expect(automatic).toMatchObject({ status: 'READY', reviewStatus: 'not-required' });
+    expect(approvedOperation(automatic, optional, draft, undefined, true)?.operation).toMatchObject({
+      kind: 'SET_TEXTAREA', reviewed: false, overwrite: false,
+    });
     expect(autofillGenerationQuestions(pending, 'ALL_TEXTAREAS', true)).toMatchObject([{ id: optional.id }]);
     expect(autofillGenerationQuestions(pending, 'ALL_TEXTAREAS')).toEqual([]);
+    const approved = { ...current, plan: build([optional], { profile,
+      overrides: { [optional.id]: { ...draft, review: 'approved' } } }) };
+    expect(autofillGenerationQuestions(approved, 'ALL_TEXTAREAS', true)).toEqual([]);
+    expect(autofillGenerationQuestions(approved, 'ALL_TEXTAREAS', true, optional.id)).toMatchObject([{ id: optional.id }]);
     const edited = { ...draft, proposal: { ...draft.proposal!, updatedAt: 'edited' } };
     const revised = { ...current, plan: build([optional], { profile, overrides: { [optional.id]: edited } }) };
     expect(autofillGenerationQuestions(revised, 'ALL_TEXTAREAS', true)).toEqual([]);
+  });
+
+  it('accepts a qualitative result and keeps essential claims and application context checks independent', () => {
+    const question = field('Describe a self-service tool you built for another team. What was the problem, and how did you know it succeeded?', 'textarea');
+    const profile = applicant();
+    const current = { scan: scan([question]), profile, tabId: 2, pageId: 'document', manualJobDescription: 'Build developer tools.' };
+    const action = 'I built a Terraform self-service sandbox for the analytics team because it depended on platform staff for setup.';
+    const result = 'The analytics team provisioned a sandbox independently.';
+    const request = prepareGeneration(current, [question.id], {}, `${action} ${result}`)!;
+    const evidence = [applicantEvidence(request.applicant).find(({ text }) => text.includes(result))!.id];
+    const parse = (answer: string) => ollama.importResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
+      { questionId: question.id, status: 'partial_evidence', answer, evidence, missingInformation: ['Exact metrics for the impact'] },
+    ] }), request, current);
+    const accepted = parse(`${action} ${result}`);
+    expect(accepted).toMatchObject({ ok: true, value: { response: { answers: [{ status: 'ready',
+      optionalOmissions: ['Exact metrics for the impact'] }] } } });
+    expect(parse(action)).toMatchObject({ ok: true, value: { response: { answers: [{ status: 'partial_evidence',
+      missingInformation: [expect.stringContaining('verified')] }] } } });
+    expect(parse(`${action} The analytics team saved 50 hours.`)).toMatchObject({ ok: true, value: { issues: [{ code: 'invalid-answer' }] } });
+    if (!accepted.ok) throw new Error(accepted.error.message);
+    const draft = { ...accepted.value.overrides[question.id], review: 'approved' as const };
+    const prepare = (jobRevision: string, override = draft) => entry(build([question], { scan: current.scan, profile, jobRevision,
+      overrides: { [question.id]: override } }));
+    expect(approvedOperation(prepare(request.scope.jobRevision!), question, draft)).not.toBeNull();
+    const changed = generationJobRevision(current.scan, 'Maintain production systems.');
+    expect(prepare(changed).source).not.toBe('ai-generated');
+    expect(prepare(changed, { ...draft, source: 'override' }).source).toBe('override');
   });
 
   it('prepares all eligible Ollama questions within the scanner limit', () => {

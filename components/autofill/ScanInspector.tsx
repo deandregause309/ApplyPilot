@@ -13,7 +13,7 @@ import type { ApplicantProfile } from '../../models/profile';
 import type { ScanResult } from '../../models/scanner';
 import { AnalysisPanel, type AnalysisRevision } from '../classification/AnalysisPanel';
 import type { AnalysisStorageState } from '../classification/use-analysis-storage';
-import { inputClass, secondaryButton, type Confirm } from '../profiles/controls';
+import { secondaryButton, type Confirm } from '../profiles/controls';
 import { ApplicationResume, useApplicationResumes } from '../resumes/ApplicationResume';
 import { ActiveDocumentSelector } from '../resumes/ActiveDocumentSelector';
 import type { DocumentsState } from '../resumes/use-documents';
@@ -30,10 +30,10 @@ import { preparationTracker, recordExecution } from '../../lib/applications/prep
 import { activeDocument } from '../../models/document';
 import { CurrentApplication } from '../history/CurrentApplication';
 import { browser } from 'wxt/browser';
-import { readGenerationPreferences, readGenerationSession, saveGenerationPreferences, watchGenerationPreferences, watchGenerationSession } from '../../lib/storage/ai';
+import { readGenerationPreferences, readGenerationSession, watchGenerationPreferences, watchGenerationSession } from '../../lib/storage/ai';
 import type { GenerationSession } from '../../core/ai/GenerationSession';
 import { localAIConnection } from '../../lib/messaging/ollama-connection';
-import { defaultOllamaModel, defaultGenerationPreferences, textareaAutofillModes, type GenerationPreferences, type TextareaAutofillMode } from '../../models/ai';
+import { defaultOllamaModel, type GenerationPreferences } from '../../models/ai';
 import type { OllamaConnection } from '../../core/ai/Ollama';
 
 const issues: Record<ScanIssue, string> = {
@@ -69,6 +69,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const [executionMessage, setExecutionMessage] = useState('');
   const [executionSettings, setExecutionSettings] = useState(defaultExecutionSettings);
   const [session, setSession] = useState<ExecutionSession | null>(null);
+  const [localHistory, setLocalHistory] = useState<ExecutionSession[]>([]);
+  const [undoing, setUndoing] = useState(false);
   const [engine] = useState(() => createExecutionCoordinator(setSession));
   const [baseline, setBaseline] = useState<{ sessionId: string; visible: ReadonlyMap<string, boolean> } | null>(null);
   const [analysisRevision, setAnalysisRevision] = useState<AnalysisRevision | null>(null);
@@ -109,17 +111,19 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const generationBusy = Boolean(generation && ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(generation.status));
   const backgroundExecution = generation?.execution;
   const priorExecution = generation?.priorExecution;
+  const localExecutions = localHistory.filter((item) => item.profileId === profileId && item.tabId === state?.tabId &&
+    item.scope.pageId === state?.pageId);
   const profileExecution = priorExecution && (!localSession || priorExecution.startedAt >= localSession.startedAt) ? priorExecution : localSession;
   const currentSession = backgroundExecution && (!profileExecution || backgroundExecution.startedAt >= profileExecution.startedAt) ?
     backgroundExecution : profileExecution;
-  const generationUndo = canUndo(backgroundExecution) || canUndo(priorExecution);
-  const generationOwnsUndo = generationUndo && (currentSession !== localSession || !canUndo(localSession));
-  const priorUndo = canUndo(currentSession) || generationUndo;
+  const generationUndo = [backgroundExecution, priorExecution].find(canUndo);
+  const localUndo = localExecutions.find((item) => canUndo(item) && item.scope.sessionId !== priorExecution?.scope.sessionId);
+  const generationOwnsUndo = generationUndo && (!localUndo || generationUndo.startedAt >= localUndo.startedAt);
+  const priorUndo = Boolean(localUndo || generationUndo);
   const recovery = executionRecovery(currentSession?.issue ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
-  const executing = busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;
+  const executing = undoing || busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;
   const [preferences, setPreferences] = useState<GenerationPreferences>();
-  const [savingMode, setSavingMode] = useState(false);
   const [preferencesError, setPreferencesError] = useState('');
   const [connection, setConnection] = useState<{ model: string; message: string; state?: OllamaConnection['state'] }>(
     { model: defaultOllamaModel, message: 'Checking Ollama…' });
@@ -154,13 +158,6 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     const interval = setInterval(() => void refresh(), 20_000);
     return () => { mounted = false; clearInterval(interval); };
   }, [preferences?.model, preferences?.endpoint]);
-  async function saveMode(textareaMode: TextareaAutofillMode) {
-    setSavingMode(true);
-    setPreferencesError('');
-    try { setPreferences(await saveGenerationPreferences({ textareaMode })); }
-    catch { setPreferencesError('Could not save the textarea autofill mode. Try again.'); }
-    finally { setSavingMode(false); }
-  }
   const pageId = state?.pageId;
   useEffect(() => { if (pageId) refreshConnection(); }, [pageId, refreshConnection]);
   const newFields = new Set(currentSession && baseline?.sessionId === currentSession.scope.sessionId && result?.id !== currentSession.scope.scanId ?
@@ -241,6 +238,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     track?.('AUTOFILL_STARTED', `start:${scope.sessionId}`);
     const completed = await pending;
     if (!completed) return;
+    setLocalHistory((previous) => [completed, ...previous].slice(0, 13));
     if (track) recordExecution(track, completed, plan, operations, documents.snapshot.documents);
     const verified = new Map(completed.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified')
       .map(({ fieldId, id }) => [fieldId, id]));
@@ -285,6 +283,38 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     return completed;
   }
 
+  async function undoAutofill() {
+    if (executing || !state || !profileId) return;
+    setUndoing(true);
+    setExecutionMessage('');
+    try {
+      if (generationOwnsUndo && generation) {
+        const undone = await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo',
+          requestId: generation.request.requestId, tabId: state.tabId, windowId: state.windowId, profileId });
+        if (undone !== true) {
+          setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');
+          return;
+        }
+        setBackground(await readGenerationSession(state.tabId, profileId));
+      } else if (localUndo) {
+        const undone = await engine.undo(localUndo);
+        if (undone) setLocalHistory((previous) => previous.map((item) => item.scope.sessionId === undone.scope.sessionId ? undone : item));
+        if (undone && undone.restorations.length > localUndo.restorations.length) {
+          track?.('AUTOFILL_UNDONE', 'undo:' + undone.scope.sessionId + ':' + undone.restorations.length, (record, events) => {
+            const execution = record.executions.find(({ id }) => id === undone.scope.sessionId);
+            if (execution) execution.undone = undone.status === 'UNDONE';
+            transition(record, 'IN_PROGRESS', 'autofill', Date.now(), events);
+          });
+        }
+      }
+      await scan();
+    } catch {
+      setExecutionMessage('Could not finish Undo Autofill. Review the application.');
+    } finally {
+      setUndoing(false);
+    }
+  }
+
   const readiness = result ? assessReadiness(result, currentSession, newFields) : null;
   const restricted = issue === 'restricted' || issue === 'insecure-page';
   const scanButton = { run: () => void scan(), disabled: !ready || busy || restricted || executing, busy, scanned: Boolean(result) };
@@ -301,17 +331,13 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       jobDescription={result?.jobContext?.description?.value ?? result?.job?.description?.value ?? null}
       includeJob={preferences?.includeJobDescription === true}
       rescan={() => void scan()} />}
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
-      <p role="status"><span className="font-semibold">Ollama · {connection.model}</span> · {connection.message}</p>
+    <p role="status" className="mb-2 text-xs text-slate-700"><span className="font-semibold">Ollama · {connection.model}</span> · {connection.message}</p>
+    <details className="mb-2 text-xs text-slate-700">
+      <summary className="cursor-pointer font-medium">Advanced AI settings</summary>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
       <button className={secondaryButton} type="button" onClick={openAISettings}>Local AI settings</button>
-      <label className="flex items-center gap-2">Textarea autofill mode
-        <select className={`${inputClass} mt-0 w-auto`} disabled={!preferences || savingMode || executing}
-          value={preferences?.textareaMode ?? defaultGenerationPreferences.textareaMode}
-          onChange={(event) => void saveMode(event.currentTarget.value as TextareaAutofillMode)}>
-          {Object.entries(textareaAutofillModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-      </label>
-    </div>
+      </div>
+    </details>
     {preferencesError && <p role="alert" className="mb-2 text-xs text-rose-800">{preferencesError}</p>}
     {issue && <p role="alert" className="mb-2 text-xs text-amber-950">{issues[issue]}</p>}
     {result?.warnings.map((warning) => <p key={warning} className="mb-2 text-xs text-amber-950">{warning}</p>)}
@@ -321,9 +347,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId, url: state.pageUrl }}
       profile={profile} storage={analysis} documents={documents} applicationResumes={applicationResumes}
       generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
-      textareaMode={preferences?.textareaMode ?? defaultGenerationPreferences.textareaMode}
-      autoFillDrafts={preferences?.autoFillDrafts ?? false} includeResume={preferences?.includeResume}
-      aiUnavailable={savingMode ? 'Saving the textarea autofill mode…' : !preferences ? preferencesError || 'Loading Local AI settings…' :
+      includeResume={preferences?.includeResume}
+      aiUnavailable={!preferences ? preferencesError || 'Loading Local AI settings…' :
         connection.state && connection.state !== 'connected' ? connection.message : undefined}
       refreshScan={async () => {
         const next = await dispatch({ action: 'scan' });
@@ -334,7 +359,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         label: recovery === 'reopen-panel' ? 'Reload panel' : 'Recheck form',
         run: recovery === 'reopen-panel' ? () => window.location.reload() : () => void scan(),
       } : undefined}
-      session={currentSession} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} scanButton={scanButton}
+      session={currentSession} localExecutions={localExecutions} newFields={newFields} onClassified={setAnalysisRevision} highlight={highlight} scanButton={scanButton}
       undoGenerated={generation && !generationBusy ? async () => {
         const restored: unknown = await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo-generated',
           requestId: generation.request.requestId, tabId: state.tabId, windowId: state.windowId, profileId });
@@ -347,26 +372,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
           void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: generation.request.requestId,
             tabId: state.tabId, windowId: state.windowId, profileId }).catch(() => {});
         } else engine.stop();
-      }} undo={() => {
-        if (generationOwnsUndo && generation) {
-          void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'undo', requestId: generation.request.requestId,
-            tabId: state.tabId, windowId: state.windowId, profileId }).then((undone) => {
-            if (undone === true) void scan();
-            else setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');
-          }).catch(() => setExecutionMessage('Could not undo the generated answers. Review the application.'));
-          return;
-        }
-        void engine.undo().then((undone) => {
-        if (undone?.restorations.length && currentSession && undone.restorations.length > currentSession.restorations.length) {
-          track?.('AUTOFILL_UNDONE', `undo:${undone.scope.sessionId}:${undone.restorations.length}`, (record, events) => {
-            const execution = record.executions.find(({ id }) => id === undone.scope.sessionId);
-            if (execution) execution.undone = undone.status === 'UNDONE';
-            transition(record, 'IN_PROGRESS', 'autofill', Date.now(), events);
-          });
-        }
-        return scan();
-        });
-      }} reanalyze={() => void scan()}
+      }} undo={() => void undoAutofill()} reanalyze={() => void scan()}
       remaining={readiness ? readiness.required - readiness.completed : 0} advanced={<>
         {profile && (documents.preferences.attachResume || documents.preferences.attachCoverLetter) &&
           <ActiveDocumentSelector profileId={profile.id} state={documents} disabled={executing} />}

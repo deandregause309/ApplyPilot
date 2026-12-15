@@ -16,15 +16,20 @@ const questions = [
 ];
 const resumeFacts = [
   'At Harborline Systems (2020 to 2025), I built a Terraform self-service sandbox portal for the analytics team because it depended on platform staff for setup. The portal reduced sandbox provisioning time from 40 minutes to 10 minutes. The team verified the handoff by creating a sandbox without help.',
-  'At Harborline Systems, I implemented security and compliance guardrails for the cloud platform with policy checks in CI and least-privilege IAM roles. The checks blocked public storage and required encryption before deployment. Compliant changes could deploy without manual approval.',
+  'At Harborline Systems, I implemented security and compliance guardrails for the cloud platform with policy checks in CI and least-privilege IAM roles. The checks blocked public storage and required encryption before deployment. I segmented networks with virtual private clouds and managed application secrets with Vault. Compliant changes could deploy without manual approval.',
   'At Harborline Systems, I facilitated the operational debrief after queue service degradation. I isolated an unbounded retry loop as the cause. I changed the queue policy to enforce a permanent retry limit and route failed messages to a dead-letter queue. A replay test verified that malformed events no longer blocked the queue.',
 ];
 const relatedIncidentWork = 'At Harborline Systems, I monitored production failures and investigated defects in the queue service.';
 const missingIncidentFacts = ['Identify the incident.', 'State its verified root cause.', 'Describe the systemic fix.'];
+const resumeExperience = (partial) => partial ? [
+  resumeFacts[0].replace(' The portal reduced sandbox provisioning time from 40 minutes to 10 minutes.', ''),
+  resumeFacts[1], relatedIncidentWork,
+] : resumeFacts;
 export const gridUnityForm = `<!doctype html><meta charset="utf-8"><h1>Senior Cloud Engineer</h1>
   <form aria-label="Job application">
     <label>Name<input name="name" autocomplete="name" required></label><label>Email<input name="email" type="email" required></label>
-    ${questions.map((question, index) => `<label for="q${index}">${question}</label><textarea id="q${index}" required></textarea>`).join('')}
+    ${questions.map((question, index) => `<label for="q${index}">${question}</label><textarea id="q${index}" ${index !== 2 ? "required" : ""}></textarea>`).join('')}
+    <label for="attached-resume">Resume</label><input id="attached-resume" type="file" accept=".pdf">
     <label for="existing">Optional applicant note</label><textarea id="existing">Existing applicant response.</textarea>
     <button type="submit">Submit application</button>
   </form>`;
@@ -61,8 +66,10 @@ async function withGridUnityOllamaFixture(options) {
       const index = questions.indexOf(input.questions?.[0]?.question);
       assert.ok(index >= 0 && input.questions.length === 1, 'Only one known GridUnity question may be sent per request.');
       assert.equal(request.model, model);
+      if (index === 1) assert.equal(await options.page('Boolean(document.querySelector("#q0").value)'), true,
+        'The first answer must be written before the second Ollama request starts.');
       const incomplete = partial && index === 2;
-      const resumeSentence = incomplete ? relatedIncidentWork : resumeFacts[index];
+      const resumeSentence = resumeExperience(partial)[index];
       const search = ['self-service sandbox portal', 'least-privilege IAM roles', incomplete ? 'investigated defects' : 'operational debrief'][index];
       const source = input.applicantSources.find(({ id, text }) => /^R\d+$/.test(id) && text.replace(/\s+/g, ' ').includes(search));
       assert.ok(source, 'The request must contain the corresponding selected-résumé evidence.');
@@ -71,7 +78,8 @@ async function withGridUnityOllamaFixture(options) {
         incomplete && !correction ? 'I led a postmortem after a production outage. The root cause was a broken load balancer. The systemic fix was to replace the load balancer.' :
           resumeSentence;
       const output = { done: true, done_reason: 'stop', prompt_eval_count: 900, message: { content: JSON.stringify({
-        status: incomplete ? 'partial_evidence' : 'ready', answer, evidence: [source.id], missingInformation: incomplete ? missingIncidentFacts : [],
+        status: incomplete || partial && index === 0 ? 'partial_evidence' : 'ready', answer, evidence: [source.id],
+        missingInformation: incomplete ? missingIncidentFacts : partial && index === 0 ? ['Exact metrics for the impact'] : [],
       }) } };
       chats.push({ input, options: request.options, output });
       outgoing.end(JSON.stringify(output));
@@ -93,7 +101,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   const masterPath = join(root, 'unrelated-master.txt');
   await writeFile(masterPath, 'Unrelated master resume. Managed textile purchases for Example Technologies.');
   if (!selectedResumePath) {
-    const experience = missing ? resumeFacts.slice(0, 2) : partial ? [...resumeFacts.slice(0, 2), relatedIncidentWork] : resumeFacts;
+    const experience = missing ? resumeFacts.slice(0, 2) : resumeExperience(partial);
     const lines = experience.map((fact) => fact.match(/.{1,80}(?:\s|$)/g).map((line) => line.trim()).join('\n'));
     await writeFile(selectedPath, samplePdf(lines.join('\n\n')));
   }
@@ -141,26 +149,26 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   }
   const labels = ['self-service tool', 'manual approval gates', 'systemic fix'];
   const fields = labels.map((label) => scanned.fields.find((field) => field.type === 'textarea' && (field.question ?? field.label)?.includes(label)));
-  assert.ok(fields.every((field) => field?.required), JSON.stringify(scanned.fields.filter(({ type }) => type === 'textarea')));
+  assert.ok(fields.every((field) => field?.type === 'textarea'), JSON.stringify(scanned.fields.filter(({ type }) => type === 'textarea')));
   assert.ok(scanned.jobContext?.description?.value, 'The job description is sourced from the separate overview page.');
   assert.match(scanned.jobContext.description.value, /platform|self-service/i);
   if (!live) assert.match(scanned.jobContext.requiredQualifications.value, /Terraform/);
-  await text('unrelated-master.txt');
-  await text('Resume context is off.');
+  await text('No accessible application resume.');
   await text('Job description available.');
   const chooseResume = 'input[aria-label="Select this job’s resume"]';
   await ui(`document.querySelector(${JSON.stringify(chooseResume)}).closest('details').open = true`);
   const { root: { nodeId: resumeRoot } } = await send('DOM.getDocument', {}, panel);
   const resumeInput = await send('DOM.querySelector', { nodeId: resumeRoot, selector: chooseResume }, panel);
-  await send('DOM.setFileInputFiles', { nodeId: resumeInput.nodeId, files: [selectedPath] }, panel);
+  await send('DOM.setFileInputFiles', { nodeId: resumeInput.nodeId, files: [live ? selectedPath : masterPath] }, panel);
   await text('Using selected resume');
+  if (!live) {
+    const { root: { nodeId } } = await send('DOM.getDocument', {}, host);
+    const input = await send('DOM.querySelector', { nodeId, selector: '#attached-resume' }, host);
+    await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [selectedPath] }, host);
+    await text('Using attached resume');
+    await click('Scan Page');
+  }
   await text(resumeName);
-  const toggleResume = () => ui(`[...document.querySelectorAll('label')].find(label =>
-    label.textContent.trim() === 'Use resume text for AI').querySelector('input').click()`);
-  await toggleResume();
-  await text('Resume context is off.');
-  await toggleResume();
-  await text('Using selected resume');
   const connection = await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
   assert.equal(connection.state, 'connected', connection.message);
   const values = () => page(`(() => ${JSON.stringify(fields.map(({ htmlId, name }) => ({ htmlId, name })))}.map(field =>
@@ -176,11 +184,23 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     if (!box.checked) box.click();
     return box.checked;
   })()`));
+  if (live) {
+    // The public form is loaded for the DOM test. Block its network requests before inserting values.
+    await send('Network.enable', {}, host);
+    await send('Network.setBlockedURLs', { urls: ['*'] }, host);
+  }
   await click('Autofill application');
+  const readRun = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null)).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
+  const generationPolls = fixtureOllama ? 300 : 12_000;
   const run = await eventually('GridUnity AI completed', async () => {
-    const state = await ui(`(async () => Object.entries(await chrome.storage.session.get(null)).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
+    const state = await readRun();
     return state && ['completed', 'review-required', 'needs-information', 'failed', 'cancelled'].includes(state.status) && state;
-  }, 3300);
+  }, generationPolls).catch(async (error) => {
+    const state = await readRun();
+    const alerts = await ui(`[...document.querySelectorAll('[role="alert"]')].map(node => node.textContent)`);
+    throw new Error(JSON.stringify({ error: error.message, status: state?.status, phase: state?.processing?.stage,
+      processed: state?.questionsProcessed, requests: chats.length, alerts }), { cause: error });
+  });
   assert.equal(run.request.questions.length, 3, JSON.stringify(run.request.questions.map(({ originalQuestion }) => originalQuestion)));
   const diagnostic = JSON.stringify({ status: run.status, attempts: run.questionAttempts,
     ...(selectedResumePath ? {} : { error: run.error, issues: run.issues }) });
@@ -190,13 +210,14 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   const containsUnrelated = /Example Technologies|Unrelated profile history|textile purchases/i;
   assert.equal(containsUnrelated.test(JSON.stringify(run.request.applicant)), false);
   assert.equal(run.request.resume?.filename, resumeName);
-  assert.equal(run.request.resume?.source, 'SELECTED');
+  assert.equal(run.request.resume?.source, live ? 'SELECTED' : 'ATTACHED');
   assert.equal(run.request.scope.profileId, profileId);
   const selection = await ui(`(async () => {
     const key = ${JSON.stringify('application.resume.v1.' + run.request.scope.tabId)};
-    const { fallback } = (await chrome.storage.session.get(key))[key] ?? {};
-    return fallback && { scope: fallback.scope, filename: fallback.document?.filename, source: fallback.source, useForAI: fallback.useForAI,
-      extractedCharacters: fallback.document?.extraction.originalText.length, pages: fallback.document?.extraction.pageCount };
+    const { attachment, fallback } = (await chrome.storage.session.get(key))[key] ?? {};
+    const selected = ${live} ? fallback : attachment;
+    return selected && { scope: selected.scope, filename: selected.document?.filename, source: selected.source,
+      extractedCharacters: selected.document?.extraction.originalText.length, pages: selected.document?.extraction.pageCount };
   })()`);
   assert.equal(selection.scope.profileId, profileId);
   assert.equal(selection.scope.applicationId, run.request.scope.applicationId);
@@ -209,7 +230,10 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     const attempts = run.draftAttempts[field.id];
     assert.ok(attempts.length >= 1 && attempts.length <= 2);
     const requests = chats.filter(({ input }) => input.questions?.[0]?.questionId === field.id);
-    assert.equal(attempts[0].rawResponse === requests[0].output.message?.content, true);
+    for (const attempt of attempts.filter(({ rawResponse }) => rawResponse !== undefined)) {
+      assert.ok(requests.some(({ input, output }) =>
+        input.requestId === attempt.requestId && output.message?.content === attempt.rawResponse));
+    }
     if (!selectedResumePath && attempts[0].parsedAnswer !== undefined) {
       assert.equal(JSON.parse(attempts[0].rawResponse).answer, attempts[0].parsedAnswer);
     }
@@ -229,7 +253,8 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     if (!question) return false;
     question.open = true;
     const attempt = [...question.querySelectorAll('details')].find(element =>
-      element.querySelector('summary')?.textContent === 'First Ollama response');
+      [...element.querySelectorAll('p')].some(node => node.textContent === 'Raw Ollama response' &&
+        node.nextElementSibling?.textContent.includes('"answer"')));
     if (!attempt) return false;
     attempt.open = true;
     const rawLabel = [...attempt.querySelectorAll('p')].find(node => node.textContent === 'Raw Ollama response');
@@ -251,25 +276,28 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     { encoding: 'utf8', flag: 'wx' });
     for (const report of reports) {
       assert.equal(report.domValue ? report.domValue === report.finalAnswer && report.domResult?.verification === 'verified' :
-        report.status !== 'READY', true, report.status);
+        !['READY', 'PARTIAL_EVIDENCE'].includes(report.status), true, report.status);
     }
     console.log('GridUnity selected resume verification:', JSON.stringify(reports.map(({ status, domValue }) => ({ status, filled: Boolean(domValue) }))));
     return;
   }
   if (fixtureOllama) {
-    assert.equal(run.status, partial ? 'review-required' : 'completed');
+    assert.equal(run.status, 'completed');
     assert.deepEqual(fields.map(({ id }) => run.questionAttempts[id].attempts), [1, 2, partial ? 2 : 1]);
     assert.equal(run.draftAttempts[fields[1].id][0].issue?.code, 'invalid-answer');
     assert.match(run.draftAttempts[fields[1].id][0].parsedAnswer, /ISO 27001/);
     assert.doesNotMatch(actual[1], /ISO 27001/);
-    const expected = partial ? [resumeFacts[0], resumeFacts[1], ''] : resumeFacts;
-    assert.deepEqual(actual, expected);
+    assert.match(actual[1], /IAM.*segmented networks.*Vault/is);
+    assert.deepEqual(actual.slice(0, 2), resumeExperience(partial).slice(0, 2));
+    if (!partial) assert.equal(actual[2], resumeFacts[2]);
     if (partial) {
+      assert.deepEqual(run.answers.find(({ questionId }) => questionId === fields[0].id)?.optionalOmissions, ['Exact metrics for the impact']);
       assert.equal(run.draftAttempts[fields[2].id][0].issue?.code, 'invalid-answer');
       assert.match(run.draftAttempts[fields[2].id][0].parsedAnswer, /broken load balancer/);
     }
   }
-  for (const [index, expected] of [/40 minutes to 10 minutes/i, /least-privilege IAM/i, /operational debrief/i].entries()) {
+  for (const [index, expected] of [partial ? /creating a sandbox without help/i : /40 minutes to 10 minutes/i,
+    /least-privilege IAM/i, /operational debrief/i].entries()) {
     const observed = chats.find(({ input }) => input.questions?.[0]?.questionId === fields[index].id)?.input;
     assert.match(observed?.job?.description ?? '', /platform|self-service/i);
     if (!(missing || partial) || index !== 2) assert.ok(observed.applicantSources?.some(({ text: passage }) => expected.test(passage)));
@@ -278,18 +306,18 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     ({ sources: input.applicantSources, output: output.message?.content })) });
   const infrastructure = run.answers.find(({ questionId }) => questionId === fields[0].id);
   assert.equal(infrastructure?.status, 'ready', groundingDiagnostic);
-  assert.match(infrastructure.answer, /40 minutes.*10 minutes/is, groundingDiagnostic);
+  assert.match(infrastructure.answer, partial ? /sandbox/i : /40 minutes.*10 minutes/is, groundingDiagnostic);
   for (const [index, fact] of [/Terraform|sandbox/i, /IAM|encryption|policy/i, /retry|dead-letter/i].entries()) {
     if (index === 2 && (missing || partial)) {
       const incident = run.answers.find(({ questionId }) => questionId === fields[index].id);
       assert.equal(incident?.status, partial ? 'partial_evidence' : 'needs_information', diagnostic);
-      assert.equal(actual[index], '');
+      assert.equal(actual[index], partial ? incident.answer : '');
       assert.match(incident.missingInformation.join(' '), /incident|root cause|systemic fix/i);
       if (partial) {
         assert.match(incident.answer, /production failures|queue service|investigated defects/i);
         assert.doesNotMatch(incident.answer, /I led|dead-letter|retry loop/i);
       }
-      await text(partial ? 'Partial evidence.' : 'Missing applicant information.');
+      if (missing) await text('Unresolved textareas');
       continue;
     }
     assert.match(actual[index] ?? '', fact, groundingDiagnostic);
@@ -299,7 +327,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   }
   const verified = actual.filter(Boolean).length;
   await text(`Verified AI fills: ${verified} of 3`);
-  const pending = await ui(`[...document.querySelectorAll('[aria-label="Autofill summary"] dt')]
+  const pending = await ui(`[...document.querySelectorAll('[aria-label="Textarea AI diagnostics"] dt')]
     .find(node => node.textContent === 'AI questions pending')?.nextElementSibling?.textContent`);
   assert.equal(pending, '0');
   const preview = `[...document.querySelectorAll('summary')]
@@ -341,36 +369,10 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     assert.deepEqual(targeted.request.questions.map(({ id }) => id), [fields[2].id]);
     assert.deepEqual((await values()).slice(0, 2), actual.slice(0, 2));
   }
+  assert.equal(await ui(`[...document.querySelectorAll('button')].some(button => ['Review answers', 'Approve & Fill'].includes(button.textContent))`), false);
   if (partial) {
-    const incident = run.answers.find(({ questionId }) => questionId === fields[2].id);
-    const draft = JSON.stringify(incident.answer);
-    await eventually('open supported incident draft for editing', () => ui(`(() => {
-      const editor = [...document.querySelectorAll('details')].find(node =>
-        node.querySelector('summary')?.textContent === 'Review partial draft' && node.textContent.includes(${draft}));
-      const edit = [...editor?.querySelectorAll('button') ?? []].find(button => button.textContent.trim() === 'Edit partial draft');
-      if (!edit || edit.disabled) return false;
-      editor.open = true;
-      edit.click();
-      return true;
-    })()`));
-    const useButton = (label) => ui(`(() => {
-      const editor = [...document.querySelectorAll('details')].find(node =>
-        node.open && node.querySelector('summary')?.textContent === 'View question and edit answer' &&
-        node.querySelector('textarea')?.value === ${draft});
-      const button = [...editor?.querySelectorAll('button') ?? []].find(node => node.textContent === ${JSON.stringify(label)} && !node.disabled);
-      if (!button) return false;
-      button.click();
-      return true;
-    })()`);
-    await eventually('approve partial draft without extra facts', () => useButton('Approve answer'));
-    await eventually('fill the approved partial draft', () => useButton('Fill this field'));
-    await eventually('verify the reviewed draft in the website textarea', async () =>
-      (await values())[2] === incident.answer);
-    await click('Undo Autofill');
-    await eventually('undo reviewed write and preserve automatic fills', async () => {
-      const restored = await values();
-      return restored[0] === actual[0] && restored[1] === actual[1] && restored[2] === '';
-    });
+    assert.ok(run.execution.results.some(({ fieldId, verification }) => fieldId === fields[2].id && verification === 'verified'));
+    assert.equal(await ui(`document.querySelector('[aria-label="Autofill application"]').disabled`), true);
   }
   await click('Undo Autofill');
   await eventually('all automatic AI answers undone', async () => (await values()).every((value) => value === ''));
@@ -398,7 +400,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     await text('Job description unavailable.');
     console.log('GridUnity fixture filled two supported answers, explained the missing incident information, counted zero pending, and isolated manual job context.');
   }
-  else if (partial) console.log('GridUnity fixture kept the supported partial draft for review and verified the other two textarea fills and Undo.');
+  else if (partial) console.log('GridUnity fixture automatically inserted the supported partial incident answer and verified all three textarea writes and Undo.');
   else console.log('GridUnity %s verified %d textarea fills from the selected PDF and %s, with one supported result per question and verified Undo.',
     live ? 'live form' : 'fixture', verified, fixtureOllama ? 'deterministic Ollama responses' : ollamaModel);
 }
@@ -419,5 +421,5 @@ function describeQuestion(run, chats, field, domValue) {
     firstRawAnswer: attempts[0]?.parsedAnswer, correctedRawOllamaResponse: attempts[1]?.rawResponse, correctedAnswer: attempts[1]?.parsedAnswer,
     finalAnswer: answer?.answer, missingInformation, domValue, domResult,
     noFillReason: domValue ? undefined : issues[0]?.message ?? (status === 'PARTIAL_EVIDENCE' ?
-      'Supported draft awaits applicant approval.' : missingInformation.join(' ')) };
+      'The supported answer was not written to the field.' : missingInformation.join(' ')) };
 }

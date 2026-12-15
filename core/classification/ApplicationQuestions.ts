@@ -8,6 +8,7 @@ import { normalizeText } from './TextNormalizer';
 import { traceScan } from '../../lib/messaging/ScanTrace';
 import { protectedQuestion } from './SavedAnswerContext';
 import { questionBlocksAI } from './ApplicationAIPolicy';
+import { ollamaPipelineRevision } from '../../models/ai';
 
 export const questionId = (fieldId: string) => fieldId;
 export const applicationId = (scan: ScanResult, pageId: string) => JSON.stringify([
@@ -85,12 +86,18 @@ export function collectApplicationQuestions(scan: ScanResult, plan?: AutofillPla
 }
 
 export function scopedOverride(override: AnswerOverride | undefined, field: ScannedField, appId: string, profileId: string | null,
-  profileRevision: string | null, documentRevision?: string) {
+  profileRevision: string | null, documentRevision?: string, jobRevision?: string) {
   const proposal = override?.proposal;
   if (proposal && (proposal.questionId !== questionId(field.id) || proposal.fieldId !== field.id ||
     proposal.applicationId !== appId || proposal.profileId !== profileId)) return undefined;
+  if (override?.source === 'ai-generated' && proposal?.provider?.id === 'OLLAMA_LOCAL' && proposal.updatedAt !== proposal.createdAt) {
+    // Older versions kept the AI source on drafts after the applicant changed their text.
+    return { ...override, source: 'override' as const, proposal: undefined };
+  }
   if ((override?.source === 'imported' || override?.source === 'ai-generated') &&
     (!proposal || proposal.profileRevision !== profileRevision || proposal.documentRevision !== documentRevision || proposal.questionRevision !== questionRevision(field) ||
       !aiEligible(field))) return undefined;
+  if (override?.source === 'ai-generated' && proposal?.provider?.id === 'OLLAMA_LOCAL' &&
+    (proposal.pipelineRevision !== ollamaPipelineRevision || jobRevision !== undefined && proposal.jobRevision !== jobRevision)) return undefined;
   return override;
 }

@@ -66,7 +66,7 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
   await setFile(host, '#cover', 'master.txt');
   await scan();
   assert.ok((await records()).every(({ attachment }) => attachment?.filename !== 'master.txt'));
-  await text('Using active resume');
+  await text('No accessible application resume.');
   await evaluate(host, `document.querySelector('#resume').addEventListener('change', event => { event.target.value = ''; }, { once: true })`);
   await setFile(host, '#resume', 'tailored.pdf');
   const first = await resume('tailored.pdf');
@@ -208,5 +208,5 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
   await click('Resumes');
   await text('master.txt');
   assert.ok(!await ui('document.body.innerText.includes("tailored.pdf")'));
-  console.log('Chrome verified PDF, DOCX and TXT website resume capture, active and job-specific selection, two-tab and profile isolation, local grounded autofill, replacement, regeneration and Undo.');
+  console.log('Chrome verified PDF, DOCX and TXT website resume capture, attachment and job-specific selection, two-tab and profile isolation, local grounded autofill, replacement, regeneration and Undo.');
 }

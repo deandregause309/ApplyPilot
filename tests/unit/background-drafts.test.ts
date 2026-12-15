@@ -8,13 +8,13 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe('automatic local AI drafts', () => {
   const definition = { category: 'Custom questions', originalQuestion: 'What is a registered agent and why is it important?' };
 
-  it('migrates legacy providers and models while preserving draft and language choices', () => {
+  it('migrates legacy providers and enables automatic autofill while preserving language choices', () => {
     expect(decodeGenerationPreferences(undefined)).toMatchObject({
       provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', endpoint: 'http://localhost:11434',
     });
     expect(decodeGenerationPreferences({ provider: 'CHATGPT_ASSISTED' }).provider).toBe('OLLAMA_LOCAL');
     expect(decodeGenerationPreferences({ provider: 'OPENAI_API', model: 'gpt-5-mini', autoFillDrafts: false, language: 'French' })).toMatchObject({
-      provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', autoFillDrafts: false, language: 'French',
+      provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', autoFillDrafts: true, textareaMode: 'ALL_TEXTAREAS', language: 'French',
     });
   });
 
