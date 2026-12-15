@@ -74,6 +74,7 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
 }) {
   const [open, setOpen] = useState(false);
   const request = generation.requestEvidence?.[id];
+  const attempt = generation.questionAttempts?.[id];
   const answer = generation.answers.find(({ questionId }) => questionId === id);
   const issues = generation.issues.filter(({ questionId }) => questionId === id);
   const issue = issues.find(({ code }) => code === 'execution-failed') ?? issues[0];
@@ -85,7 +86,11 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
       answer?.status === 'partial_evidence' ? 'PARTIAL_EVIDENCE' : 'READY' : generationQuestionStatus(generation, id);
   const details = {
     'Question ID': id,
-    'Request sent to Ollama': generation.questionAttempts?.[id]?.sent === true ? 'Yes' : 'No',
+    'Field detected': 'Yes',
+    'Question extracted': originalQuestion,
+    'Request sent to Ollama': yesNo(attempt?.sent === true),
+    'Response received': yesNo(attempt?.received ?? request?.responseReceived ?? request?.promptTokens !== undefined),
+    'Resume passages sent': request?.resumePassages ?? '—',
     'Resume context included': request ? yesNo(request.resumeIncluded) : '—',
     'Complete resume included': request ? yesNo(request.completeResume) : '—',
     'Resume characters sent': request?.resumeCharacters ?? '—',
@@ -96,7 +101,14 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
     'Ollama response status': request?.responseStatus ?? 'No response',
     'Answer resolution': resolution ? statusLabels[resolution] : issue?.code === 'stale-scope' ? 'Skipped' :
       generation.status === 'cancelled' ? 'Cancelled' : 'Pending',
+    'Recovery': attempt?.recovery === 'validated' ? 'Validated answer' : attempt?.recovery === 'partial' ? 'Supported partial draft' :
+      attempt?.recovery === 'unsuccessful' ? 'No validated answer recovered' : 'No retry recorded',
+    ...(issue && { 'Failure category': issue.kind === 'timeout' ? 'Ollama timeout' : issue.kind === 'unsupported-claim' ? 'Unsupported claim' :
+      issue.code === 'invalid-response' ? 'Invalid model response' : issue.code === 'execution-failed' ? 'Textarea execution' :
+        issue.code === 'invalid-answer' ? 'Answer validation' : issue.code === 'stale-scope' ? 'Application changed' : 'Ollama generation' }),
     ...(issue && { 'Generation note': issue.message }),
+    'Autofill attempted': yesNo(Boolean(execution || issue?.code === 'execution-failed')),
+    'DOM value verified': yesNo(execution?.verification === 'verified' && !restored),
     'Field execution result': restored ? 'Undone' : execution ? [execution.status, execution.verification].filter(Boolean).join(' · ') :
       answer?.status === 'partial_evidence' ? 'Draft for review' : 'No write',
     ...(execution && !restored && execution.status !== 'FILLED' && { 'Field execution detail': statusText[execution.status] }),

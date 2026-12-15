@@ -167,15 +167,18 @@ it('passes a factual correction to the retry and keeps only the supported answer
 it('binds each Ollama reply to its own field and continues after a failed question', async () => {
   const question = request.questions[0]!;
   const questions = [question, { ...question, id: 'invalid' }, { ...question, id: 'last' }];
+  const record = vi.fn();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/api/tags')) return tags();
     if (url.endsWith('/api/show')) return modelDetails();
     const questionId = JSON.parse(JSON.parse(String(init?.body)).messages[1].content).questions[0].questionId;
-    const content = questionId === 'invalid' ? '{' : JSON.stringify({ status: 'ready', answer: 'A neutral definition.' });
+    if (questionId === 'invalid') return new Response('{');
+    const content = JSON.stringify({ status: 'ready', answer: 'A neutral definition.' });
     return Response.json({ done: true, message: { content } });
   }));
-  const result = await generateOllamaBatches({ ...request, questions }, new AbortController().signal, async () => {});
+  const result = await generateOllamaBatches({ ...request, questions }, new AbortController().signal, async () => {}, { record });
   expect(result.issues).toMatchObject([{ questionId: 'invalid', code: 'invalid-response' }]);
+  expect(record).toHaveBeenCalledWith({ invalid: expect.objectContaining({ received: true, recovery: 'unsuccessful' }) });
   expect(JSON.parse(result.output)).toMatchObject({ requestId: request.requestId, answers: [
     { questionId: question.id, status: 'ready' }, { questionId: 'last', status: 'ready' },
   ] });
@@ -322,6 +325,41 @@ it('grounds a cited claim in another supplied resume passage without accepting u
   expect(validateGeneratedAnswer(row, tailored, question)).toMatchObject({ ok: true, value: { evidence: expect.arrayContaining(['R1']) } });
   expect(validateGeneratedAnswer({ ...row, answer: 'I built a Terraform sandbox using Vault.' }, tailored, question))
     .toMatchObject({ ok: false, error: { code: 'invalid-answer' } });
+});
+
+it.each([
+  { retrySuffix: '', status: 'ready', recovery: 'validated' },
+  { retrySuffix: ', which demonstrated improved accuracy.', status: 'partial_evidence', recovery: 'partial' },
+])('recovers a professional answer with status $status and preserves validated details', async ({ retrySuffix, status, recovery }) => {
+  const question = { ...request.questions[0]!, originalQuestion: 'Describe the RAG service you developed. How did you assess it?', constraints: {} };
+  const source = 'I built a retrieval-augmented generation service with PostgreSQL. I evaluated it on 8 internal support questions.';
+  const complete = 'I developed a RAG service leveraging Postgres. I assessed it on eight internal support questions.';
+  const rejected = 'The service lowered inference costs by 52%.';
+  const batch: GenerationRequest = { ...request, questions: [question], applicant: {
+    professionalTitle: '', company: '', yearsOfExperience: null,
+    documentContext: { tailored: true, sections: [{ document: 'Resume', section: 'Projects', text: source }] },
+  } };
+  const requests: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    requests.push(JSON.parse(JSON.parse(String(init?.body)).messages[1].content));
+    return Response.json({ done: true, message: { content: JSON.stringify({ status: 'ready', evidence: ['R1'], missingInformation: [],
+      answer: requests.length === 1 ? complete + ' ' + rejected : retrySuffix ? complete.slice(0, -1) + retrySuffix : complete }) } });
+  }));
+  const record = vi.fn().mockResolvedValue(undefined);
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, { record,
+    validate: (response, input) => {
+      const candidate = validateGeneratedAnswer(JSON.parse(response).answers[0], input, question);
+      return candidate.ok ? { issues: [], answers: [candidate.value] } : { issues: [candidate.error] };
+    },
+  });
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ applicantSources: [{ id: 'R1', text: source }], correctionSourceIds: ['R1'],
+    rejectedClaims: [expect.objectContaining({ claim: rejected })], supportedDraft: complete });
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{ status, answer: complete }]);
+  expect(record).toHaveBeenCalledWith({ q1: expect.objectContaining({ attempts: 2, sent: true, received: true, recovery }) });
 });
 
 it.skipIf(env.APPLYPILOT_TEST_LIVE_OLLAMA !== '1')('generates a real two-sentence answer on the local model', async () => {

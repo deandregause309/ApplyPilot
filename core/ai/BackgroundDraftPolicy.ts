@@ -1,6 +1,7 @@
 import { includesPhrase, normalizeText } from '../classification/TextNormalizer';
 import { technology } from '../classification/SavedAnswerContext';
 import { resumeRelevance } from '../documents/ResumeContext';
+import { evidenceRelevance, questionEvidenceParts } from '../documents/ResumeEvidence';
 
 export function generalKnowledgeQuestion(question: { originalQuestion: string; category: string }) {
   const text = normalizeText(question.originalQuestion);
@@ -68,7 +69,15 @@ function experienceHeading(text: string) {
 export function relevantExperienceExcerpts(question: string, sources: readonly { id: string; text: string; section?: string }[], job = '') {
   const focus = asksForIncidentReview(question) ? 'incident' : asksForGuardrails(question) ? 'security' :
     asksForSelfService(question) ? 'automation' : undefined;
-  if (!focus) return [];
+  if (!focus) {
+    const work = sources.filter(({ id, section }) => /^R\d+$/.test(id) &&
+      (!section || /work experience|projects|achievements|summary/i.test(section)));
+    return [...new Map(questionEvidenceParts(question).slice(0, 5).flatMap((part) => work.flatMap(({ id, text }) =>
+      implementationEvidence(text).filter((passage) => passage.length <= 1000).map((passage) => ({ id, text: passage,
+        score: evidenceRelevance(passage, part), job: evidenceRelevance(passage, job) })))
+      .filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || b.job - a.job).slice(0, 1))
+      .map(({ id, text }) => [text, { id, text }])).values()].slice(0, 3);
+  }
   const ranked = sources.flatMap((source) => {
     if (source.section && !/work experience|projects/i.test(source.section)) return [];
     return implementationEvidence(source.text).flatMap((text) => {
@@ -91,6 +100,7 @@ export function relevantExperienceExcerpts(question: string, sources: readonly {
 export function draftFromExperienceExcerpts(question: string, excerpts: readonly { text: string }[]) {
   const incident = asksForIncidentReview(question);
   const controls = asksForGuardrails(question);
+  if (!incident && !controls && !asksForSelfService(question)) return '';
   const action = /^(?:apply|applied|balance|build|built|chang(?:e|ed)|configure[ds]?|construct(?:ed)?|create[ds]?|develop(?:ed)?|enable[ds]?|enforce[ds]?|establish(?:ed)?|facilitat(?:e|ed)|implement(?:ed)?|investigat(?:e|ed)|isolat(?:e|ed)|lead|led|monitor(?:ed)?|operate[ds]?|provid(?:e|ed)|support(?:ed)?|troubleshoot|troubleshot)\b/i;
   const relevant = incident ? /\b(?:incident reviews?|operational debriefs?|root[- ]cause|outage|troubleshoot\w*|post[- ]?mortems?|Datadog|CloudWatch|logging defaults?|production failures?|retry (?:loop|limit)|dead[- ]letter|replay test)\b/i :
     controls ? /\b(?:IAM|RBAC|segmentation|secrets management|Okta|SOC 2|least[- ]privilege|policy checks?|Datadog|CloudWatch|logging defaults?|encryption)\b/i :

@@ -11,10 +11,11 @@ export function postingOverviewUrl(document: Document, scan: ScanResult) {
   const isLever = ['jobs.lever.co', 'jobs.eu.lever.co'].includes(current.hostname) && /^\/[^/]+\/[\da-f-]{36}\/apply$/i.test(path);
   const isGreenhouse = ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io'].includes(current.hostname) &&
     /^\/[^/]+\/jobs\/\d+\/(?:apply|application)$/.test(path);
-  if (isAshby || isLever || isGreenhouse) return new URL(path.slice(0, path.lastIndexOf('/')), current.origin).href;
+  const isKula = current.hostname === 'careers.kula.ai' && /^\/[^/]+\/\d+(?:-[^/]+)?\/apply$/i.test(path);
+  if (isAshby || isLever || isGreenhouse || isKula) return new URL(path.slice(0, path.lastIndexOf('/')), current.origin).href;
   if (scan.application.status !== 'detected') return;
   const links = [...document.querySelectorAll<HTMLAnchorElement>('a[href]')].flatMap((link) => {
-    if (!/^(?:job description|job overview|view job (?:posting|description)|back to (?:job|job posting))$/i.test(authoredText(link) ?? '')) return [];
+    if (!/^(?:job (?:description|overview|details)|view job (?:posting|description|details)|back to (?:job|job posting))$/i.test(authoredText(link) ?? '')) return [];
     const normalized = normalizeApplicationUrl(link.href);
     if (!normalized) return [];
     const target = new URL(normalized);

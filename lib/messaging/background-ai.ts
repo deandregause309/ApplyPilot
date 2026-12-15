@@ -166,6 +166,10 @@ async function fillQuestion(session: GenerationSession, batch: GenerationRequest
     const reason = result?.results.find(({ fieldId }) => fieldId === field.id)?.status ?? result?.issue;
     return { code: 'execution-failed', questionId: question.id,
       message: 'The textarea write could not be verified' + (reason ? ' (' + reason + ').' : '.') };
+  }).catch((error: unknown): GenerationError => {
+    signal.throwIfAborted();
+    return { code: 'execution-failed', questionId: question.id,
+      message: error instanceof Error ? error.message : 'The textarea write could not be completed.' };
   });
 }
 
@@ -249,7 +253,8 @@ async function resume(session: GenerationSession) {
       await update((active) => {
         if (active.status !== 'generating') return;
         const verified = active.execution?.results.filter(verifiedAnswer).length ?? 0;
-        const complete = verified === request.questions.length && !allIssues.length && !active.profileFillFailed;
+        const complete = verified === request.questions.length && !allIssues.length && !active.profileFillFailed &&
+          active.answers.every(({ status }) => status === 'ready');
         const failureStage = writeIssues.some(({ code }) => code === 'execution-failed') ? 'execution' :
           allIssues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response') ? 'generation' : 'validation';
         return { ...active, questionsProcessed: request.questions.length, processing: undefined, issues: allIssues,

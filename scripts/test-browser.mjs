@@ -5,6 +5,7 @@ const modes = [
   ['Profiles and clean install', 'tests/e2e/profiles.mjs'],
   ['Scanner and execution', 'tests/e2e/scanner.mjs'],
   ['Kula application access', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_KULA'],
+  ['SmartRecruiters screening access', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_SMARTRECRUITERS'],
   ['Local AI', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_AI_ANSWERS'],
   ['Tailored resume upload', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_TAILORED_RESUME'],
   ['GridUnity complete résumé', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_GRIDUNITY'],

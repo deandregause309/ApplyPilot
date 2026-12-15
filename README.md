@@ -100,6 +100,9 @@ The production manifest requests `sidePanel`, `storage`, `activeTab`, `scripting
 - Lever — `jobs.lever.co`, `jobs.eu.lever.co`
 - Ashby — `jobs.ashbyhq.com`
 - Kula — `careers.kula.ai`, using the generic scanner
+- SmartRecruiters — `jobs.smartrecruiters.com/oneclick-ui/`, using the generic scanner on its application pages and preliminary questions
+
+Kula can publish questions that end mid-sentence. ApplyPilot flags these fields for manual review. The legal work status and sponsorship question can use a written statement from the applicant profile after review.
 
 For other HTTP or HTTPS pages, use Chrome 116 or later, click the ApplyPilot toolbar icon on the current tab. The toolbar action grants temporary access through [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) and opens the side panel. ApplyPilot uses the grant to install its scanner on demand. Chrome restricts access to internal pages, cross-origin frames, and closed shadow roots. WXT adds development-only permissions for hot reloading.
 

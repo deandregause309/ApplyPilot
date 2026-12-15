@@ -65,6 +65,7 @@ export function fieldIdentity(field: ScannedField, origin: string | null, platfo
 }
 
 const contextSignal = (text: string) => {
+  if (/\blegal work status\b/.test(text) && /\b(?:sponsor|sponsorship)\b/.test(text)) return 'WORK_AUTHORIZATION_DETAILS';
   if (/\b(sponsor|sponsorship)\b/.test(text) && !/\b(sponsor name|scholarship|sponsor company)\b/.test(text)) {
     const now = /\b(now|current|currently|present|at this time|immediately)\b/.test(text);
     const future = /\b(future|later|eventually|in the future)\b/.test(text) || !now && /\bwill you (?:need|require)\b/.test(text);

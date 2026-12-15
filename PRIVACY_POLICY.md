@@ -30,6 +30,6 @@ Export or delete profiles in **Profiles**, original documents in **Resumes**, sa
 
 ## Permissions and publisher review
 
-ApplyPilot uses storage, sidePanel, activeTab, scripting, alarms, and notifications for the job application workflow. Declared content-script access is limited to the listed Greenhouse, Lever, and Ashby HTTPS hosts and `careers.kula.ai`. Other application pages require a toolbar gesture. Ollama access uses HTTP host permissions limited to localhost and 127.0.0.1. Permission purposes and safeguards are detailed in [SECURITY.md](SECURITY.md).
+ApplyPilot uses storage, sidePanel, activeTab, scripting, alarms, and notifications for the job application workflow. Declared content-script access is limited to the listed Greenhouse, Lever, Ashby, and Kula HTTPS hosts and the `/oneclick-ui/` path on `jobs.smartrecruiters.com`. Other application pages require a toolbar gesture. Ollama access uses HTTP host permissions limited to localhost and 127.0.0.1. Permission purposes and safeguards are detailed in [SECURITY.md](SECURITY.md).
 
 Before posting this policy, the publisher should review the Chrome Web Store privacy disclosure, affirm its applicable Limited Use commitments, and confirm that the published listing, dashboard declarations, and support process match the extension. [Chrome Web Store program policies](https://developer.chrome.com/docs/webstore/program-policies/policies)

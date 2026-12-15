@@ -70,7 +70,12 @@ export function enrichJobMetadata(document: Document, platform: Platform, adapte
         '[data-job-description],[itemprop="description"]';
   const candidates = [...document.querySelectorAll(selector)].filter((node) => !node.parentElement?.closest(selector) &&
     !node.closest('form') && !node.querySelector('form,textarea,input[type="email"]'));
-  const description = candidates.length === 1 ? candidates[0]! : null;
+  const jobDetails = [...document.querySelectorAll('[role="tabpanel"],section[aria-label],section[aria-labelledby]')].filter((region) => {
+    const labels = region.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => authoredText(document.getElementById(id))) ?? [];
+    return /^(?:job (?:description|details|overview)|about the role)$/i.test(region.getAttribute('aria-label') ?? labels.filter(Boolean).join(' ')) &&
+      !region.closest('form') && !region.querySelector('form,textarea,input[type="email"]');
+  });
+  const description = candidates.length === 1 ? candidates[0]! : jobDetails.length === 1 ? jobDetails[0]! : null;
   set(jobContext, 'description', authoredText(description, jobTextLimit), 'page-markup');
   for (const [content, source] of [[structuredDescription, 'structured-data'], [description, 'page-markup']] as const) {
     if (!content) continue;

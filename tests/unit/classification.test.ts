@@ -67,6 +67,16 @@ function applicant(): ApplicantProfile {
 const build = (fields: ScannedField[], extra: Partial<Parameters<typeof buildAutofillPlan>[0]> = {}) =>
   buildAutofillPlan({ scan: scan(fields), tabId: 2, documentId: 'document', profile: applicant(), settings: defaultAnalysisSettings, mappings: [], ...extra });
 
+it('uses only an explicit profile statement for a combined legal work status and sponsorship question', () => {
+  const question = field('Please indicate your legal work status and Include any sponsorship requirement.', 'textarea');
+  expect(entry(build([question]))).toMatchObject({ semantic: 'WORK_AUTHORIZATION_DETAILS', status: 'MISSING_PROFILE_DATA' });
+  const profile = applicant();
+  profile.eligibility.details = 'Applicant-entered work authorization and sponsorship details.';
+  const plan = build([question], { profile });
+  expect(entry(plan)).toMatchObject({ semantic: 'WORK_AUTHORIZATION_DETAILS', status: 'NEEDS_REVIEW', source: 'profile' });
+  expect(collectApplicationQuestions(scan([question]), plan)[0]?.aiEligible).toBe(false);
+});
+
 it('extracts structured posting sections, prefers detected job text, and scopes a manual description', () => {
   const { document } = parseHTML(`<script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title: 'Platform Engineer', hiringOrganization: { name: 'Fixture Employer' },
@@ -88,6 +98,8 @@ it('resolves the ATS overview without accepting a cross-origin generic link', ()
   const { document } = parseHTML('<a href="https://elsewhere.example/job">Job description</a>');
   Object.defineProperty(document, 'URL', { configurable: true, value: 'https://jobs.ashbyhq.com/team/f9e550c5-3cc3-4fa5-898b-fc029127eaa4/application' });
   expect(postingOverviewUrl(document, scan([]))).toBe('https://jobs.ashbyhq.com/team/f9e550c5-3cc3-4fa5-898b-fc029127eaa4');
+  Object.defineProperty(document, 'URL', { configurable: true, value: 'https://careers.kula.ai/aifund/65027-software-engineer-ai-systems-united-states/apply?utm_source=fixture' });
+  expect(postingOverviewUrl(document, scan([]))).toBe('https://careers.kula.ai/aifund/65027-software-engineer-ai-systems-united-states');
   Object.defineProperty(document, 'URL', { value: 'https://careers.example.invalid/apply' });
   expect(postingOverviewUrl(document, scan([]))).toBeUndefined();
 });

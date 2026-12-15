@@ -1,5 +1,5 @@
 import { attr, authoredText, cleanText, references, rootOf, word } from './DOM';
-import type { LabelSource } from '../../models/field';
+import { incompleteQuestionWarning, type LabelSource } from '../../models/field';
 
 export const controlSelector = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="combobox"],[role="listbox"],[role="textbox"],[role="spinbutton"],[role="radio"],[role="checkbox"]';
 const wrapperSelector = '[data-question],[data-field],.field,.form-field,.form-group,.application-question,.application-additional';
@@ -13,20 +13,31 @@ function isHelp(node: Element) {
     [...node.classList].some((token) => helpMarker.test(token));
 }
 
-function fieldContainer(element: Element) {
-  for (let node = element.parentElement, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+function kulaQuestionCutOff(element: Element, placeholder: string | null, question: string | null) {
+  if (!question || /[.!?]$/.test(question) || !placeholder || !/^Enter /i.test(placeholder) ||
+    !/^https:\/\/careers\.kula\.ai\//.test(element.ownerDocument.URL)) return false;
+  // Kula mirrors the title in the placeholder. Its field limit can cut a UTF-8 title mid-word
+  // or leave a trailing space that is trimmed when the label is rendered.
+  const title = placeholder.slice('Enter '.length);
+  const bytes = new TextEncoder().encode(title).length;
+  return title.length === 255 || bytes === 255 || bytes === 254 && /[,;:]$/.test(question);
+}
+
+function fieldContainer(element: Element, multiline: boolean) {
+  for (let node = element.parentElement, depth = 0; node && depth < (multiline ? 5 : 3); node = node.parentElement, depth++) {
     if (node.matches('form,fieldset,section,body,[role="form"]')) break;
     const controls = node.querySelectorAll(controlSelector);
     if (controls.length !== 1 || controls[0] !== element) break;
     const label = node.querySelector(':scope > label');
-    if (label) return { row: node, label };
-    if (node.matches(wrapperSelector)) return { row: node, label: null };
+    const heading = node.querySelector(':scope > :is([data-question-label],h2,h3,h4,[role="heading"])');
+    if (label || node.matches(wrapperSelector) || multiline && heading) return { row: node, label, heading };
   }
   return null;
 }
 
 export function labelledText(element: Element, limit = questionLimit) {
-  return cleanText(references(element, 'aria-labelledby').map((ref) => authoredText(ref, limit)).filter(Boolean).join(' '), limit);
+  return cleanText(references(element, 'aria-labelledby', limit === Infinity ? Infinity : undefined)
+    .map((ref) => authoredText(ref, limit)).filter(Boolean).join(' '), limit);
 }
 
 export function containerLabel(element: Element) {
@@ -80,22 +91,26 @@ export function createLabelExtractor() {
     const native = explicit.length ? cleanText(explicit.join(' '), limit) : wrapped;
     const title = attr(element, 'title', multiline ? Infinity : 180);
     const placeholder = attr(element, 'placeholder', multiline ? Infinity : 180);
-    const container = fieldContainer(element);
+    const container = fieldContainer(element, multiline);
     const rowLabel = container?.label;
     const labelFor = rowLabel?.getAttribute('for');
     const labelTarget = labelFor && rootOf(element).getElementById(labelFor);
+    const rowWording = word(authoredText(rowLabel ?? null, limit));
+    const repeatedPrompt = multiline && Boolean(rowWording && placeholder?.replace(/^enter\s+/i, '').toLowerCase() === rowWording.toLowerCase());
     // Some inputs omit the ID expected by their label. Use the row relationship only
     // when it contains one control and the label cannot point to a different element.
     const nearbyLabel = rowLabel && !rowLabel.querySelector(controlSelector) &&
-      (!labelFor || labelFor === element.id || !element.id && (!labelTarget || labelTarget.contains(element))) ?
-      word(authoredText(rowLabel, limit)) : null;
+      (!labelFor || labelFor === element.id || (!element.id || repeatedPrompt) && (!labelTarget || labelTarget.contains(element))) ?
+      rowWording : null;
     // An unlinked combobox label can mark a required field using a visible CSS asterisk.
     const marker = !native && nearbyLabel && rowLabel && element.getAttribute('role') === 'combobox' ?
       rowLabel.ownerDocument.defaultView?.getComputedStyle?.(rowLabel, '::after')?.content : null;
-    const requiredByLabel = Boolean(marker && /^["']\s*[*∗✱]\s*["']$/.test(marker));
+    const requiredIndicator = nearbyLabel && rowLabel?.querySelector('.chakra-form__required-indicator');
+    const requiredByLabel = Boolean(marker && /^["']\s*[*∗✱]\s*["']$/.test(marker) ||
+      requiredIndicator && /^\s*[*∗✱]\s*$/.test(requiredIndicator.textContent ?? ''));
     const accessibleName = word(meaningful(referenced) ?? meaningful(aria) ?? meaningful(native) ?? nearbyLabel ??
       meaningful(title) ?? meaningful(placeholder));
-    const descriptionRefs = references(element, 'aria-describedby');
+    const descriptionRefs = references(element, 'aria-describedby', multiline ? Infinity : undefined);
     const descriptionLimit = multiline ? Infinity : 180;
     const accessibleDescription = cleanText(descriptionRefs.filter((ref) => !ref.matches('[role="alert"],[aria-live]'))
       .map((ref) => authoredText(ref, descriptionLimit)).filter(Boolean).join(' '), descriptionLimit) ??
@@ -103,7 +118,7 @@ export function createLabelExtractor() {
     const legend = group && containerLabel(group);
     const questionWrapper = element.closest(wrapperSelector);
     const questionHeading = questionWrapper?.querySelector(':scope > :is([data-question-label],h2,h3,h4,legend,.question-label,.application-label)');
-    const question = word(legend ?? applicationWording ?? authoredText(questionHeading ?? null, limit) ??
+    const question = word(legend ?? applicationWording ?? authoredText(questionHeading ?? (multiline ? container?.heading : null) ?? null, limit) ??
       attr(questionWrapper ?? element, 'data-question', limit));
     const row = element.parentElement;
     const prev = element.previousElementSibling;
@@ -126,10 +141,12 @@ export function createLabelExtractor() {
     if (element.getAttribute('aria-invalid') === 'true') warnings.push('The page marks this field invalid.');
     const instructions = multiline && container ? cleanText([...container.row.children].filter((node) =>
       node !== rowLabel && node !== element && !descriptionRefs.includes(node) && !node.querySelector(controlSelector) &&
-      !node.matches('[hidden],[aria-hidden="true"],[role="alert"],[aria-live]') && (isHelp(node) || Boolean(nearbyLabel && node.matches('p,small'))),
+      !node.matches('[hidden],[aria-hidden="true"],[role="alert"],[aria-live]') && (isHelp(node) || Boolean((nearbyLabel || container.heading) && node.matches('p,small'))),
     ).map((node) => authoredText(node, Infinity)).filter(Boolean).join(' '), Infinity) : null;
     const multilineQuestion = [question, native, meaningful(referenced), meaningful(aria), label].reduce<string | null>(
       (longest, candidate) => candidate && candidate.length > (longest?.length ?? 0) ? candidate : longest, null);
+    const kulaCutoff = repeatedPrompt && kulaQuestionCutOff(element, element.getAttribute('placeholder'), multilineQuestion);
+    if (multiline && (kulaCutoff || /(?:\.{3}|…)(?:\s*(?:read|show|see) more)?\s*$/i.test(word(multilineQuestion) ?? ''))) warnings.push(incompleteQuestionWarning);
     return { label: word(label ?? null), labelSource, requiredByLabel,
       question: multiline ? word(multilineQuestion) : question ?? (label?.endsWith('?') ? word(label) : null),
       accessibleName, accessibleDescription, ...(instructions ? { instructions } : {}), warnings };

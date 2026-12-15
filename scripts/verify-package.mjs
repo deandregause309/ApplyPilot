@@ -28,6 +28,7 @@ assert.equal(manifest.content_scripts.length, 1);
 assert.deepEqual([...manifest.content_scripts[0].matches].sort(), [
   'https://boards.greenhouse.io/*', 'https://careers.kula.ai/*', 'https://job-boards.eu.greenhouse.io/*',
   'https://job-boards.greenhouse.io/*', 'https://jobs.ashbyhq.com/*', 'https://jobs.eu.lever.co/*', 'https://jobs.lever.co/*',
+  'https://jobs.smartrecruiters.com/oneclick-ui/*',
 ]);
 assert.equal(manifest.content_scripts[0].all_frames, undefined);
 assert.equal(manifest.content_scripts[0].world, undefined);

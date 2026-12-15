@@ -1,5 +1,6 @@
 import { employmentPassages, resumeRelevance, resumeRoleHeading, type ResumeSection } from './ResumeContext';
 import { technology } from '../classification/SavedAnswerContext';
+import { normalizeText } from '../classification/TextNormalizer';
 
 const concepts = {
   automation: /\b(?:automat\w*|self[- ]serv\w*|reusable modules?|terraform|infrastructure as code|provision\w*|developer portals?|deployment pipelines?)\b/i,
@@ -23,6 +24,24 @@ export interface ResumePassage {
   technologies?: string[];
   analysisTags?: string[];
   supplemental?: boolean;
+}
+
+// These parts guide evidence retrieval. The original employer wording is sent separately and unchanged.
+export function questionEvidenceParts(question: string) {
+  return question.split(/(?<=[?.!;])\s+|\n+|,\s+(?=(?:and\s+)?(?:what|how|why|which|describe|explain|include)\b)|\s+and\s+(?=(?:what|how|why|which|describe|explain|include)\b)/i)
+    .map((part) => part.trim()).filter(Boolean);
+}
+
+const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd)\b/gi;
+const normalizeEvidenceTerms = (text: string) => text.replace(evidenceVocabulary, (term) => {
+  const key = normalizeText(term);
+  if (/^(?:retrieval|rag)/.test(key)) return 'rag';
+  if (/^(?:large|llm)/.test(key)) return 'llm';
+  return /^eval/.test(key) ? 'evaluation' : 'continuous integration';
+});
+
+export function evidenceRelevance(text: string, question: string) {
+  return resumeRelevance(normalizeEvidenceTerms(text), normalizeEvidenceTerms(question));
 }
 
 const roleDates = /\b((?:(?:[A-Za-z]{3,9}\.?\s+|\d{1,2}[/.-])?(?:19|20)\d{2})\s*(?:[-–—]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+|\d{1,2}[/.-])?(?:19|20)\d{2}|present|current))\b[\s)\]]*$/i;
@@ -81,22 +100,33 @@ export function indexResumeEvidence(sections: readonly ResumeSection[]): ResumeP
 export function selectResumeEvidence(index: readonly ResumePassage[], question: string, job: string, limit: number,
   secondPass = false, priority: (passage: ResumePassage) => number = () => 0) {
   const sought = tags(question);
-  const focus = /\b(?:incident|outage|post[- ]?mortem|systemic fix|root cause)\b/i.test(question) ? 'reliability' :
-    /\b(?:guardrails?|compliance|least[- ]privilege)\b/i.test(question) ? 'security' :
-      /\b(?:self[- ]service|automate|automation)\b/i.test(question) ? 'automation' : undefined;
-  const matching = focus ? index.filter((passage) => passage.concepts.includes(focus)) : [];
-  const weighted = (matching.length && !secondPass ? matching : index).map((passage) => ({ passage,
-    relevance: priority(passage) + resumeRelevance(passage.text + ' ' + (passage.analysisTags ?? []).join(' '), question) +
-      passage.concepts.filter((concept) => sought.includes(concept)).length * 6,
-    roleRelevance: Math.min(3, resumeRelevance(passage.text, job)),
+  const incident = /\b(?:incident|outage|post[- ]?mortem|systemic fix|root cause)\b/i.test(question);
+  const weighted = index.map((passage) => ({ passage,
+    relevance: priority(passage) + evidenceRelevance(passage.text + ' ' + (passage.analysisTags ?? []).join(' '), question) +
+      passage.concepts.filter((concept) => sought.includes(concept)).length * 2 +
+      (incident && passage.concepts.includes('reliability') ? 8 : 0),
+    roleRelevance: Math.min(3, evidenceRelevance(passage.text, job)),
   })).sort((a, b) => b.relevance - a.relevance || b.roleRelevance - a.roleRelevance);
   const selected: ResumePassage[] = [];
   let remaining = Math.min(limit, secondPass ? 9200 : 5200);
-  for (const { passage, relevance } of weighted) {
-    if (selected.length >= (secondPass ? 14 : 7) || remaining <= 0) break;
-    if (!secondPass && relevance === 0 && selected.length >= 3 || passage.text.length > remaining) continue;
+  const maximum = secondPass ? 14 : 7;
+  function take(passage: ResumePassage) {
+    if (selected.length === maximum || selected.includes(passage) || passage.text.length > remaining) return;
     selected.push(passage);
     remaining -= passage.text.length;
+  }
+  const parts = questionEvidenceParts(question);
+  const bestOverall = weighted.find(({ passage }) => passage.text.length <= remaining);
+  if (bestOverall) take(bestOverall.passage);
+  if (parts.length > 1) for (const part of parts.slice(0, maximum)) {
+    const best = weighted.map(({ passage }) => ({ passage, score: evidenceRelevance(passage.text, part) }))
+      .filter(({ score, passage }) => score > 0 && passage.text.length <= remaining).sort((a, b) => b.score - a.score)[0];
+    if (best) take(best.passage);
+  }
+  for (const { passage, relevance } of weighted) {
+    if (selected.length === maximum || remaining <= 0) break;
+    if (!secondPass && relevance === 0 && selected.length >= 3) break;
+    take(passage);
   }
   return selected;
 }

@@ -30,7 +30,14 @@ const insecureFixtureOrigin = 'http://career.fixture.invalid';
 const ashbyOrigin = 'https://jobs.ashbyhq.com';
 const kulaOrigin = 'https://careers.kula.ai';
 const kulaPath = '/aifund/65027-software-engineer-ai-systems-united-states/apply';
-const kulaTest = argv.includes('--kula') || env.APPLYPILOT_TEST_KULA === '1';
+const smartRecruitersOrigin = 'https://jobs.smartrecruiters.com';
+const smartRecruitersPath = '/oneclick-ui/company/Bertelsmann-Jobs/publication/c9e44021-4362-4eb7-866a-a0e716b8e66e/screening';
+const smartRecruitersSearch = '?dcr_ci=Bertelsmann-Jobs';
+const smartRecruitersOllama = argv.includes('--smartrecruiters-ollama');
+const smartRecruitersTest = smartRecruitersOllama || argv.includes('--smartrecruiters') || env.APPLYPILOT_TEST_SMARTRECRUITERS === '1';
+const kulaOllama = argv.includes('--kula-ollama');
+const kulaTest = kulaOllama || argv.includes('--kula') || env.APPLYPILOT_TEST_KULA === '1';
+const publicApplications = argv.includes('--public-applications');
 const ollamaConnectionTest = argv.includes('--ollama-connection');
 const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1' || ollamaConnectionTest;
 const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1' || argv.includes('--dev-build');
@@ -156,6 +163,12 @@ assets.set('/fixture/jobs/602', assets.get('/__applypilot/greenhouse-modern.html
 assets.set('/fixture/jobs/603', assets.get('/__applypilot/native-three.html'));
 assets.set(leverPosting + '/apply', assets.get('/__applypilot/lever-application.html'));
 assets.set(leverPosting, { type: 'text/html; charset=utf-8', text: '<!doctype html><main><h1>Fixture Lever Engineer</h1></main>' });
+const kulaWorkStatus = 'Please indicate your legal work status and Include any sponsorship requirement.';
+const kulaCutoff = ('Describe a production system. '.repeat(9)).slice(0, 255);
+const kulaTextarea = (name, question) => `<div class="chakra-form-control">
+  <label for="unused-${name}">${question}<span class="chakra-form__required-indicator" aria-hidden="true">*</span></label>
+  <div><div class="job-form-kula-textarea-root"><div><textarea id="additional_info.${name}" name="${name}"
+    placeholder="Enter ${question.toLowerCase()}"></textarea></div></div></div></div>`;
 if (kulaTest) assets.set(kulaPath, { type: 'text/html; charset=utf-8', text: `<!doctype html>
   <title>Software Engineer, AI Systems</title><h1>Software Engineer, AI Systems</h1>
   <form aria-label="Application form">
@@ -164,9 +177,27 @@ if (kulaTest) assets.set(kulaPath, { type: 'text/html; charset=utf-8', text: `<!
     <label>Last name<input name="lastName" autocomplete="family-name" required></label>
     <label>Email<input name="email" type="email" required></label>
     <label>Resume<input name="resume" type="file" accept=".pdf,.docx"></label>
-    <label>Describe a project you delivered.<textarea name="project"></textarea></label>
+    ${kulaTextarea('work-status', kulaWorkStatus)}
+    ${kulaTextarea('site-cutoff', kulaCutoff)}
+    ${kulaOllama ? `
+      ${kulaTextarea('service', 'Describe the retrieval-augmented generation service you built using PostgreSQL.')}
+      <label>How did you evaluate your retrieval service?<textarea name="evaluation"></textarea></label>
+      <label>What is a database index?<textarea name="definition"></textarea></label>
+      <label>Describe a production LLM incident you led the review for. What was its root cause?<textarea name="incident"></textarea></label>
+      <label>Describe your sequence of design decisions…<textarea name="truncated"></textarea></label>
+      <label>Is there anything else you would like to share?<textarea name="manual">Entered by the applicant.</textarea></label>` :
+      '<label>Describe a project you delivered.<textarea name="project"></textarea></label>'}
     <button>Submit application</button>
   </form>` });
+if (kulaTest) assets.set(kulaPath.replace(/\/apply$/, ''), { type: 'text/html; charset=utf-8', text: `<!doctype html>
+  <section role="tabpanel" aria-label="Job details"><p>Build retrieval-augmented generation services and evaluate search quality.</p></section>` });
+if (smartRecruitersTest) assets.set(smartRecruitersPath, { type: 'text/html; charset=utf-8', text: `<!doctype html>
+  <main><h1 data-job-title>Senior Developer</h1><h2>Preliminary questions</h2><form>
+    <label>Email address<input type="email" autocomplete="email"></label>
+    <label>How did you evaluate your retrieval service?<textarea id="evaluation" required maxlength="1440" aria-invalid="true"
+      oninput="this.setAttribute('aria-invalid', String(!this.value.trim()))"></textarea></label>
+    <label>Describe a database change you made.<textarea maxlength="1440"></textarea></label>
+    <button type="button" onclick="document.body.dataset.next = 'clicked'">Next</button></form></main>` });
 if (tailoredResumeTest) for (const [path, html] of Object.entries(tailoredResumeFixtures)) {
   assets.set(path, { type: 'text/html; charset=utf-8', text: html });
 }
@@ -259,7 +290,7 @@ async function run() {
   await writeFile(manifestPath, JSON.stringify(manifest));
   const launchChrome = async () => {
     chrome = await launch({ chromePath: env.APPLYPILOT_TEST_CHROME, userDataDir: profile, ignoreDefaultFlags: true,
-      chromeFlags: [...nativePanel ? [] : ['--headless=new'], '--no-first-run', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] });
+      chromeFlags: [...nativePanel || publicApplications ? [] : ['--headless=new'], '--no-first-run', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging'] });
     cdp = pipeClient(chrome.remoteDebuggingPipes);
   };
   await launchChrome();
@@ -275,11 +306,22 @@ async function run() {
   const panel = await attach();
   const other = await attach();
   const patterns = [knownOrigin, regionalLeverOrigin, fixtureOrigin, ...(trackingTest ? [insecureFixtureOrigin] : []),
-    greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin, ashbyOrigin, ...(kulaTest ? [kulaOrigin] : [])]
+    greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin, ashbyOrigin, ...(kulaTest ? [kulaOrigin] : []),
+    ...(smartRecruitersTest ? [smartRecruitersOrigin] : [])]
     .map((origin) => ({ urlPattern: origin + '/*' }));
+  const publicRequests = new Map();
+  const publicNetworkFailures = new Set();
+  if (publicApplications) await send('Network.enable', {}, host);
   await send('Fetch.enable', { patterns }, host);
   await send('Fetch.enable', { patterns }, other);
   cdp.onEvent(({ method, params, sessionId }) => {
+    if (publicApplications && sessionId === host) {
+      if (method === 'Network.requestWillBeSent') publicRequests.set(params.requestId, new URL(params.request.url).hostname);
+      if (method === 'Network.responseReceived' && params.response.status >= 400) {
+        publicNetworkFailures.add(`${new URL(params.response.url).hostname} HTTP ${params.response.status}`);
+      }
+      if (method === 'Network.loadingFailed' && !params.canceled) publicNetworkFailures.add(`${publicRequests.get(params.requestId) ?? 'Resource'} ${params.errorText}`);
+    }
     if (method !== 'Fetch.requestPaused' || (sessionId !== host && sessionId !== other)) return;
     const path = new URL(params.request.url).pathname;
     const asset = assets.get((trackingTest || previousBuild) && /^\/tracking\/jobs\/\d+$/.test(path) ? '/__applypilot/tracking.html' : path);
@@ -364,6 +406,39 @@ async function run() {
   await text('Application detected');
   assert.equal(await ui('document.documentElement.scrollWidth <= innerWidth'), true);
   await text('Active profile');
+  if (publicApplications) {
+    await send('Fetch.disable', {}, host);
+    for (const [name, url] of [['AI Fund', kulaOrigin + kulaPath], ['GridUnity', ashbyOrigin + gridUnityPosting + '/application'],
+      ['SmartRecruiters', smartRecruitersOrigin + smartRecruitersPath + smartRecruitersSearch]]) {
+      publicRequests.clear();
+      publicNetworkFailures.clear();
+      try {
+        await send('Page.bringToFront', {}, host);
+        const navigation = await send('Page.navigate', { url }, host);
+        if (navigation.errorText) throw new Error(navigation.errorText);
+        await eventually(`${name} public document`, () => page(`location.href === ${JSON.stringify(url)} && Boolean(document.body)`));
+        if (name === 'AI Fund') {
+          await page('window.scrollTo(0, document.body.scrollHeight)');
+          await eventually('Kula’s public question controls', () => page(`document.querySelectorAll('textarea').length > 0`), 500);
+        }
+        const result = await eventually(`${name} live application`, async () => {
+          const reply = await command('scan');
+          return reply.state?.latest?.fields.some(({ type }) => type === 'textarea') && reply.state.latest;
+        }, 200);
+        console.log(JSON.stringify({ site: name, status: result.application.status, jobDescription: Boolean(result.jobContext?.description ?? result.job?.description),
+          questions: result.fields.filter(({ type, interactable }) => type === 'textarea' && interactable)
+            .map(({ label, question, required, warnings }) => ({ question: question ?? label, required, warnings })) }));
+      } catch (error) {
+        const pageState = await page(String.raw`({ path: location.pathname, title: document.title,
+          textareas: document.querySelectorAll('textarea,[contenteditable=true]').length, inputs: document.querySelectorAll('input').length,
+          forms: document.forms.length, visiblePageEnding: document.body?.innerText.replace(/\s+/g, ' ').trim().slice(-1450) })`).catch(() => null);
+        const reply = await command('latest').catch(() => null);
+        console.log(JSON.stringify({ site: name, error: error.message, page: pageState, network: [...publicNetworkFailures].slice(0, 15),
+          scan: { issue: reply?.issue, status: reply?.state?.latest?.application.status, counts: reply?.state?.latest?.counts } }));
+      }
+    }
+    return;
+  }
   if (kulaTest) {
     await ui(`(async () => {
       const now = new Date().toISOString();
@@ -380,9 +455,45 @@ async function run() {
       return state?.pageUrl === url && state.auto && state.latest?.application.status === 'detected' && state.latest;
     });
     assert.equal(automatic.adapter.id, 'generic');
-    assert.equal(automatic.fields.filter(({ required }) => required).length, 3);
+    assert.equal(automatic.fields.filter(({ required }) => required).length, kulaOllama ? 6 : 5);
+    const workStatus = automatic.fields.find(({ name }) => name === 'work-status');
+    assert.equal(workStatus?.question, kulaWorkStatus);
+    assert.equal(workStatus.required, true);
+    assert.match(automatic.fields.find(({ name }) => name === 'site-cutoff').warnings.join(' '), /appears truncated/);
+    await text(kulaOllama ? '2 employer questions appear cut off.' : 'The employer’s question appears cut off.');
     assert.ok(automatic.fields.some(({ type }) => type === 'textarea'));
+    assert.match(automatic.jobContext?.description?.value, /evaluate search quality/);
     await text('Upload Tailored Resume');
+    if (kulaOllama) {
+      const modelReplies = [];
+      await withLocalOllama(ollamaEndpoint, async (endpoint) => {
+        await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)}, endpoint: ${JSON.stringify(endpoint)} } })`);
+        const path = join(root, 'kula-test.txt');
+        await writeFile(path, 'WORK EXPERIENCE\nI built a retrieval-augmented generation service with PostgreSQL. I evaluated the retrieval service on 8 internal support questions.');
+        const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
+        const input = await send('DOM.querySelector', { nodeId, selector: 'input[aria-label="Upload Tailored Resume"]' }, panel);
+        await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [path] }, panel);
+        await text('kula-test.txt · Ready for AI');
+        await eventually('local Ollama connection', async () => (await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`)).state === 'connected');
+        await click('Autofill application');
+        const result = await eventually('Kula model results', async () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
+          .find(value => value?.request?.resume?.filename === 'kula-test.txt' && ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`), 10_000);
+        assert.equal(result.request.resume.source, 'TAILORED');
+        assert.equal(result.request.questions.length, 4);
+        const fields = new Map(automatic.fields.map(({ id, name }) => [id, name]));
+        console.log(JSON.stringify(result.request.questions.map(({ id, originalQuestion }) => ({ question: originalQuestion,
+          attempt: result.questionAttempts?.[id], status: result.answers.find(({ questionId }) => questionId === id)?.status,
+          issue: result.issues.find(({ questionId }) => questionId === id)?.message,
+          verified: result.execution?.results.some(({ fieldId, verification }) => fields.get(fieldId) === fields.get(id) && verification === 'verified') ?? false }))));
+        const filled = await page(`['definition','service','evaluation'].filter(name => document.querySelector('textarea[name="' + name + '"]').value)`);
+        assert.deepEqual(filled, ['definition', 'service', 'evaluation'], JSON.stringify(modelReplies));
+        assert.match(await page(`document.querySelector('[name="evaluation"]').value`), /\b(?:8|eight) internal support questions\b/i);
+        assert.deepEqual(await page(`['incident','truncated','manual'].map(name => document.querySelector('textarea[name="' + name + '"]').value)`), ['', '', 'Entered by the applicant.']);
+        await click('Undo Autofill');
+        await eventually('Kula model undo', () => page(`Array.from(document.querySelectorAll('textarea:not([name="manual"])')).every(input => !input.value)`));
+      }, ({ input, output }) => modelReplies.push({ question: input.questions[0]?.question, response: output.message?.content }));
+      return;
+    }
     await click('Autofill application');
     await eventually('verified Kula profile values', () => page(`document.querySelector('[name="firstName"]').value === 'Fixture' &&
       document.querySelector('[name="lastName"]').value === 'Applicant' && document.querySelector('[name="email"]').value === 'fixture@example.test'`));
@@ -391,6 +502,57 @@ async function run() {
     assert.deepEqual(runtimeErrors, []);
     assert.deepEqual(fetchErrors, []);
     console.log('Chrome verified Kula application access, generic detection, tailored-resume controls, profile fills, and Undo.');
+    return;
+  }
+  if (smartRecruitersTest) {
+    await ui(`(async () => {
+      const now = new Date().toISOString();
+      const profile = { id: crypto.randomUUID(), name: 'Screening Fixture', createdAt: now, updatedAt: now,
+        personal: { email: 'fixture@example.test' } };
+      await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, profiles: [profile], activeProfileId: profile.id } });
+    })()`);
+    const url = smartRecruitersOrigin + smartRecruitersPath + smartRecruitersSearch;
+    const navigation = await send('Page.navigate', { url }, host);
+    assert.equal(navigation.errorText, undefined);
+    const automatic = await eventually('SmartRecruiters screening scan without a toolbar grant', async () => {
+      const { state } = await command('latest');
+      return state?.pageUrl === url && state.auto && state.latest?.application.status === 'detected' && state.latest;
+    });
+    await text('Page connected');
+    assert.equal(automatic.platform.id, 'smartrecruiters');
+    assert.equal(automatic.fields.filter(({ type }) => type === 'textarea').length, 2);
+    const fillScreening = async () => {
+      await click('Autofill application');
+      await eventually('verified SmartRecruiters profile fill', () => page(`document.querySelector('input[type=email]').value === 'fixture@example.test'`));
+      if (smartRecruitersOllama) {
+        const finished = await eventually('SmartRecruiters model run to finish', () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
+          .find(value => value?.request?.resume?.filename === 'screening-fixture.txt' &&
+            ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`), 900);
+        assert.ok(await page(`(() => {
+          const field = document.querySelector('#evaluation');
+          return /\\b(?:8|eight) internal support questions\\b/i.test(field.value) && field.getAttribute('aria-invalid') === 'false';
+        })()`), JSON.stringify({ status: finished.status, issues: finished.issues }));
+      }
+      await click('Undo Autofill');
+      await eventually('SmartRecruiters undo', () => page(`!document.querySelector('input[type=email]').value &&
+        !document.querySelector('#evaluation').value && !document.body.dataset.next`));
+    };
+    if (smartRecruitersOllama) {
+      await withLocalOllama(ollamaEndpoint, async (endpoint) => {
+        await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)}, endpoint: ${JSON.stringify(endpoint)} } })`);
+        const path = join(root, 'screening-fixture.txt');
+        await writeFile(path, 'WORK EXPERIENCE\nI evaluated the retrieval service on 8 internal support questions.');
+        const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
+        const input = await send('DOM.querySelector', { nodeId, selector: 'input[aria-label="Upload Tailored Resume"]' }, panel);
+        assert.ok(input.nodeId);
+        await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [path] }, panel);
+        await text('screening-fixture.txt · Ready for AI');
+        await text(`Ollama · ${ollamaModel} · Connected`);
+        await fillScreening();
+      });
+    } else await fillScreening();
+    console.log('Chrome verified automatic SmartRecruiters screening access, detection, profile fill, and Undo.' +
+      (smartRecruitersOllama ? ' The model filled the initially invalid required textarea and cleared its missing-value error.' : ''));
     return;
   }
   if (tailoredResumeTest) {
@@ -1756,7 +1918,15 @@ async function run() {
   assert.equal(frames.frames.filter(({ access }) => access === 'inaccessible').length, 1);
   const framed = frames.fields.find(({ label }) => label === 'Nested email');
   assert.notEqual(framed.frameId, 'main');
-  assert.equal((await command('highlight', { fieldId: framed.id, scanId: frames.id, scroll: true })).issue, null);
+  await eventually('highlight the nested field in the current scan', async () => {
+    const current = (await command('latest')).state?.latest;
+    const field = current?.fields.find(({ label }) => label === 'Nested email');
+    if (!field) return false;
+    const { issue } = await command('highlight', { fieldId: field.id, scanId: current.id, scroll: true });
+    if (issue === 'stale') return false;
+    assert.equal(issue, null);
+    return true;
+  });
   assert.ok(await page('Boolean(document.querySelector("iframe").contentDocument.querySelector("iframe").contentDocument.querySelector("[data-applypilot-ui]"))'));
   await command('remove-highlight');
 

@@ -21,6 +21,7 @@ export default defineContentScript({
     'https://jobs.eu.lever.co/*',
     'https://jobs.ashbyhq.com/*',
     'https://careers.kula.ai/*',
+    'https://jobs.smartrecruiters.com/oneclick-ui/*',
   ],
   runAt: 'document_start',
   main(ctx) {

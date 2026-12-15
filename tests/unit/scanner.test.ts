@@ -7,6 +7,8 @@ import { buildJobContext } from '../../core/ats/JobContext';
 import { detectPlatform } from '../../core/detection/PlatformDetector';
 import { sanitizedScanJson } from '../../core/scanner/ScanResultNormalizer';
 import { createFormScanner } from '../../core/scanner/FormScanner';
+import { collectApplicationQuestions } from '../../core/classification/ApplicationQuestions';
+import { incompleteQuestionWarning } from '../../models/field';
 
 function fixture(name: string, url = 'https://career.example.invalid/apply') {
   const html = readFileSync(new URL('../fixtures/scanner/' + name + '.html', import.meta.url), 'utf8');
@@ -16,6 +18,52 @@ function fixture(name: string, url = 'https://career.example.invalid/apply') {
 }
 
 describe('DOM form scanner', () => {
+  it('recovers Kula’s detached labels and required markers and recognizes clipped titles', () => {
+    const cutoff = `Describe your team’s ${'implementation '.repeat(17)}`.slice(0, 253);
+    const trailingComma = `${'Describe the launch and its results. '.repeat(8)}`.slice(0, 253) + ',';
+    const complete = 'What is a database index?';
+    const prompts = [cutoff, trailingComma, complete];
+    const { document } = parseHTML(`<form>${prompts.map((prompt, index) => `<div><label for="unbound-${index}">${prompt}
+      <span aria-hidden="true" class="chakra-form__required-indicator">*</span></label>
+      <div><div><div><textarea id="q${index}" placeholder="Enter ${prompt.toLowerCase()}"></textarea></div></div></div></div>`).join('')}</form>`);
+    Object.defineProperty(document, 'URL', { value: 'https://careers.kula.ai/example/123-application/apply' });
+    const { result } = createFormScanner().scan(document);
+    expect(result.fields.map(({ question }) => question)).toEqual(prompts.map((prompt) => prompt.trim()));
+    expect(result.fields.every(({ required }) => required)).toBe(true);
+    expect(result.fields.map(({ warnings }) => warnings.includes(incompleteQuestionWarning))).toEqual([true, true, false]);
+    expect(collectApplicationQuestions(result).filter(({ aiEligible }) => aiEligible).map(({ originalQuestion }) => originalQuestion)).toEqual([complete]);
+  });
+
+  it('recognizes a SmartRecruiters screening step without a submit-application button', () => {
+    const { document } = parseHTML(`<main><h2>Preliminary questions</h2><form>
+      <label>What is a database index?<textarea required aria-invalid="true"></textarea></label>
+      <label>Describe a project you delivered.<textarea maxlength="1440"></textarea></label>
+      <label>Describe your other work.<textarea aria-invalid="true"></textarea></label>
+      <button type="button">Next</button></form></main>`);
+    const url = 'https://jobs.smartrecruiters.com/oneclick-ui/company/Example/publication/01234567-89ab-cdef-0123-456789abcdef';
+    Object.defineProperty(document, 'URL', { value: `${url}/screening`, configurable: true });
+    const { result } = createFormScanner().scan(document);
+    expect(result.application.status).toBe('detected');
+    expect(result.platform.id).toBe('smartrecruiters');
+    expect(collectApplicationQuestions(result).map(({ aiEligible }) => aiEligible)).toEqual([true, true, false]);
+    Object.defineProperty(document, 'URL', { value: `${url}/overview` });
+    expect(createFormScanner().scan(document).result.application.status).toBe('none');
+  });
+
+  it('preserves full native question text and reports employer-truncated wording', () => {
+    const parts = Array.from({ length: 14 }, (_, index) => `Part ${index + 1} ${'specific context '.repeat(43).trim()}`);
+    const { document } = parseHTML(`<form>${parts.map((part, index) => `<span id="prompt-${index}">${part}</span>`).join(' ')}
+      <textarea aria-labelledby="${parts.map((_, index) => `prompt-${index}`).join(' ')}" name="complete" required></textarea>
+      <div><h3>Describe your evaluation workflow…</h3><div><textarea name="truncated"></textarea></div></div>
+      <label>Optional notes<textarea name="disabled" disabled></textarea></label><label>Hidden notes<textarea hidden></textarea></label>
+      <label>Readonly notes<textarea readonly></textarea></label></form>`);
+    Object.defineProperty(document, 'URL', { value: 'https://example.test/jobs/42/apply' });
+    const { result } = createFormScanner().scan(document);
+    const eligible = collectApplicationQuestions(result).filter(({ aiEligible }) => aiEligible);
+    expect(eligible.map(({ originalQuestion }) => originalQuestion)).toEqual([parts.join(' ')]);
+    expect(result.fields.find(({ name }) => name === 'truncated')?.warnings).toContain(incompleteQuestionWarning);
+  });
+
   it('recovers a location label and textarea instructions from bounded field containers', () => {
     const document = fixture('ashby-fields', 'https://jobs.ashbyhq.com/fixture/synthetic/application');
     const link = document.getElementById('applicant-linkedin') as HTMLInputElement;

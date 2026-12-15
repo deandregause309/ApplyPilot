@@ -8,6 +8,39 @@ const incidentQuestion = 'Tell us about an incident you led the review for. What
 const relatedExperience = 'I facilitated the operational debrief after service degradation. I isolated a retry loop. I capped retries and routed failed messages to a dead-letter queue.';
 
 describe('resume evidence and claim grounding', () => {
+  it('matches equivalent AI terminology and verb forms without borrowing tools or outcomes', () => {
+    const sources = ['I built a retrieval-augmented generation service with PostgreSQL. ' +
+      'I evaluated it on 8 internal support questions.', 'I built a billing service with Redis. It reduced latency by 20%.'];
+    expect(unsupportedClaims('I developed a RAG service leveraging Postgres. I assessed it on eight internal support questions.', sources, false)).toEqual([]);
+    for (const claim of ['I developed a RAG service with Redis.', 'I assessed it on eighty internal support questions.',
+      'I led development of a RAG service with Postgres.', 'I developed a RAG service with Postgres. This service reduced latency by 20%.']) {
+      expect(groundingWarning(claim, sources, false), claim).toBeTruthy();
+    }
+    expect(groundingWarning('I evaluated the dataset.', ['I provided an evaluation dataset.'], false)).toBeTruthy();
+  });
+
+  it('retrieves professional evidence for several question parts and uses job text only to rank it', () => {
+    const question = 'What did you build for retrieval-augmented generation? How did you evaluate the support questions?';
+    const evidence = indexResumeEvidence([{ document: 'Resume', section: 'Work experience',
+      text: 'Engineer at Example Labs (2020–2025)\n• Built a RAG service with PostgreSQL.\n• Evaluated the support questions against a reference set.' }]);
+    expect(selectResumeEvidence(evidence, question, 'Role requires Pinecone and AWS.', 500).map(({ text }) => text)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Built a RAG service'), expect.stringContaining('Evaluated the support questions')]));
+    expect(relevantExperienceExcerpts(question, evidence, 'Role requires Pinecone and AWS.').map(({ text }) => text).join(' '))
+      .toMatch(/PostgreSQL.*reference set|reference set.*PostgreSQL/s);
+    expect(JSON.stringify(selectResumeEvidence(evidence, question, 'Role requires Pinecone and AWS.', 500))).not.toContain('Pinecone');
+  });
+
+  it('accepts a rephrased evaluation sample and rejects added methods and conclusions', () => {
+    const sources = ['I evaluated the retrieval service on 8 internal support questions.'];
+    const evaluation = 'I evaluated the retrieval service by testing it on 8 internal support questions.';
+    expect(unsupportedClaims(evaluation, sources, false)).toEqual([]);
+    const conclusion = 'This ensured the service could accurately retrieve relevant information for common queries.';
+    expect(unsupportedClaims(`${evaluation} ${conclusion}`, sources, false)).toEqual([expect.objectContaining({ claim: conclusion })]);
+    for (const claim of [evaluation.replace('8', '80'), evaluation.replace('testing it', 'running automated tests')]) {
+      expect(groundingWarning(claim, sources, false), claim).toBeTruthy();
+    }
+  });
+
   it('allows supported paraphrasing across related sources', () => {
     const passages = ['Created reusable modules for Terraform deployment.', 'Configured least-privilege IAM for deployments.'];
     expect(groundingWarning('I built reusable Terraform deployment modules. I implemented least-privilege IAM for deployment.', passages, false)).toBeUndefined();

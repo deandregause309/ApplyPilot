@@ -8,14 +8,14 @@ const connective = new Set(('a an the i me my we our to for of in and with on as
 
 const irregular = new Map(Object.entries({
   built: 'build', made: 'make', led: 'lead', ran: 'run', took: 'take', went: 'go', wrote: 'write', written: 'write',
-  fell: 'fall', set: 'set', its: 'it', done: 'do', saw: 'see', gave: 'give', used: 'use',
+  fell: 'fall', set: 'set', its: 'it', done: 'do', saw: 'see', gave: 'give', used: 'use', taught: 'teach',
 }));
 
 function stem(word: string) {
   const canonical = irregular.get(word) ?? word;
   const uninflected = canonical.replace(/(?:ies|ied)$/, 'y').replace(/(s|x|z|ch|sh)es$/, '$1').replace(/(?<![su])s$/, '');
   const root = uninflected.replace(/(?:ing|ed)$/, '');
-  return (root === uninflected ? root : root.replace(/([b-df-hj-np-tv-z])\1$/, '$1')).replace(/([a-z]{3})e$/, '$1');
+  return (root === uninflected ? root : root.replace(/([b-df-hj-np-rtv-z])\1$/, '$1')).replace(/([a-z]{3})e$/, '$1');
 }
 
 const synonyms = new Map([
@@ -46,6 +46,10 @@ const synonyms = new Map([
   ['integrate', 'incorporate', 'embed'],
   ['provision', 'provisioning'],
   ['support', 'assist', 'help'],
+  ['evaluate', 'assess'],
+  ['evaluation', 'assessment'],
+  ['collaborate', 'partner'],
+  ['compare', 'contrast'],
 ].flatMap(([base, ...terms]) => [base!, ...terms].map((term) => [stem(term), stem(base!)] as const)));
 
 function canonicalText(value: string) {
@@ -73,6 +77,14 @@ function canonicalText(value: string) {
     .replace(/\b(?:control access|access controls?)\b/g, 'access control')
     .replace(/\b(?:aligned (?:with|to)|in line with|consistent with)\b/g, 'aligned with')
     .replace(/\bnode(?:\.|\s)?js\b/g, 'node.js')
+    .replace(/\b(?:retrieval[- ]augmented generation|rag)\b/g, 'rag')
+    .replace(/\b(?:large language models?|llms?)\b/g, 'llm')
+    .replace(/\b(?:postgresql|postgres)\b/g, 'postgresql')
+    .replace(/\b(?:kubernetes|k8s)\b/g, 'kubernetes')
+    .replace(/\b(?:evaluation sets?|eval sets?)\b/g, 'evaluation set')
+    .replace(/\b((?:evaluated|assessed) (?:(?!(?:and|or|then)\b)[\w-]+ ){1,7})by testing (?:it|them) on\b/g, '$1on')
+    .replace(/\b(?:leveraging|utilizing|making use of)\b/g, 'using')
+    .replace(spelledMeasure, (_, name: string) => String(numberWords.indexOf(name)))
     .replace(/\b(?:in order to|for the purpose of)\b/g, 'to')
     .replace(/\b(?:the number of|the process of|the use of)\b/g, '')
     .replace(/\bthe systemic fix (?:involved|was)\b/g, '')
@@ -87,8 +99,9 @@ function words(value: string) {
 }
 
 const numberWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
-const measureUnit = '(?:%|pp\\b|x\\b|dollars?\\b|usd\\b|years?\\b|months?\\b|weeks?\\b|days?\\b|hours?\\b|minutes?\\b|seconds?\\b|ms\\b|engineers?\\b|people\\b|teams?\\b|incidents?\\b|deployments?\\b)';
-const measurement = new RegExp(`(?<![\\w.])([$€£]?)(\\d[\\d,]*(?:\\.\\d+)?|${numberWords.join('|')})(\\+?)(?:\\s*(thousand|million|billion|[kmb])\\b)?(?:\\s*(${measureUnit}))?(?![\\w])`, 'gi');
+const measureUnit = '(?:%|pp\\b|x\\b|dollars?\\b|usd\\b|years?\\b|months?\\b|weeks?\\b|days?\\b|hours?\\b|minutes?\\b|seconds?\\b|ms\\b|engineers?\\b|people\\b|teams?\\b|incidents?\\b|deployments?\\b|questions?\\b|quer(?:y|ies)\\b|requests?\\b|documents?\\b|records?\\b|samples?\\b|tokens?\\b)';
+const spelledMeasure = new RegExp(`\\b(${numberWords.join('|')})(?=\\s*(?:[a-z-]+\\s+){0,3}${measureUnit})`, 'g');
+const measurement = new RegExp(`(?<![\\w.])([$€£]?)(\\d[\\d,]*(?:\\.\\d+)?|${numberWords.join('|')})(\\+?)(?:\\s*(thousand|million|billion|[kmb])\\b)?(?:\\s*(?:[a-z-]+\\s+){0,3}?(${measureUnit}))?(?![\\w])`, 'gi');
 
 function measures(value: string) {
   const normalized = value.replace(/\bpercentage points?\b/gi, 'pp').replace(/\bpercent\b/gi, '%')
@@ -99,7 +112,7 @@ function measures(value: string) {
     if (written >= 0 && !match[4] && !match[5]) return [];
     const unit = match[5]?.toLowerCase() ?? '';
     const currency = match[1] === '€' ? 'eur' : match[1] === '£' ? 'gbp' :
-      match[1] || /^dollars?$|^usd$/.test(unit) ? 'usd' : unit === 'ms' ? unit : unit.replace(/s$/, '');
+      match[1] || /^dollars?$|^usd$/.test(unit) ? 'usd' : unit === 'ms' ? unit : unit.replace(/ies$/, 'y').replace(/s$/, '');
     return [JSON.stringify([written >= 0 ? written : Number(raw.replace(/,/g, '')), match[4]?.toLowerCase() ?? '', currency, match[3]])];
   });
 }
@@ -120,7 +133,7 @@ const prospective = /\b(?:plan(?:ned|s)?|intend(?:ed|s)?|propos(?:e|ed|es)) to\b
 const outsideActor = /^\s*(?:[-•▪*]\s+)?(?:(?:the|a|an|our) (?:(?:platform|product|security|operations) )?(?:vendor|client|customer|manager|team|department))\s+/i;
 const mechanism = /\b(?:via|using|through|by (?!\d)|to (?:enable|prevent|block|require|enforce))\b/i;
 const boundary = /;\s+(?!\s*(?:therefore|so|thus|as a result)\b)|\s+and\s+(?=(?:I|we)\s|(?:develop|build|implement|creat|establish|deploy|monitor|lead|led|facilitat|manag|troubleshoot|investigat|configur|automat|enforc|requir|own|support)(?:s|ed|d|ing)?\b)/i;
-const relatedSentence = /^(?:it |they |(?:the|those|this|these|that) (?:checks?|portal|pipeline|tool|workflow|automation|team|change|control|test|project|approach|work)|(?:this|that) (?:allow|enable|result|lead|led|reduce|improv)|as a result)/i;
+const relatedSentence = /^(?:it |they |(?:the|those|this|these|that) (?:checks?|portal|pipeline|tool|workflow|automation|team|change|control|test|project|approach|work|systems?|service|agent|evaluations?|retriever)|(?:this|that) (?:allow|enable|result|lead|led|reduce|improv)|as a result)/i;
 
 function evidenceSpans(source: string) {
   return source.trim().split(/\n\s*\n|\n(?=\s*[-•▪*]\s+)/).flatMap((block, group) => {
@@ -168,7 +181,7 @@ function causeAnchors(text: string) {
 
 function supportsToolBindings(claim: string, source: string) {
   const clauses = source.split(/[,;]|\band\b/i).map(words);
-  return [...claim.matchAll(/\b(?:with|using|via|through)\s+([A-Z][\w.+-]*)\b/g)].every((match) => {
+  return [...claim.matchAll(/\b(?:with|using|via|through|leveraging|utilizing)\s+([A-Z][\w.+-]*)\b/g)].every((match) => {
     const tool = words(match[1]!);
     const target = words(claim.slice(0, match.index).split(/[,;]|\band\b/i).at(-1) ?? '');
     return !target.size || clauses.some((clause) => hasAll(tool, clause) &&
@@ -189,8 +202,10 @@ function supportsPart(part: EvidenceSpan, span: EvidenceSpan) {
   if (prospective.test(span.text) && !prospective.test(part.text)) return false;
   if (/^I\b/i.test(part.text) && outsideActor.test(span.text) && !/\b(?:aided|assisted|helped|supported)\b/i.test(part.text)) return false;
   if (!supportsToolBindings(part.text, span.text)) return false;
-  if (mechanism.test(canonicalText(part.text)) && !span.text.split(boundary).some((clause) =>
-    (mechanism.test(clause) || /\b(?:in|with)\b/i.test(clause)) && hasAll(anchors, words(clause)))) return false;
+  if (mechanism.test(canonicalText(part.text)) && !span.text.split(boundary).some((clause) => {
+    const wording = canonicalText(clause);
+    return (mechanism.test(wording) || /\b(?:in|with)\b/.test(wording)) && hasAll(anchors, words(clause));
+  })) return false;
   return supportsMeasurements(part, span);
 }
 

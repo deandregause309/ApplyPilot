@@ -282,6 +282,11 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   })()`));
   const actual = await values();
   assert.equal(await page('document.documentElement.dataset.applicationSubmissions'), '0');
+  if (live) console.log('Live GridUnity outcomes:', JSON.stringify(fields.map((field, index) => {
+    const { status, domResult } = describeQuestion(run, chats, field, actual[index]);
+    return { question: field.question ?? field.label, status, attempts: run.questionAttempts[field.id]?.attempts,
+      issue: run.issues.find(({ questionId }) => questionId === field.id)?.message, verification: domResult?.verification };
+  })));
   if (selectedResumePath) {
     const reports = fields.map((field, index) => describeQuestion(run, chats, field, actual[index]));
     const written = reports.filter(({ domValue }) => domValue);
@@ -302,7 +307,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     return;
   }
   if (fixtureOllama) {
-    assert.equal(run.status, 'completed');
+    assert.equal(run.status, partial ? 'review-required' : 'completed');
     assert.deepEqual(fields.map(({ id }) => run.questionAttempts[id].attempts), [1, 2, partial ? 2 : 1]);
     assert.equal(run.draftAttempts[fields[1].id][0].issue?.code, 'invalid-answer');
     assert.match(run.draftAttempts[fields[1].id][0].parsedAnswer, /ISO 27001/);

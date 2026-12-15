@@ -20,7 +20,7 @@ import { traceScan } from '../../lib/messaging/ScanTrace';
 import { profileRepository } from '../../lib/storage/profiles';
 import type { AnswerOverride, AutofillPlan, PlanEntry, RecordBinding, ResolutionStatus } from '../../models/classification';
 import type { ExecutionSession } from '../../models/execution';
-import { fieldTypes, type ScannedField } from '../../models/field';
+import { fieldTypes, incompleteQuestionWarning, type ScannedField } from '../../models/field';
 import { profileContextRevision, type ApplicantProfile, type SavedAnswer } from '../../models/profile';
 import { defaultSavedAnswerPreferences, type AnswerScope } from '../../models/saved-answer';
 import type { ScanResult } from '../../models/scanner';
@@ -243,6 +243,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const acceptedAnswers = new Set(unresolvedAnswers.filter(({ status }) => status !== 'needs_information').map(({ questionId }) => questionId));
   const questionNotes = new Map(unresolvedAnswers.flatMap((answer): [string, string][] =>
     answer.status === 'ready' ? [] : [[answer.questionId, answer.missingInformation.join(' ')]]));
+  for (const { field } of entries) {
+    if (field.warnings.includes(incompleteQuestionWarning)) questionNotes.set(field.id, incompleteQuestionWarning);
+  }
   for (const issue of unresolvedIssues) {
     if (issue.questionId && (issue.code === 'execution-failed' ||
       !acceptedAnswers.has(issue.questionId) && !questionNotes.has(issue.questionId))) {

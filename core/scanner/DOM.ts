@@ -42,8 +42,8 @@ export function editableText(element: Element): string {
   return ((element as HTMLElement).innerText ?? element.textContent ?? '').replace(/\r\n?/g, '\n');
 }
 
-export function references(element: Element, attribute: string): Element[] {
-  return (element.getAttribute(attribute) ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 12)
+export function references(element: Element, attribute: string, limit = 12): Element[] {
+  return (element.getAttribute(attribute) ?? '').trim().split(/\s+/).filter(Boolean).slice(0, limit)
     .map((id) => rootOf(element).getElementById(id)).filter((node): node is HTMLElement => node !== null && node !== element);
 }
 

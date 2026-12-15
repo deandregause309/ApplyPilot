@@ -39,6 +39,7 @@ export type GeneratedAnswer =
 export interface GenerationResponse { schemaVersion: 1; requestId: string; answers: GeneratedAnswer[] }
 export interface GenerationError {
   code: 'generation-failed' | 'invalid-response' | 'stale-scope' | 'invalid-answer' | 'execution-failed';
+  kind?: 'timeout' | 'unsupported-claim';
   message: string;
   questionId?: string;
   claims?: { claim: string; reason: string }[];
@@ -337,7 +338,7 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const unresolved = (missingInformation: string[]) => accept({ questionId, answer: '', status: 'needs_information', missingInformation });
   if (item.status === 'needs_information' && item.answer === '' && missing && (!local || !general)) {
     if (local && source.some((text) => isDocumentedExperience(prompt, text))) {
-      return fail('The supplied evidence documents relevant experience. Draft from that evidence and list any missing specifics separately.', 'generation-failed');
+      return fail('The supplied evidence documents relevant experience. Draft from that evidence and list any missing specifics separately.');
     }
     return unresolved(incidentGaps.length ? incidentGaps : local && asksForTechnologyExperience(prompt) ?
       ['Add verified experience using the requested technology.'] : missing);
@@ -381,7 +382,7 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const links = answer.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
   const claimIssue = (evidence: readonly { text: string }[]): GenerationError | undefined => {
     const sourceText = evidence.map(({ text }) => text);
-    const issue = (message: string): GenerationError => ({ code: 'invalid-answer', questionId, message });
+    const issue = (message: string): GenerationError => ({ code: 'invalid-answer', kind: 'unsupported-claim', questionId, message });
     if (unsupportedEmployer(answer, sourceText)) return issue('The answer names an employer absent from the cited applicant evidence.');
     const accounts = incident ? incidentAccounts(sourceText) : sourceText;
     const claimSources = completeIncident ? accounts.filter((text) => !incidentEvidence(prompt, text).missing.length) : accounts;

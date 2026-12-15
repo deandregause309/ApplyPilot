@@ -1,4 +1,5 @@
 import type { ScanResult } from '../../models/scanner';
+import { incompleteQuestionWarning } from '../../models/field';
 import { workflowLabels } from '../../core/ai/AutofillWorkflow';
 
 const platformLabels = {
@@ -16,6 +17,8 @@ export function ApplicationStatus({ result, restricted, busy, ready, profileCont
   const title = result?.job?.title?.value ?? application?.title;
   const company = result?.job?.company?.value ?? application?.company;
   const location = result?.job?.location?.value ?? application?.location;
+  const truncated = result?.fields.filter(({ interactable, hasValue, warnings }) =>
+    interactable && hasValue === false && warnings.includes(incompleteQuestionWarning)).length ?? 0;
   return <div className="mb-3 space-y-2">
     <div className="min-w-0">
         <h2 id="application-detection" className="text-base leading-5 font-semibold wrap-anywhere text-slate-950">
@@ -34,5 +37,9 @@ export function ApplicationStatus({ result, restricted, busy, ready, profileCont
       {busy ? workflowLabels.SCANNING : application ? statuses[application.status] :
         restricted ? statuses.unsupported : ready ? 'Ready to scan' : 'Connecting to page…'}
     </p>
+    {truncated > 0 && <p className="text-xs text-amber-900">
+      {truncated === 1 ? 'The employer’s question appears cut off. Review it on the website.' :
+        `${truncated} employer questions appear cut off. Review them on the website.`}
+    </p>}
   </div>;
 }

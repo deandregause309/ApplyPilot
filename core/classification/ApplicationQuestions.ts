@@ -1,5 +1,5 @@
 import type { AnswerOverride, AutofillPlan, PlanEntry } from '../../models/classification';
-import type { ScannedField } from '../../models/field';
+import { incompleteQuestionWarning, type ScannedField } from '../../models/field';
 import type { ScanResult } from '../../models/scanner';
 import { manualOnly } from '../execution/ElementResolver';
 import { referenceContext } from './AliasRegistry';
@@ -25,7 +25,9 @@ export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'origina
   const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
   return (field.type === 'textarea' || field.type === 'editable' && field.multiline === true) && !field.dropdown &&
     field.visible && field.interactable && !field.disabled && !field.readOnly &&
-    field.hasValue === false && !field.invalid && !field.adapter?.invalid && !manualOnly(field) && !questionBlocksAI(field) &&
+    // A required field may already show a missing-value error. Execution checks validity after the write.
+    field.hasValue === false && (!field.invalid || field.required) && !field.adapter?.invalid &&
+    !field.warnings.includes(incompleteQuestionWarning) && !manualOnly(field) && !questionBlocksAI(field) &&
     !entry?.original.sensitive && !entry?.classification.sensitive &&
     entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&
     !protectedQuestion(text) && !referenceContext.test(text) &&

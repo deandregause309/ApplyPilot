@@ -1,5 +1,7 @@
 import type { AdapterField } from './ats';
 
+export const incompleteQuestionWarning = 'The employer’s question appears truncated. Check the wording before answering.';
+
 export const fieldTypes = [
   'text', 'email', 'tel', 'number', 'url', 'date', 'month', 'time', 'search', 'radio', 'checkbox', 'file',
   'textarea', 'select', 'multiselect', 'editable', 'combobox', 'listbox', 'unsupported',

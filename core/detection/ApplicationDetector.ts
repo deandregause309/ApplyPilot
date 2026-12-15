@@ -63,7 +63,12 @@ export function detectApplication(document: Document, fields: ScannedField[], pl
   const signals = Number(headingEvidence) * 2 + Number(submitEvidence) * 2 + Number(contact >= 2) +
     Number(resume) * 2 + Number(employment) * 2 + Number(platform.id !== 'generic');
   const explicit = headingEvidence || submitEvidence || resume || employment;
-  const status = visible.length >= 2 && explicit && signals >= 4 ? 'detected' :
+  const page = new URL(document.URL);
+  const screening = platform.id === 'smartrecruiters' && page.origin === 'https://jobs.smartrecruiters.com' &&
+    /^\/oneclick-ui\/company\/[^/]+\/publication\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\/screening\/?$/i.test(page.pathname) &&
+    visible.filter(({ type, interactable, labelSource }) => type === 'textarea' && interactable &&
+      labelSource !== 'attribute' && labelSource !== 'unknown').length >= 2;
+  const status = screening || visible.length >= 2 && explicit && signals >= 4 ? 'detected' :
     (explicit && (visible.length > 0 || headingEvidence) ? 'possible' : 'none');
   const confidence = status === 'detected' ? 'high' : status === 'possible' ? 'medium' : 'low';
   const url = applicationUrl(document);
