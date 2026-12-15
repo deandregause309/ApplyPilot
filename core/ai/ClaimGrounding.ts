@@ -1,16 +1,89 @@
 import { technology } from '../classification/SavedAnswerContext';
 
-const connective = new Set(('a an the I me my we our to for of in and with on as at by or from that this it was were is are be being ' +
-  'which what how has had have they their them these those there then so when while after before about through into during ' +
-  'also where within could would can instead rather both such than whether if each ' +
-  'did do does one case example work part same approach specifically overall context role result outcome').toLowerCase().split(' '));
-const equivalent = new Map(Object.entries({ built: 'build', made: 'make', led: 'lead', ran: 'run', took: 'take', went: 'go', 'set-up': 'setup',
-  'pre-deployment': 'deployment', 'post-mortem': 'postmortem', independently: 'independent', its: 'it', wrote: 'write', written: 'write' }));
+const connective = new Set(('a an the i me my we our to for of in and with on as at by or from that this it was were is are be been being ' +
+  'which what how has had have they their them these those there then so when while about through into during ' +
+  'also where within each both such than first then once additionally furthermore separately together ' +
+  'did do does one case example work part same approach specifically overall context role result outcome ' +
+  'include including focus involve experience practical use using utilize employ').split(' '));
+
+const irregular = new Map(Object.entries({
+  built: 'build', made: 'make', led: 'lead', ran: 'run', took: 'take', went: 'go', wrote: 'write', written: 'write',
+  fell: 'fall', set: 'set', its: 'it', done: 'do', saw: 'see', gave: 'give', used: 'use',
+}));
+
+function stem(word: string) {
+  const canonical = irregular.get(word) ?? word;
+  const uninflected = canonical.replace(/(?:ies|ied)$/, 'y').replace(/(s|x|z|ch|sh)es$/, '$1').replace(/(?<![su])s$/, '');
+  const root = uninflected.replace(/(?:ing|ed)$/, '');
+  return (root === uninflected ? root : root.replace(/([b-df-hj-np-tv-z])\1$/, '$1')).replace(/([a-z]{3})e$/, '$1');
+}
+
+const synonyms = new Map([
+  ['build', 'create', 'develop', 'construct'],
+  ['implement', 'configure', 'establish', 'introduce', 'setup', 'apply'],
+  ['investigate', 'diagnose', 'troubleshoot', 'debug'],
+  ['reduce', 'cut', 'decrease', 'lower', 'fall', 'drop'],
+  ['verify', 'validate', 'confirm', 'test'],
+  ['allow', 'enable', 'let', 'permit', 'empower'],
+  ['monitor', 'track'],
+  ['require', 'mandate'],
+  ['identify', 'isolate', 'pinpoint', 'determine', 'find'],
+  ['block', 'prevent', 'stop', 'reject'],
+  ['standardize', 'standardise', 'unify'],
+  ['automate', 'automation', 'automatic', 'automatically'],
+  ['repeatable', 'reusable', 'reproducible'],
+  ['document', 'record'],
+  ['review', 'debrief', 'postmortem'],
+  ['guardrail', 'safeguard', 'control', 'protection'],
+  ['defect', 'fault', 'issue', 'problem'],
+  ['deploy', 'deployment', 'release'],
+  ['environment', 'env'],
+  ['independent', 'independently'],
+  ['restrict', 'restriction', 'limit', 'cap'],
+  ['segment', 'segmentation', 'partition'],
+  ['default', 'baseline'],
+  ['hardening', 'harden'],
+  ['integrate', 'incorporate', 'embed'],
+  ['provision', 'provisioning'],
+  ['support', 'assist', 'help'],
+].flatMap(([base, ...terms]) => [base!, ...terms].map((term) => [stem(term), stem(base!)] as const)));
+
+function canonicalText(value: string) {
+  return value.normalize('NFKC').toLowerCase()
+    .replace(/\broot[- ]cause (?:incident reviews?|post[- ]?mortems?)\b/g, 'incident review cause investigation')
+    .replace(/\b(?:to|focused on|focusing on) (?:identify|investigate|find|understand|determine|pinpoint) (?:(?:the|their) )?(?:underlying |root[- ])?causes?(?: of (?:incidents?|failures?|outages?))?\b/g, 'cause investigation')
+    .replace(/\b(?:reviews? of (?:production )?incidents?|(?:operational|incident) debriefs?|post[- ]?mortems?|after[- ]action reviews?)\b/g, 'incident review')
+    .replace(/\b(?:root[- ]cause analysis|rca)\b/g, 'cause investigation')
+    .replace(/\b(?:root[- ]|underlying )causes?\b/g, 'cause')
+    .replace(/\b(?:set(?:ting)? up|put(?:ting)? in place)\b/g, 'setup')
+    .replace(/\b(?:was|were) able to\b/g, 'could')
+    .replace(/\b(?:could|can)\b/g, 'allow')
+    .replace(/\b(?:least[- ]privilege|minimal permissions|minimum (?:necessary|required) permissions)\b/g, 'least privilege')
+    .replace(/\b(?:identity and access management|iam)\b/g, 'iam')
+    .replace(/\bleast privilege iam (?:polic(?:y|ies)|permissions?)\b/g, 'least privilege iam')
+    .replace(/\b(?:virtual private clouds?|vpcs)\b/g, 'vpc')
+    .replace(/\b(?:network segmentation using vpcs?|segment(?:ed|ing)? (?:the )?networks? (?:with|using) vpcs?)\b/g, 'vpc network segmentation')
+    .replace(/\b(?:google cloud(?: platform)?|gcp)\b/g, 'gcp')
+    .replace(/\b(?:infrastructure[- ]as[- ]code|iac)\b/g, 'infrastructure code')
+    .replace(/\b(?:continuous integration(?: and (?:delivery|deployment))?|ci(?:\/cd)?)\b/g, 'ci')
+    .replace(/\bservice[- ]level objectives?\b/g, 'slo')
+    .replace(/\b(?:rely|relied|relying|depend)(?:ed|s)? on\b/g, 'depend')
+    .replace(/\b(?:on (?:their|its|our) own|without (?:any )?(?:help|assistance|relying on)|independently)\b/g, 'independent')
+    .replace(/\b(?:self[- ]service)\b/g, 'selfservice')
+    .replace(/\b(?:control access|access controls?)\b/g, 'access control')
+    .replace(/\b(?:aligned (?:with|to)|in line with|consistent with)\b/g, 'aligned with')
+    .replace(/\bnode(?:\.|\s)?js\b/g, 'node.js')
+    .replace(/\b(?:in order to|for the purpose of)\b/g, 'to')
+    .replace(/\b(?:the number of|the process of|the use of)\b/g, '')
+    .replace(/\bthe systemic fix (?:involved|was)\b/g, '')
+    .replace(/\b(?:as part of (?:my|this) work|as part of my (?:ongoing |day-to-day )?responsibilities|in my role|for example|in practice|to address this|to do this|as part of that effort|on that project)\b/g, '');
+}
 
 function words(value: string) {
-  return new Set((value.toLowerCase().match(/[a-z][a-z-]*/g) ?? []).filter((word) => !connective.has(word))
-    .map((word) => (equivalent.get(word) ?? word.replace(/(?:ization|isation)$/, 'ize').replace(/ies$/, 'y').replace(/(?:ing|ed|es|s)$/, ''))
-      .replace(/([b-df-hj-np-tv-z])\1$/, '$1').replace(/([a-z]{3})e$/, '$1')));
+  return new Set((canonicalText(value).match(/[\p{L}][\p{L}\p{N}]*/gu) ?? []).flatMap((word) => {
+    const root = stem(word);
+    return connective.has(word) || connective.has(root) ? [] : [synonyms.get(root) ?? root];
+  }));
 }
 
 const numberWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
@@ -18,7 +91,9 @@ const measureUnit = '(?:%|pp\\b|x\\b|dollars?\\b|usd\\b|years?\\b|months?\\b|wee
 const measurement = new RegExp(`(?<![\\w.])([$€£]?)(\\d[\\d,]*(?:\\.\\d+)?|${numberWords.join('|')})(\\+?)(?:\\s*(thousand|million|billion|[kmb])\\b)?(?:\\s*(${measureUnit}))?(?![\\w])`, 'gi');
 
 function measures(value: string) {
-  return [...value.replace(/\bpercentage points?\b/gi, 'pp').replace(/\bpercent\b/gi, '%').matchAll(measurement)].flatMap((match) => {
+  const normalized = value.replace(/\bpercentage points?\b/gi, 'pp').replace(/\bpercent\b/gi, '%')
+    .replace(new RegExp(`\\bfrom (\\d+(?:\\.\\d+)?) to (\\d+(?:\\.\\d+)?)\\s*(${measureUnit})`, 'gi'), 'from $1 $3 to $2 $3');
+  return [...normalized.matchAll(measurement)].flatMap((match) => {
     const raw = match[2]!.toLowerCase();
     const written = numberWords.indexOf(raw);
     if (written >= 0 && !match[4] && !match[5]) return [];
@@ -29,53 +104,134 @@ function measures(value: string) {
   });
 }
 
-function sentences(value: string) {
-  return Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(value), ({ segment }) => segment.trim()).filter(Boolean);
-}
+const sentenceSegmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
+const sentences = (value: string) => Array.from(sentenceSegmenter.segment(value), ({ segment }) => segment.trim()).filter(Boolean);
+const hasAll = (wanted: ReadonlySet<string>, available: ReadonlySet<string>) => [...wanted].every((word) => available.has(word));
+const technologies = (value: string) => new Set([...canonicalText(value).matchAll(technology)].map(([term]) => term));
+const identity = /^(?:at |while (?:working )?at |during my (?:time|tenure) at |(?:in my role )?as (?:an?|the) )([^,]+),\s*/i;
+const credential = /\b(?:certified|certifications?|credentials?|licensed|compliant|audited|(?:passed|performed|conducted|completed) (?:a|an|the) .*?audit)\b/i;
+const leads = /\b(?:lead(?:s|ing)?|led|headed|oversaw|directed|chaired)\b(?!\s+(?:(?:software|cloud|platform|staff|senior|technical)\s+)?(?:engineer|developer|architect|time|analyst)\b|\s+to\b)/i;
+const ownership = /\b(?:owned|own|owns|managed|manage|manages|responsible for)\b/i;
+const cause = /\b(?:cause (?:was|involved)|caused by|traced .*? to|triggered by|diagnosed .*? as (?:the )?cause|as the cause)\b/i;
+const prevention = /\b(?:prevent(?:ed)? recurrence|permanent fix|systemic fix)\b/i;
+const absence = /\b(?:never|did not|does not|no longer|failed to|unable to)\b/i;
+const without = /\bwithout\b/i;
+const prospective = /\b(?:plan(?:ned|s)?|intend(?:ed|s)?|propos(?:e|ed|es)) to\b/i;
+const outsideActor = /^\s*(?:[-•▪*]\s+)?(?:(?:the|a|an|our) (?:(?:platform|product|security|operations) )?(?:vendor|client|customer|manager|team|department))\s+/i;
+const mechanism = /\b(?:via|using|through|by (?!\d)|to (?:enable|prevent|block|require|enforce))\b/i;
+const boundary = /;\s+(?!\s*(?:therefore|so|thus|as a result)\b)|\s+and\s+(?=(?:I|we)\s|(?:develop|build|implement|creat|establish|deploy|monitor|lead|led|facilitat|manag|troubleshoot|investigat|configur|automat|enforc|requir|own|support)(?:s|ed|d|ing)?\b)/i;
+const relatedSentence = /^(?:it |they |(?:the|those|this|these|that) (?:checks?|portal|pipeline|tool|workflow|automation|team|change|control|test|project|approach|work)|(?:this|that) (?:allow|enable|result|lead|led|reduce|improv)|as a result)/i;
 
-export function omitsMeasuredResult(answer: string, source: string) {
-  const used = new Set(measures(answer));
-  return sentences(source).filter(isOutcomeSentence)
-    .flatMap(measures).some((quantity) => !used.has(quantity));
-}
-
-function isOutcomeSentence(text: string) {
-  return /\b(?:reduc\w*|improv\w*|saved|increas\w*|decreas\w*|cut|accelerat\w*|fell|grew|lower\w*|rais\w*)\b/i.test(text);
-}
-
-export function measuredOutcomeQuotes(source: string) {
-  return sentences(source).filter((sentence) => sentence.length <= 550 && isOutcomeSentence(sentence) && measures(sentence).length > 0);
-}
-
-export function groundingWarning(answer: string, sources: readonly string[], oneExperience: boolean, matchSentences = false) {
-  const terms = (value: string) => new Set([...value.toLowerCase().matchAll(technology)].map(([term]) => term));
-  const sourceTerms = terms(sources.join('\n'));
-  if ([...terms(answer)].some((term) => !sourceTerms.has(term))) return 'Remove technologies absent from the cited experience.';
-  const claims = sentences(answer);
-  const evidence = sources.map((text) => ({ vocabulary: words(text), phrases: sentences(text) }));
-  const supportsMeasurements = (claim: string, source: (typeof evidence)[number]) => {
-    const quantities = measures(claim);
-    if (!quantities.length) return true;
-    const subject = words(claim);
-    return source.phrases.some((phrase) => {
-      const documented = measures(phrase);
-      if (!quantities.every((quantity) => documented.includes(quantity))) return false;
-      // A metric must be stated alongside the same work or outcome. Copy its order when there is a before-and-after comparison.
-      const phraseWords = words(phrase);
-      return quantities.join('|') === documented.filter((quantity) => quantities.includes(quantity)).join('|') &&
-        [...subject].every((word) => phraseWords.has(word));
+function evidenceSpans(source: string) {
+  return source.trim().split(/\n\s*\n|\n(?=\s*[-•▪*]\s+)/).flatMap((block, group) => {
+    const lines = sentences(block.replaceAll('\n', ' '));
+    return lines.flatMap((line, index) => {
+      // A documented antecedent may supply the name of the mechanism in its following sentence.
+      const previous = lines[index - 1];
+      const contexts = previous && relatedSentence.test(line) ? [line, previous + ' ' + line] : [line];
+      return contexts.map((text) => ({ group, span: prepareSpan(text) }));
     });
-  };
-  if (claims.some((claim) => !evidence.some((source) => supportsMeasurements(claim, source)))) {
-    return 'Use only the exact measurements, dates, and durations recorded for the cited activity. Keep their order and units.';
+  });
+}
+
+type EvidenceSpan = ReturnType<typeof prepareSpan>;
+function prepareSpan(text: string) {
+  return { text, vocabulary: words(text), measurements: measures(text) };
+}
+
+function supportsMeasurements(part: EvidenceSpan, span: EvidenceSpan) {
+  const quantities = part.measurements;
+  if (!quantities.length) return true;
+  // A measurement must accompany the same work and preserve the order of before-and-after values.
+  if (!hasAll(part.vocabulary, span.vocabulary)) return false;
+  const documented = span.measurements.filter((quantity) => quantities.includes(quantity));
+  if (quantities.join('|') !== documented.join('|')) return false;
+  const metricDirection = (text: string) => /\b(by|to|at least|up to|more than|less than)\s+\d/i.exec(text)?.[1]?.toLowerCase();
+  const claimed = metricDirection(part.text);
+  const actual = metricDirection(span.text);
+  return !claimed || !actual || claimed === actual;
+}
+
+function claimContextSupported(context: string, source: EvidenceSpan) {
+  const name = context.replace(/\s*[([](?:19|20)\d{2}.*$/, '').trim();
+  if (!name) return false;
+  const phrase = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const heading = ` ${phrase(source.text)} `;
+  if (!name.split(/\s+(?:at|@)\s+/i).every((part) => heading.includes(` ${phrase(part)} `))) return false;
+  return measures(context).every((quantity) => source.measurements.includes(quantity));
+}
+
+function causeAnchors(text: string) {
+  const described = /\b(?:cause (?:was|involved)|caused by|traced [^.!?;]+? to|triggered by)\s+([^.!?;,]+)|\b(?:identified|isolated|diagnosed|recognized|pinpointed)\s+([^.!?;,]+?)\s+as (?:the )?(?:root )?cause\b/i.exec(text);
+  return words(described?.[1] ?? described?.[2] ?? '');
+}
+
+function supportsToolBindings(claim: string, source: string) {
+  const clauses = source.split(/[,;]|\band\b/i).map(words);
+  return [...claim.matchAll(/\b(?:with|using|via|through)\s+([A-Z][\w.+-]*)\b/g)].every((match) => {
+    const tool = words(match[1]!);
+    const target = words(claim.slice(0, match.index).split(/[,;]|\band\b/i).at(-1) ?? '');
+    return !target.size || clauses.some((clause) => hasAll(tool, clause) &&
+      [...target].some((word) => clause.has(word) && !/^(?:build|implement|integrat|monitor|support|automat|review)$/.test(word)));
+  });
+}
+
+function supportsPart(part: EvidenceSpan, span: EvidenceSpan) {
+  const configuringKnownControl = span.vocabulary.has('build') && part.vocabulary.has('implement') &&
+    /\b(?:iam|rbac|vpc|segmentation|least[- ]privilege|secrets? management|guardrails?)\b/i.test(part.text);
+  const anchors = configuringKnownControl ? new Set([...part.vocabulary].filter((word) => word !== 'implement')) : part.vocabulary;
+  if (!anchors.size || !hasAll(anchors, span.vocabulary)) return false;
+  // Responsibility, causal links and accreditation must be supported by the same statement as their subject.
+  if ([credential, leads, ownership, cause, prevention].some((pattern) => pattern.test(part.text) && !pattern.test(span.text))) return false;
+  if (!hasAll(causeAnchors(part.text), causeAnchors(span.text))) return false;
+  if (absence.test(part.text) !== absence.test(span.text) ||
+    without.test(canonicalText(part.text)) && !without.test(canonicalText(span.text))) return false;
+  if (prospective.test(span.text) && !prospective.test(part.text)) return false;
+  if (/^I\b/i.test(part.text) && outsideActor.test(span.text) && !/\b(?:aided|assisted|helped|supported)\b/i.test(part.text)) return false;
+  if (!supportsToolBindings(part.text, span.text)) return false;
+  if (mechanism.test(canonicalText(part.text)) && !span.text.split(boundary).some((clause) =>
+    (mechanism.test(clause) || /\b(?:in|with)\b/i.test(clause)) && hasAll(anchors, words(clause)))) return false;
+  return supportsMeasurements(part, span);
+}
+
+export function unsupportedClaims(answer: string, sources: readonly string[], oneExperience: boolean, singleIncident = false) {
+  const evidence = sources.map((text) => ({ full: prepareSpan(text), spans: evidenceSpans(text),
+    technologies: technologies(text) }));
+  const claims = sentences(answer).map((text) => ({
+    text, context: identity.exec(text)?.[1], parts: text.replace(identity, '').split(boundary).map(prepareSpan),
+    technologies: technologies(text),
+  }));
+  const matched = claims.map(({ parts, context, technologies }) => evidence.flatMap((source) => {
+    if (context && !claimContextSupported(context, source.full) || !hasAll(technologies, source.technologies)) return [];
+    const spans = parts.map((part) => source.spans.filter(({ span }) => supportsPart(part, span)));
+    return spans.every((matches) => matches.length) ? [{ source, groups: new Set(spans.flat().map(({ group }) => group)) }] : [];
+  }));
+  const unsupported = claims.flatMap((claim, index) => {
+    if (matched[index]!.length) {
+      if (index && relatedSentence.test(claim.text) && matched[index - 1]!.length &&
+        !matched[index]!.some(({ source, groups }) => matched[index - 1]!.some((previous) =>
+          previous.source === source && [...groups].some((group) => previous.groups.has(group))))) {
+        return [{ claim: claim.text, reason: 'This follow-up links an outcome or implementation to a different documented experience.' }];
+      }
+      return [];
+    }
+    if (!evidence.some((source) => claim.parts.every((part) => source.spans.some(({ span }) => supportsMeasurements(part, span))))) {
+      return [{ claim: claim.text, reason: 'Use only the exact measurements, dates, and durations recorded for that activity.' }];
+    }
+    if ([...claim.technologies].some((name) => !evidence.some((source) => source.technologies.has(name)))) {
+      return [{ claim: claim.text, reason: 'This claim includes technologies absent from the cited experience.' }];
+    }
+    return [{ claim: claim.text, reason: singleIncident && (cause.test(claim.text) || prevention.test(claim.text)) ?
+      'The cited incident does not establish this cause or the link to this fix.' :
+      'The cited experience does not support this action or the way it connects these details.' }];
+  });
+  if (!unsupported.length && oneExperience && !evidence.some((source) => matched.every((matches) =>
+    matches.some((match) => match.source === source)))) {
+    return [{ claim: answer, reason: 'Keep the actions and outcomes tied to one documented experience.' }];
   }
-  const supports = (claim: string, source: (typeof evidence)[number]) => supportsMeasurements(claim, source) &&
-    (matchSentences ? source.phrases.some((phrase) => {
-      const vocabulary = words(phrase);
-      return [...words(claim)].every((word) => vocabulary.has(word));
-    }) : [...words(claim)].every((word) => source.vocabulary.has(word)));
-  if (oneExperience ? !evidence.some((source) => claims.every((claim) => supports(claim, source))) :
-    claims.some((claim) => !evidence.some((source) => supports(claim, source)))) {
-    return 'Use the cited passage’s factual wording. Remove undocumented roles, actions, project details and outcomes. Keep one project or incident together.';
-  }
+  return unsupported;
+}
+
+export function groundingWarning(answer: string, sources: readonly string[], oneExperience: boolean, singleIncident = false) {
+  return unsupportedClaims(answer, sources, oneExperience, singleIncident)[0]?.reason;
 }

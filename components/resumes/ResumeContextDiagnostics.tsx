@@ -1,74 +1,135 @@
-import type { GenerationSession } from '../../core/ai/GenerationSession';
+import { useState } from 'react';
+import { generationQuestionStatus, type GenerationSession } from '../../core/ai/GenerationSession';
 import type { ApplicantDocument } from '../../models/document';
 import type { ApplicationResume } from '../../models/application-resume';
+import { statusText, type OperationResult } from '../../models/execution';
 
-const sourceLabels = {
-  ATTACHED: 'Application resume (attached)',
-  SELECTED: 'Application resume (selected)',
-  ACTIVE: 'Master resume (active library resume)',
-  MASTER: 'Master resume',
+const sourceLabels = { ATTACHED: 'Attached to application', SELECTED: 'Selected for application', ACTIVE: 'Active library resume', MASTER: 'Selected library fallback' };
+const statusLabels = {
+  READY: 'Ready', PARTIAL_EVIDENCE: 'Partial evidence', NEEDS_INFORMATION: 'Needs information',
+  GENERATION_ERROR: 'Generation error', VALIDATION_ERROR: 'Validation error', FILL_ERROR: 'Fill error',
 };
+const yesNo = (value: boolean) => value ? 'Yes' : 'No';
 
-export function ResumeContextDiagnostics({ document, source, selection, enabled, generation }: {
+export function ResumeContextDiagnostics({ document, source, selection, enabled, generation, current, capture, setCapture, busy,
+  reviewedByField, restoredReview }: {
   document?: ApplicantDocument;
   source?: keyof typeof sourceLabels;
   selection?: ApplicationResume;
   enabled: boolean;
   generation?: GenerationSession;
+  current: boolean;
+  capture: boolean;
+  setCapture: (value: boolean) => void;
+  busy: boolean;
+  reviewedByField: ReadonlyMap<string, OperationResult>;
+  restoredReview: ReadonlySet<string>;
 }) {
+  const [preview, setPreview] = useState(false);
   const extraction = document?.extraction;
-  const text = extraction?.correctedText ?? extraction?.originalText;
-  const requests = Object.values(generation?.requestEvidence ?? {});
-  const analysis = generation?.resumeAnalysis;
-  const resumeSource = source ?? selection?.source;
-  const yesNo = (value: boolean) => value ? 'Yes' : 'No';
+  const resumeSource = generation?.request.resume?.source ?? source ?? selection?.source;
+  const prompt = generation?.captureDiagnostics ? generation.lastPrompt : undefined;
   const rows = {
-    'Selected filename': document?.filename ?? selection?.filename ?? '—',
-    'Resume ID': document?.id ?? selection?.documentId ?? '—',
+    'Resume filename': generation?.request.resume?.filename ?? document?.filename ?? selection?.filename ?? '—',
     'Resume source': resumeSource ? sourceLabels[resumeSource] : '—',
-    'Resume revision': selection?.revision ?? document?.updatedAt ?? '—',
-    'Resume context permission': enabled ? 'Enabled' : 'Disabled',
+    'Resume context enabled': yesNo(enabled),
     'Resume parsing status': selection?.status ?? extraction?.status ?? '—',
-    'Extracted text length': text?.length ?? 0,
-    'Extracted pages': extraction?.pageCount ?? '—',
-    'Employment records': analysis?.employment ?? '—',
-    'Extracted projects': analysis?.projects ?? '—',
-    'Extracted achievements': analysis?.achievements ?? '—',
-    'Extracted measurable results': analysis?.measurements ?? '—',
-    'Resume context included in Ollama request': yesNo(requests.some(({ resumeIncluded }) => resumeIncluded)),
-    'Job description included': yesNo(requests.some(({ jobDescriptionIncluded }) => jobDescriptionIncluded)),
-    'Context truncation detected': yesNo(requests.some(({ contextLimited }) => contextLimited) ||
-      Boolean(extraction?.warnings.some((warning) => /size limit|first \d+ pages/i.test(warning)))),
+    'Extracted resume characters': generation?.request.resume?.extractedCharacters ?? (extraction?.correctedText ?? extraction?.originalText)?.length ?? 0,
+    ...(generation && {
+      Run: current ? 'Current application context' : 'Previous run',
+      'Run started': generation.createdAt,
+      'Generation request ID': generation.request.requestId,
+      'Answer pipeline revision': generation.request.pipelineRevision ?? 'Earlier build',
+      'Ollama model': generation.request.preferences.model,
+    }),
   };
   return <details className="text-xs" aria-label="Resume Context Diagnostics">
     <summary className="cursor-pointer font-medium">Resume Context Diagnostics</summary>
+    <label className="mt-2 flex items-center gap-2">
+      <input type="checkbox" checked={capture} disabled={busy} onChange={(event) => setCapture(event.currentTarget.checked)} />
+      Capture detailed Ollama diagnostics
+    </label>
+    <p className="mt-1 text-slate-600">Keeps the résumé and job context sent to Ollama, along with its responses, for the next run in this browser session.</p>
     <dl className="mt-2 grid grid-cols-[1fr_minmax(4rem,1fr)] gap-x-2 gap-y-1">
       {Object.entries(rows).map(([label, value]) => <div key={label} className="contents"><dt>{label}</dt><dd className="wrap-anywhere">{value}</dd></div>)}
     </dl>
-    {analysis && <p className="mt-1">{analysis.chunks} analysis chunks{analysis.cached ? ' · Cached' : ''}
-      {analysis.incomplete ? ' · Analysis incomplete, searched extracted passages' : ''}</p>}
-    {text && <details className="mt-2"><summary className="cursor-pointer">Preview extracted resume text</summary>
-      <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere">{text}</pre>
-    </details>}
-    {generation?.lastPrompt && <details className="mt-2">
+    {generation?.request.questions.map((question) => <QuestionDiagnostics key={question.id} question={question}
+      generation={generation} reviewed={reviewedByField.get(question.fieldId)} restoredReview={restoredReview.has(question.fieldId)} />)}
+    {prompt && <details className="mt-2" onToggle={(event) => setPreview(event.currentTarget.open)}>
       <summary className="cursor-pointer">Preview last Ollama prompt</summary>
-      {generation.lastPrompt.map(({ role, content }) => <div key={role} className="my-1">
+      {preview && prompt.map(({ role, content }) => <div key={role} className="my-1">
         <p className="font-medium capitalize">{role}</p>
         <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere">{content}</pre>
       </div>)}
     </details>}
-    {generation?.request.questions.map(({ id, originalQuestion }) => {
-      const evidence = generation.requestEvidence?.[id];
-      if (!evidence) return null;
-      const answer = generation.answers.find(({ questionId }) => questionId === id);
-      return <details className="mt-2" key={id}><summary className="cursor-pointer">{originalQuestion}</summary>
-        <p>{evidence.secondPass ? 'Second pass' : 'First pass'} · {evidence.contextTokens} context tokens · {evidence.outputTokens} output tokens
-          {evidence.promptTokens !== undefined ? ` · ${evidence.promptTokens} prompt tokens` : ''}</p>
-        {answer && answer.status !== 'ready' && <p>{answer.missingInformation.join(' ')}</p>}
-        {!evidence.passages.length && <p>No applicant evidence sent for this question.</p>}
-        {evidence.passages.map(({ id: passageId, text: passage }) =>
-          <pre className="my-1 border-l pl-2 whitespace-pre-wrap wrap-anywhere" key={passageId}>{passageId} {passage}</pre>)}
-      </details>;
-    })}
   </details>;
+}
+
+function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helperText, instructions }, generation, reviewed, restoredReview }: {
+  question: GenerationSession['request']['questions'][number];
+  generation: GenerationSession;
+  reviewed?: OperationResult;
+  restoredReview: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const request = generation.requestEvidence?.[id];
+  const answer = generation.answers.find(({ questionId }) => questionId === id);
+  const issues = generation.issues.filter(({ questionId }) => questionId === id);
+  const issue = issues.find(({ code }) => code === 'execution-failed') ?? issues[0];
+  const execution = reviewed ?? generation.execution?.results.find((field) => field.fieldId === fieldId);
+  const attempts = generation.captureDiagnostics ? generation.draftAttempts?.[id] ?? [] : [];
+  const restored = reviewed ? restoredReview : execution && generation.execution?.restorations.some(({ id, status }) => id === execution.id && status === 'RESTORED');
+  const resolution = reviewed && !restored ?
+    reviewed.verification !== 'verified' || !['FILLED', 'ALREADY_CORRECT'].includes(reviewed.status) ? 'FILL_ERROR' :
+      answer?.status === 'partial_evidence' ? 'PARTIAL_EVIDENCE' : 'READY' : generationQuestionStatus(generation, id);
+  const details = {
+    'Question ID': id,
+    'Request sent to Ollama': generation.questionAttempts?.[id]?.sent === true ? 'Yes' : 'No',
+    'Resume context included': request ? yesNo(request.resumeIncluded) : '—',
+    'Complete resume included': request ? yesNo(request.completeResume) : '—',
+    'Resume characters sent': request?.resumeCharacters ?? '—',
+    'Job description included': request ? yesNo(request.jobDescriptionIncluded) : '—',
+    'Context truncation': request ? yesNo(request.contextLimited || Boolean(generation.request.resume?.extractionLimited)) : '—',
+    'Ollama context window': request?.contextTokens ?? '—',
+    'Ollama prompt tokens': request?.promptTokens ?? '—',
+    'Ollama response status': request?.responseStatus ?? 'No response',
+    'Answer resolution': resolution ? statusLabels[resolution] : issue?.code === 'stale-scope' ? 'Skipped' :
+      generation.status === 'cancelled' ? 'Cancelled' : 'Pending',
+    ...(issue && { 'Generation note': issue.message }),
+    'Field execution result': restored ? 'Undone' : execution ? [execution.status, execution.verification].filter(Boolean).join(' · ') :
+      answer?.status === 'partial_evidence' ? 'Draft for review' : 'No write',
+    ...(execution && !restored && execution.status !== 'FILLED' && { 'Field execution detail': statusText[execution.status] }),
+  };
+  return <details className="mt-2" data-answer-status={resolution} onToggle={(event) => setOpen(event.currentTarget.open)}><summary className="cursor-pointer">{originalQuestion}</summary>
+    <dl className="mt-1 grid grid-cols-[1fr_minmax(4rem,1fr)] gap-x-2 gap-y-1">
+      {Object.entries(details).map(([label, value]) => <div key={label} className="contents">
+        <dt>{label}</dt><dd className="wrap-anywhere">{value}</dd>
+      </div>)}
+    </dl>
+    {open && <>
+      {helperText && <DiagnosticText label="Question help text" value={helperText} />}
+      {instructions && <DiagnosticText label="Question instructions" value={instructions} />}
+      {attempts.map((attempt, index) => <details className="mt-2" key={index}>
+        <summary className="cursor-pointer">{index === 0 ? 'First Ollama response' : 'Corrected Ollama response'}</summary>
+        {attempt.requestId && <p className="my-1 wrap-anywhere"><strong>Ollama request ID</strong> {attempt.requestId}</p>}
+        {attempt.contextTokens && <p>Prompt tokens {attempt.promptTokens ?? '—'} of {attempt.contextTokens}</p>}
+        <DiagnosticText label="Résumé context sent to Ollama" value={attempt.resumeContext?.map(({ id, text }) => `[${id}] ${text}`).join('\n\n')} />
+        <DiagnosticText label="Job context sent to Ollama" value={attempt.jobContext && JSON.stringify(attempt.jobContext, null, 2)} />
+        <p className="font-medium">Raw Ollama response</p>
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere">{attempt.rawResponse ?? 'No response'}</pre>
+        <DiagnosticText label={index === 0 ? 'Parsed answer' : 'Parsed corrected answer'} value={attempt.parsedAnswer} />
+        <p><strong>Validation</strong> {attempt.issue?.message ?? attempt.validation ?? 'Pending'}</p>
+        {attempt.issue?.claims?.map(({ claim, reason }, index) => <p key={index} className="mt-1 wrap-anywhere">{claim} {reason}</p>)}
+        {index > 0 && attempt.validatedAnswer?.answer && <DiagnosticText label="Validated corrected answer" value={attempt.validatedAnswer.answer} />}
+      </details>)}
+      {answer?.answer && <p className="mt-2 whitespace-pre-wrap wrap-anywhere"><strong>Final answer</strong>{'\n'}{answer.answer}</p>}
+      {answer && answer.status !== 'ready' && <p className="mt-1"><strong>Missing information</strong> {answer.missingInformation.join(' ')}</p>}
+    </>}
+  </details>;
+}
+
+function DiagnosticText({ label, value }: { label: string; value?: string }) {
+  return <div className="my-1"><p className="font-medium">{label}</p>
+    <pre className="max-h-48 overflow-auto whitespace-pre-wrap wrap-anywhere">{value || 'None'}</pre>
+  </div>;
 }

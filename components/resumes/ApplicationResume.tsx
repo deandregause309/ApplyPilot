@@ -3,6 +3,7 @@ import { prepareDocument } from '../../core/documents/DocumentService';
 import { profileResumeReview, resolveApplicationResume } from '../../core/documents/ApplicationResumeContext';
 import { readApplicationResumes, updateTabResumes, watchApplicationResumes, type ApplicationResumes } from '../../lib/storage/application-resumes';
 import { saveDocumentPreferences } from '../../lib/storage/documents';
+import { saveGenerationPreferences } from '../../lib/storage/ai';
 import type { ApplicationResumeScope, ApplicationResume as Resume } from '../../models/application-resume';
 import type { ApplicantProfile } from '../../models/profile';
 import { inputClass } from '../profiles/controls';
@@ -47,12 +48,14 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
     observed.status === 'extracting' ? 'Extracting resume text…' :
     observed.status === 'ready' ? 'Text extracted.' : 'Resume detected.';
   const aiStatus = includeResume === undefined ? 'Checking AI settings…' :
-    includeResume !== true || !documents.preferences.resumeContext ? 'Resume context is off.' :
+    !resolved.enabled ? 'Resume context is off.' :
     resolved.choice?.source === 'ATTACHED' ? 'AI context ready · Using attached resume' :
     resolved.choice?.source === 'SELECTED' ? 'AI context ready · Using selected resume' :
     resolved.choice?.source === 'ACTIVE' ? 'AI context ready · Using active resume' :
     resolved.choice?.source === 'MASTER' ? 'AI context ready · Using master resume' :
     resolved.blocked ? 'Experience answers require readable resume text. Select a resume below.' : 'No resume selected for AI.';
+  const selectedFilename = fallback?.source === 'SELECTED' ? fallback.filename : undefined;
+  const available = resolved.available?.source === 'ATTACHED' ? undefined : resolved.available;
   const options = documents.snapshot.documents.filter(({ profileId, category }) => profileId === profile.id && category === 'RESUME');
   const review = resolved.context?.tailored ? profileResumeReview(resolved.resume, profile) : undefined;
 
@@ -68,8 +71,9 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
   }
   async function select(file: File) {
     const pending: Resume = { scope, source: 'SELECTED', revision: crypto.randomUUID(), status: 'extracting',
-      capturedAt: Date.now(), filename: file.name, size: file.size, mime: file.type };
+      capturedAt: Date.now(), filename: file.name, size: file.size, mime: file.type, useForAI: true };
     await setFallback(pending);
+    if (includeResume !== true) await saveGenerationPreferences({ includeResume: true });
     let next: Resume;
     try {
       const { metadata } = await prepareDocument(file, profile.id, 'RESUME', documents.preferences.maxMiB, () => {});
@@ -85,10 +89,9 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
     <legend className="px-1 text-sm font-medium">AI context</legend>
     {observed?.filename && <p className="font-medium wrap-anywhere">{observed.filename} · Detected from application</p>}
     {status && <p role="status">{observed?.replaced ? 'Resume replaced. ' : ''}{status} {observed?.message}</p>}
-    {resolved.available?.source !== 'ATTACHED' && (resolved.available?.document ?? resolved.active) &&
-      <p className="font-medium wrap-anywhere">{(resolved.available?.document ?? resolved.active)?.filename} · {
-        resolved.available?.source === 'SELECTED' ? 'Selected for this application' : resolved.available?.source === 'MASTER' ? 'Master fallback' : 'Active resume'} · {
-        resolved.available ? 'Text extracted' : 'Text unavailable'}</p>}
+    {(available || selectedFilename) && <p className="font-medium wrap-anywhere">{available?.document?.filename ?? selectedFilename} · {
+      selectedFilename ? 'Selected for this application' : available?.source === 'MASTER' ? 'Master fallback' : 'Active resume'} · {
+      available ? 'Text extracted' : fallback?.status === 'extracting' ? 'Extracting text' : 'Text unavailable'}</p>}
     <p role="status">{aiStatus}</p>
     <p role="status">Job description {jobDescription ? 'available' : resumes.jobDescription ? 'added manually' : 'unavailable'}. {
       (jobDescription || resumes.jobDescription) && (includeJob ? 'Enabled for AI.' : 'Job description sharing is off.')}</p>
@@ -109,9 +112,14 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
     </details>}
     {review && <p role="status">{review} Review the difference before using generated answers.</p>}
     <label className="flex items-center gap-2">
-      <input type="checkbox" checked={documents.preferences.resumeContext} onChange={(event) => {
+      <input type="checkbox" checked={resolved.enabled} onChange={(event) => {
         const resumeContext = event.currentTarget.checked;
-        void run(async () => { await saveDocumentPreferences({ resumeContext }); if (resumeContext) rescan(); });
+        void run(async () => {
+          if (fallback?.source === 'SELECTED') await setFallback({ ...fallback, useForAI: resumeContext, revision: crypto.randomUUID() });
+          else await saveDocumentPreferences({ resumeContext });
+          if (resumeContext && includeResume !== true) await saveGenerationPreferences({ includeResume: true });
+          if (resumeContext) rescan();
+        });
       }} /> Use resume text for AI
     </label>
     <label className="flex items-center gap-2">
@@ -121,7 +129,9 @@ export function ApplicationResume({ profile, scope, documents, resumes, includeR
       }} /> Automatically use resumes uploaded on application websites
     </label>
     <details>
-      <summary className="cursor-pointer font-medium">Select resume fallback</summary>
+      <summary className="cursor-pointer font-medium">Select resume for AI</summary>
+      <p className="mt-2">Choosing a file lets local Ollama use its extracted text for this application.
+        {includeResume === false && ' This also turns on resume sharing in Local AI settings.'}</p>
       <label className="mt-2 block">Select this job’s resume
         <input aria-label="Select this job’s resume" type="file" className={inputClass} accept=".pdf,.docx,.txt" onChange={(event) => {
           const file = event.currentTarget.files?.[0];

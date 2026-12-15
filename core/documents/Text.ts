@@ -12,16 +12,20 @@ const headings: Record<string, DocumentSection> = {
 export function normalizeDocumentText(text: string) {
   return text.replace(/\r\n?/g, '\n').replace(/\0/g, '').replace(/[ \t]+$/gm, '').replace(/\n{4,}/g, '\n\n\n').trim();
 }
-export function documentSections(text: string) {
+export function documentHeading(line: string) {
+  const key = line.trim().replace(/:$/, '').toLowerCase();
+  return Object.hasOwn(headings, key) ? headings[key] : undefined;
+}
+export function documentSections(text: string, keepHeadings = false) {
   const sections: { title: DocumentSection; text: string }[] = [];
   let title: DocumentSection = 'Other';
   let lines: string[] = [];
   for (const line of normalizeDocumentText(text).split('\n')) {
-    const heading = headings[line.trim().replace(/:$/, '').toLowerCase()];
-    if (heading && Object.hasOwn(headings, line.trim().replace(/:$/, '').toLowerCase())) {
+    const heading = documentHeading(line);
+    if (heading) {
       if (lines.some((part) => part.trim())) sections.push({ title, text: lines.join('\n').trim() });
       title = heading;
-      lines = [];
+      lines = keepHeadings ? [line] : [];
     } else lines.push(line);
   }
   if (lines.some((part) => part.trim())) sections.push({ title, text: lines.join('\n').trim() });

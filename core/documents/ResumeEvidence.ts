@@ -1,4 +1,4 @@
-import { resumeRelevance, type ResumeSection } from './ResumeContext';
+import { employmentPassages, resumeRelevance, resumeRoleHeading, type ResumeSection } from './ResumeContext';
 import { technology } from '../classification/SavedAnswerContext';
 
 const concepts = {
@@ -32,12 +32,17 @@ export function indexResumeEvidence(sections: readonly ResumeSection[]): ResumeP
   for (const { document, section, text } of sections) {
     if (document !== 'Resume') continue;
     let role: string | undefined;
-    for (const paragraph of text.split(/\n\s*\n/)) {
+    const paragraphs = section === 'Work experience' ? employmentPassages(text) : text.split(/\n\s*\n/);
+    for (const paragraph of paragraphs) {
       const lines = paragraph.trim().split('\n');
       const heading = lines[0];
-      const hasRoleHeading = section === 'Work experience' && heading && heading.length < 160 && roleDates.test(heading) &&
+      const hasRoleHeading = section === 'Work experience' && heading && heading.length < 160 &&
+        (roleDates.test(heading) || resumeRoleHeading.test(heading)) &&
         !/[.!?]$/.test(heading) && !/^\s*[-•*]/.test(heading);
-      if (hasRoleHeading) role = lines.shift();
+      if (hasRoleHeading) {
+        role = lines.shift();
+        if (lines[0] && roleDates.test(lines[0].split('|')[0]!.trim())) role += '\n' + lines.shift();
+      }
       else if (heading && heading.length < 120 && !/^\s*[-•▪*]\s+|[.!?]$/.test(heading) &&
         (/\b(?:at|@)\b.*\b(?:engineer|analyst|developer|manager|lead|consultant)\b/i.test(heading) ||
           /^(?:[\w&.'-]+ ){0,5}(?:engineer|analyst|developer|manager|lead|consultant)(?:\s|$)/i.test(heading))) role = undefined;
@@ -57,11 +62,13 @@ export function indexResumeEvidence(sections: readonly ResumeSection[]): ResumeP
         for (const chunk of chunks) {
           const passage = [role, chunk.trim()].filter(Boolean).join('\n');
           if (!passage) continue;
-          const dates = role?.match(roleDates)?.[1];
+          const dates = role?.split(/\n|\|/g).map((line) => line.trim().match(roleDates)?.[1]).find(Boolean);
           const identity = role?.match(/^(.+?)\s+(?:at|@)\s+(.+?)(?:\s+\(|\s+\||$)/i);
+          const headingParts = role && resumeRoleHeading.test(role) ? role.split('\n', 1)[0]?.split('|', 2).map((part) => part.trim()) : undefined;
           const technologies = [...new Set([...passage.toLowerCase().matchAll(technology)].map(([name]) => name))];
           passages.push({ id: `R${passages.length + 1}`, section, text: passage, concepts: tags(passage),
-            ...(role && dates ? { employment: { description: role, dates, ...(identity ? { title: identity[1], employer: identity[2] } : {}) } } : {}),
+            ...(role && dates ? { employment: { description: role, dates,
+              ...(identity ? { title: identity[1], employer: identity[2] } : headingParts ? { employer: headingParts[0], title: headingParts[1] } : {}) } } : {}),
             ...(technologies.length ? { technologies } : {}),
           });
         }

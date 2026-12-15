@@ -8,6 +8,8 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   const definition = 'What is a registered agent and why is it important?';
   const reactQuestion = 'What is a database view?';
   const project = 'Describe a professional project you delivered.';
+  const partialProject = 'Describe a professional project you delivered and who used it.';
+  const projectGap = 'Identify who used the reporting dashboard.';
   const projectEvidence = 'I delivered an internal reporting dashboard.';
   const responses = new Map([
     [definition, 'Receives official notices.'],
@@ -15,6 +17,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     ['What is an index?', 'First sentence. Second sentence.'],
     ['What is a transaction?', 'An atomic unit of work.'],
     [project, projectEvidence],
+    [partialProject, projectEvidence],
   ]);
   const requests = [];
   let mode = 'hold';
@@ -39,7 +42,8 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     const request = { body, input, origin: incoming.headers.origin, send: () => outgoing.end(JSON.stringify({
       done: true, message: { content: JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
         answers: input.questions.toReversed().map(({ question, questionId }) => responses.has(question) ?
-          { questionId, status: 'ready', answer: responses.get(question), ...(question === project && {
+          { questionId, status: question === partialProject ? 'partial_evidence' : 'ready', answer: responses.get(question),
+            ...(question === partialProject && { missingInformation: [projectGap] }), ...((question === project || question === partialProject) && {
             evidence: [input.applicantSources.find(({ text }) => text === projectEvidence)?.id],
           }) } :
           { questionId, status: 'needs_information', answer: '', missingInformation: ['Provide documented applicant experience.'] }),
@@ -48,6 +52,10 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     requests.push(request);
     if (mode === 'fail') outgoing.writeHead(500).end('{}');
     if (mode === 'reply') request.send();
+    if (mode === 'isolated-failure') {
+      if (input.questions[0]?.question === definition) outgoing.end(JSON.stringify({ done: true, message: { content: 'Malformed model output' } }));
+      else request.send();
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -124,8 +132,11 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await send('Page.bringToFront', {}, host);
     await send('Page.navigate', { url: panelUrl }, panel);
     const reviewed = await status('review-required');
+    assert.equal(reviewed.captureDiagnostics ?? false, false);
+    assert.equal(reviewed.draftAttempts, undefined);
+    assert.equal(reviewed.lastPrompt, undefined);
     assert.deepEqual(requests.flatMap(({ input }) => input.questions.map(({ question }) => question)).sort(),
-      [definition, reactQuestion, 'Describe a past project.', 'Describe a past project.', 'What is an index?', 'What is an index?',
+      [definition, reactQuestion, 'Describe a past project.', 'What is an index?', 'What is an index?',
         'What is a transaction?'].sort());
     assert.equal(reviewed.execution.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified').length, 2);
     assert.ok(reviewed.answers.some(({ status }) => status === 'needs_information'));
@@ -158,6 +169,35 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await click('Autofill application');
     await status('completed');
     assert.equal(await page('document.querySelector("#agent").value'), responses.get(definition));
+
+    await fixture('codex-background');
+    await page(`(() => {
+      const form = document.querySelector('form');
+      form.dataset.submissions = '0';
+      form.addEventListener('submit', event => {
+        form.dataset.submissions = String(Number(form.dataset.submissions) + 1);
+        event.preventDefault();
+      });
+      form.insertAdjacentHTML('beforeend',
+        '<label>What is a database view?<textarea id="refused-draft" required></textarea></label>' +
+        '<label>What is a transaction?<textarea id="remaining-draft" required></textarea></label>');
+      const refused = document.getElementById('refused-draft');
+      refused.addEventListener('input', () => { refused.value = ''; });
+    })()`);
+    await click('Scan Page');
+    mode = 'isolated-failure';
+    await click('Autofill application');
+    const mixed = await status('failed');
+    const generationFailed = mixed.request.questions.find(({ originalQuestion }) => originalQuestion === definition);
+    const fillFailed = mixed.request.questions.find(({ originalQuestion }) => originalQuestion === reactQuestion);
+    assert.equal(mixed.questionsProcessed, 3);
+    assert.ok(mixed.issues.some(({ code, questionId }) => questionId === generationFailed.id && ['generation-failed', 'invalid-response'].includes(code)));
+    assert.ok(mixed.issues.some(({ code, questionId }) => questionId === fillFailed.id && code === 'execution-failed'));
+    assert.deepEqual(await page(`['#agent', '#refused-draft', '#remaining-draft'].map(id => document.querySelector(id).value)`),
+      ['', '', responses.get('What is a transaction?')]);
+    await click('Undo Autofill');
+    await eventually('verified answer restored after the other questions failed', () => page('document.querySelector("#remaining-draft").value === ""'));
+    assert.equal(await submitted(), '0');
 
     mode = 'hold';
     await start();
@@ -222,6 +262,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       document.querySelector('form').insertAdjacentHTML('beforeend',
         '<label>' + ${JSON.stringify(reactQuestion)} + '<textarea id="optional-definition"></textarea></label>' +
         '<label>' + ${JSON.stringify(project)} + '<textarea id="optional-project"></textarea></label>' +
+        '<label>' + ${JSON.stringify(partialProject)} + '<textarea id="optional-partial"></textarea></label>' +
         '<label>' + ${JSON.stringify(experience)} + '<textarea id="optional-experience"></textarea></label>');
       for (const input of document.querySelectorAll('input')) input.value = 'Already populated';
     })()`);
@@ -236,13 +277,13 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       select.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
     })()`));
-    await eventually('only optional questions enable autofill', async () => await pending(4) &&
+    await eventually('only optional questions enable autofill', async () => await pending(5) &&
       ui('!document.querySelector(\'button[aria-label="Autofill application"]\').disabled'));
     const beforeOptional = requests.length;
     await click('Autofill application');
     const optionalRun = await status('review-required');
     const optionalRequests = requests.slice(beforeOptional);
-    assert.deepEqual(optionalRequests.map(({ input }) => input.questions.length).sort(), [1, 1, 1, 2]);
+    assert.ok(optionalRequests.every(({ input }) => input.questions.length === 1));
     for (const prompt of [project, experience]) {
       assert.ok(optionalRequests.some(({ input }) => input.questions.length === 1 && input.questions[0].question === prompt));
     }
@@ -250,13 +291,88 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.ok(optionalRun.request.questions.some(({ originalQuestion }) => originalQuestion === experience));
     assert.equal(await page('document.querySelector("#optional-definition").value'), responses.get(reactQuestion));
     assert.equal(await page('document.querySelector("#optional-project").value'), projectEvidence);
+    assert.equal(await page('document.querySelector("#optional-partial").value'), '');
     assert.equal(await page('document.querySelector("#optional-experience").value'), '');
     assert.equal(await page('document.querySelector("#agent").value'), 'Existing required answer');
     await eventually('only unresolved optional questions appear in Needs attention', () => ui(`(() => {
       const attention = document.querySelector('details[aria-label="Needs attention"]');
       return attention?.textContent.includes('Go/Golang') && attention.textContent.includes('Add verified experience using the requested technology.') &&
+        attention.textContent.includes(${JSON.stringify(projectGap)}) &&
         !attention.textContent.includes(${JSON.stringify(reactQuestion)}) && !attention.textContent.includes(${JSON.stringify(definition)});
     })()`));
+    const regeneratedStart = requests.length;
+    await click('Regenerate AI answers');
+    await eventually('explicit regenerate starts a new request', async () => {
+      const run = await getRun();
+      return run?.request.requestId !== optionalRun.request.requestId && run;
+    });
+    const regenerated = await status('review-required');
+    assert.ok(requests.slice(regeneratedStart).some(({ input }) => input.questions[0].question === partialProject));
+
+    // An in-flight request and an untouched partial can both survive a worker reload in session storage.
+    const partialId = regenerated.request.questions.find(({ originalQuestion }) => originalQuestion === partialProject).id;
+    const legacyNote = 'Legacy word-only evidence rejection';
+    const staleStart = requests.length;
+    assert.ok(await ui(`(async () => {
+      const cache = await chrome.storage.session.get(null);
+      const sessionKey = Object.keys(cache).find(key => cache[key]?.request?.requestId === ${JSON.stringify(regenerated.request.requestId)});
+      if (!sessionKey) return false;
+      const draftKey = 'application.answer-drafts.' + sessionKey.slice('application.ai-session.'.length);
+      const draft = cache[draftKey]?.drafts?.[${JSON.stringify(partialId)}];
+      if (!draft) return false;
+      delete cache[sessionKey].request.pipelineRevision;
+      Object.assign(cache[sessionKey], { status: 'prompt-ready', error: ${JSON.stringify(legacyNote)} });
+      delete draft.override.proposal.pipelineRevision;
+      draft.override.proposal.id = crypto.randomUUID();
+      await chrome.storage.session.set({ [sessionKey]: cache[sessionKey], [draftKey]: cache[draftKey] });
+      return true;
+    })()`));
+    await status('cancelled');
+    assert.equal(requests.length, staleStart);
+    await eventually('prior errors do not appear as current answers', () => ui(`!document.body.textContent.includes(${JSON.stringify(legacyNote)})`));
+
+    await click('Autofill application');
+    await eventually('old partial starts a fresh request on Autofill', async () => {
+      const run = await getRun();
+      return run?.request.requestId !== regenerated.request.requestId && run;
+    });
+    const refreshed = await status('review-required');
+    assert.ok(refreshed.request.pipelineRevision);
+    const refreshedQuestions = requests.slice(staleStart).map(({ input }) => input.questions[0].question);
+    assert.ok(refreshedQuestions.includes(partialProject));
+    assert.ok(!refreshedQuestions.includes(project));
+    assert.equal(await page('document.querySelector("#optional-project").value'), projectEvidence);
+
+    const edited = projectEvidence.replace(/\.$/, '');
+    await eventually('open and edit the supported partial draft', () => ui(`(() => {
+      const attention = document.querySelector('details[aria-label="Needs attention"]');
+      const edit = [...attention.querySelectorAll('button')].find(button => button.textContent === 'Edit partial draft');
+      if (!edit || edit.disabled) return false;
+      if (!attention.open) attention.open = true;
+      if (!edit.closest('details').open) edit.closest('details').open = true;
+      const editor = edit.closest('details').parentElement.parentElement.querySelector('article textarea');
+      if (!editor?.closest('details').open) { edit.click(); return false; }
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setValue.call(editor, ${JSON.stringify(edited)});
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`));
+    const reviewButton = (label) => ui(`(() => {
+      const editor = [...document.querySelectorAll('details[open]')].find(details =>
+        details.querySelector('summary')?.textContent === 'View question and edit answer' &&
+        details.querySelector('textarea')?.value === ${JSON.stringify(edited)});
+      const button = [...editor?.querySelectorAll('button') ?? []].find(item => item.textContent === ${JSON.stringify(label)} && !item.disabled);
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    await eventually('approve partial draft without supplying extra facts', () => reviewButton('Approve answer'));
+    await eventually('fill approved partial draft', () => reviewButton('Fill this field'));
+    await eventually('edited partial draft verified in the corresponding textarea', () => page(`
+      document.querySelector('#optional-partial').value === ${JSON.stringify(edited)}`));
+    await click('Undo Autofill');
+    await eventually('undo the reviewed draft and keep the preceding automatic fill', () => page(`
+      document.querySelector('#optional-partial').value === '' && document.querySelector('#optional-project').value === ${JSON.stringify(projectEvidence)}`));
     await click('Undo Autofill');
     await eventually('optional answer restored without touching the existing required answer', () => page(`
       document.querySelector('#optional-definition').value === '' && document.querySelector('#optional-project').value === '' &&

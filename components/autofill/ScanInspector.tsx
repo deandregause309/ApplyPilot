@@ -55,6 +55,10 @@ function newVisibleFields(scan: ScanResult | null | undefined, baseline: Readonl
     visible && (!baseline.has(id) || required && baseline.get(id) === false)) ?? [];
 }
 
+function canUndo(session: ExecutionSession | null | undefined) {
+  return Boolean(session?.results.some(({ id, undo }) => undo && !session.restorations.some((item) => item.id === id)));
+}
+
 export function ScanInspector({ refreshConnection, profile, analysis, profileControl, documents, confirm, openHistory, openAISettings }: {
   refreshConnection: () => void; profile: ApplicantProfile | null; analysis: AnalysisStorageState; profileControl: ReactNode;
   documents: DocumentsState; confirm: Confirm; openHistory: (id?: string) => void;
@@ -108,9 +112,9 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const profileExecution = priorExecution && (!localSession || priorExecution.startedAt >= localSession.startedAt) ? priorExecution : localSession;
   const currentSession = backgroundExecution && (!profileExecution || backgroundExecution.startedAt >= profileExecution.startedAt) ?
     backgroundExecution : profileExecution;
-  const generationOwnsUndo = Boolean(generation && currentSession && (currentSession === backgroundExecution || currentSession === priorExecution));
-  const priorUndo = generationOwnsUndo && Boolean(priorExecution?.results.some(({ id, undo }) =>
-    undo && !priorExecution.restorations.some((item) => item.id === id)));
+  const generationUndo = canUndo(backgroundExecution) || canUndo(priorExecution);
+  const generationOwnsUndo = generationUndo && (currentSession !== localSession || !canUndo(localSession));
+  const priorUndo = canUndo(currentSession) || generationUndo;
   const recovery = executionRecovery(currentSession?.issue ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
   const executing = busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;

@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, writingLanguages, writingLengths, writingStyles,
+import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, ollamaPipelineRevision, writingLanguages, writingLengths, writingStyles,
   type GenerationPreferences } from '../../models/ai';
 import type { GenerationSession } from '../../core/ai/GenerationSession';
 
@@ -108,6 +108,7 @@ export async function saveGenerationSession(next: GenerationSession, expectedReq
     }
     if (!expectedRequestId && current?.request.requestId !== next.request.requestId &&
       current?.request.preferences.provider === 'OLLAMA_LOCAL' &&
+      current.request.pipelineRevision === ollamaPipelineRevision &&
       ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(current.status)) {
       throw new Error('An AI request is already in progress. Wait for it or cancel it before retrying.');
     }

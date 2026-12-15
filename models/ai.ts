@@ -10,6 +10,8 @@ export const writingStyles = ['direct', 'conversational', 'formal'] as const;
 export const writingLengths = ['brief', 'moderate', 'detailed'] as const;
 export const defaultOllamaEndpoint = 'http://localhost:11434';
 export const defaultOllamaModel = 'qwen2.5:7b';
+// Independently version automatically generated drafts when the local pipeline changes.
+export const ollamaPipelineRevision = 1;
 export const textareaAutofillModes = { REQUIRED_ONLY: 'Required only', ALL_TEXTAREAS: 'All textareas' } as const;
 export type TextareaAutofillMode = keyof typeof textareaAutofillModes;
 export const ollamaOrigins = ['http://localhost/*', 'http://127.0.0.1/*'];

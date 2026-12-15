@@ -2,7 +2,7 @@ import type { ApplicantProfile } from '../../models/profile';
 import type { ContextPreferences } from '../../models/ai';
 import { restrictedQuestion } from '../classification/AliasRegistry';
 import { normalizeText } from '../classification/TextNormalizer';
-import { buildResumeContext, readableResumeSections, resumeExcerpt, resumeRelevance, type ResumeContextSource } from '../documents/ResumeContext';
+import { buildResumeContext, employmentPassages, readableResumeSections, type ResumeContextSource, type ResumeSection } from '../documents/ResumeContext';
 import { indexResumeEvidence, selectResumeEvidence, type ResumePassage } from '../documents/ResumeEvidence';
 import type { DocumentSection } from '../documents/Text';
 import { professionalUrlWarning } from '../classification/ProfessionalUrl';
@@ -25,14 +25,10 @@ function professionalTextFilter({ personal }: ApplicantProfile) {
   };
 }
 
-export function resumeAnalysisSections(profile: ApplicantProfile, documents: ResumeContextSource) {
-  return readableResumeSections(documents, [], professionalTextFilter(profile), [], false);
-}
-
 export function buildApplicantContext(profile: ApplicantProfile,
   preferences: ContextPreferences, applicantNotes: string, documents?: ResumeContextSource, excluded: readonly DocumentSection[] = [],
   references: readonly { questionId: string; answer: string }[] = [], questions = '',
-  grounding?: { questions: readonly { id: string; text: string }[]; job: string }) {
+  grounding?: { questions: readonly { id: string; text: string }[]; job: string; jobPayload: unknown }) {
   const { professional, workExperience, education, skills } = profile;
   // A tailored CV supplies the professional record. Profile links can supplement it without merging histories.
   const useProfileHistory = !documents?.tailored && !documents?.blocked;
@@ -67,16 +63,42 @@ export function buildApplicantContext(profile: ApplicantProfile,
     ...base.education?.flatMap(({ school, description, fieldOfStudy }) => [school, description, fieldOfStudy]) ?? [],
     ...base.technicalSkills ?? [], ...base.certifications ?? [], ...base.savedAnswers?.map(({ answer }) => answer) ?? []];
   if (!documents?.documents.length) return { ...base, documentContext: undefined, resumeEvidence: undefined };
-  const sections = readableResumeSections(documents, knownFacts, safe, excluded);
-  const index = documents.tailored && grounding ? indexResumeEvidence(sections) : undefined;
-  const resumeEvidence: Record<string, ResumePassage[]> | undefined = index && grounding ? Object.fromEntries(grounding.questions.map(({ id, text }) =>
-    [id, selectResumeEvidence(index, text, grounding.job, Math.min(documents.limit, 4800 - (base.additionalFacts?.length ?? 0)))])) : undefined;
-  return { ...base, documentContext: buildResumeContext(documents, knownFacts, safe, excluded, questions, sections), resumeEvidence };
+  const sections = readableResumeSections(documents, knownFacts, safe, excluded, !documents.tailored);
+  if (!documents.tailored) return { ...base,
+    documentContext: buildResumeContext(documents, knownFacts, safe, excluded, questions, sections), resumeEvidence: undefined };
+  const size = (value: string) => new TextEncoder().encode(value).length;
+  // Reserve space for the chat instructions, output and one factual correction using the same sources.
+  const questionBytes = grounding ? Math.max(0, ...grounding.questions.map(({ text }) => size(JSON.stringify(text)))) : 0;
+  const budget = 32_768 - size(JSON.stringify(grounding?.jobPayload ?? '')) - size(JSON.stringify(base)) - questionBytes - 8_000;
+  const characters = sections.map(({ text }) => text).join('\n\n').length;
+  const exclusion = excluded.length ? 'Some resume sections were excluded from the request.' : undefined;
+  if (!grounding || characters <= documents.limit && size(JSON.stringify(documentEvidence(sections))) <= budget) return { ...base,
+    documentContext: { tailored: true as const, sections, warning: exclusion }, resumeEvidence: undefined };
+  const index = indexResumeEvidence(sections);
+  const resumeEvidence: Record<string, ResumePassage[]> = Object.fromEntries(grounding.questions.map(({ id, text }) => {
+    let remaining = budget;
+    const passages = selectResumeEvidence(index, text, grounding.job, documents.limit, true).filter(({ id, section, text }) => {
+      const length = size(JSON.stringify({ id, section, text })) + 1;
+      if (length > remaining) return false;
+      remaining -= length;
+      return true;
+    });
+    return [id, passages];
+  }));
+  return { ...base, documentContext: { tailored: true as const, sections: [],
+    warning: 'The full resume exceeded the context budget. Relevant passages were included.' }, resumeEvidence };
 }
 
 type BuiltApplicantContext = ReturnType<typeof buildApplicantContext>;
 export type ApplicantContext = Omit<BuiltApplicantContext, 'documentContext' | 'resumeEvidence'> &
   Partial<Pick<BuiltApplicantContext, 'documentContext' | 'resumeEvidence'>>;
+
+function documentEvidence(sections: readonly ResumeSection[]) {
+  return sections.flatMap(({ text, section, document }) =>
+    (document !== 'Resume' ? [text] : section === 'Work experience' ? employmentPassages(text) : text.split(/\n\s*\n/))
+      .map((part) => ({ text: part, section, document })))
+    .map(({ document, ...part }, index) => ({ ...part, id: `${document === 'Resume' ? 'R' : 'D'}${index + 1}`, questionId: undefined }));
+}
 
 export function applicantEvidence(applicant: ApplicantContext) {
   const facts = [applicant.professionalTitle, applicant.company, applicant.summary, applicant.additionalFacts,
@@ -86,23 +108,15 @@ export function applicantEvidence(applicant: ApplicantContext) {
   ].flatMap((text) => text?.trim() ? [text.trim()] : []);
   return [
     ...facts.map((text, index) => ({ id: `S${index + 1}`, text, questionId: undefined, section: undefined })),
-    ...applicant.documentContext?.sections.map(({ text, section }, index) =>
-      ({ id: `S${facts.length + index + 1}`, text, section, questionId: undefined })) ?? [],
+    ...documentEvidence(applicant.documentContext?.sections ?? []),
     ...applicant.savedAnswers?.map(({ questionId, answer }) => ({ id: `saved-${questionId}`, text: answer, questionId, section: undefined })) ?? [],
   ];
 }
 
-export function relevantApplicantEvidence(applicant: ApplicantContext, questionId: string, question: string) {
+export function relevantApplicantEvidence(applicant: ApplicantContext, questionId: string) {
   const facts = applicantEvidence(applicant).filter((fact) => !fact.questionId || fact.questionId === questionId);
   const passages = applicant.resumeEvidence?.[questionId];
   if (passages) return [...passages.map((passage) => ({ ...passage, questionId: undefined })),
     ...facts.filter(({ section }) => !section)];
-  if (!applicant.documentContext?.tailored) return facts;
-  let remaining = 6000;
-  return facts.sort((a, b) => resumeRelevance(b.text, question) - resumeRelevance(a.text, question)).flatMap((fact) => {
-    const text = resumeExcerpt(fact.text, fact.section ? Math.min(4000, remaining) : remaining, question);
-    if (!text) return [];
-    remaining -= text.length;
-    return [{ ...fact, text }];
-  });
+  return facts;
 }

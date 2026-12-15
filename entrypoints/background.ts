@@ -21,8 +21,7 @@ import { isResumeCapture } from '../lib/messaging/application-resume';
 import { routeResumeCapture } from '../lib/messaging/resume-capture-routing';
 import { removeApplicationResumes, removeOtherPageResumes, watchResumeReplacements } from '../lib/storage/application-resumes';
 import { normalizeApplicationUrl } from '../core/applications/identity';
-import { documentRepository, readDocumentPreferences } from '../lib/storage/documents';
-import { clearResumeAnalysis } from '../lib/messaging/resume-analysis';
+import { readDocumentPreferences } from '../lib/storage/documents';
 
 export default defineBackground({
   type: 'module',
@@ -30,11 +29,9 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
-    documentRepository.subscribe(() => { void clearResumeAnalysis().catch(() => {}); });
     watchResumeReplacements((tabId, attachmentChanged, fallbackChanged) => {
-      void clearResumeAnalysis(tabId).catch(() => {});
       void Promise.all([readDocumentPreferences(), readGenerationPreferences()]).then(([documents, ai]) => {
-        if (ai.includeResume && documents.resumeContext && (fallbackChanged || attachmentChanged && documents.attachedResumeContext)) {
+        if (ai.includeResume && (fallbackChanged || attachmentChanged && documents.resumeContext && documents.attachedResumeContext)) {
           stopGenerationForTab(tabId);
         }
       }).catch(() => {});
@@ -52,7 +49,6 @@ export default defineBackground({
     }).catch(() => {});
     browser.tabs.onRemoved.addListener((tabId) => {
       stopGenerationForTab(tabId);
-      void clearResumeAnalysis(tabId).catch(() => {});
       void removeGenerationSessions(tabId).catch(() => {});
       void removeObservation(tabId).catch(() => {});
       void removeApplicationResumes(tabId).catch(() => {});

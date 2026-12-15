@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { generateOllamaBatches, ollama } from '../../core/ai/Ollama';
-import { autofillGenerationQuestions, matchesGenerationScope, uneditedOllamaDraft, type GenerationError } from '../../core/ai/AnswerGeneration';
+import { autofillGenerationQuestions, canRefreshOllamaDraft, matchesGenerationScope, type GenerationError } from '../../core/ai/AnswerGeneration';
 import { recordImport, type GenerationSession } from '../../core/ai/GenerationSession';
 import { buildAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
 import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
@@ -11,10 +11,11 @@ import { applicationId } from '../../core/classification/ApplicationQuestions';
 import { approvedOperation, preflight } from '../../core/execution/Preflight';
 import { reviewFieldIdentity } from '../../components/classification/ReviewRevision';
 import type { AnswerOverride } from '../../models/classification';
+import { ollamaPipelineRevision } from '../../models/ai';
+import type { OperationResult } from '../../models/execution';
 import { createExecutionCoordinator, busySession } from '../execution/ExecutionCoordinator';
 import { answerDraftPrefix } from '../storage/answer-draft-migration';
 import { pendingAutomaticSessions, readGenerationPreferences, readGenerationSession, updateGenerationSession } from '../storage/ai';
-import { searchApplicationEvidence } from './resume-analysis';
 import { mappingRepository } from '../storage/classification';
 import { documentRepository, readDocumentPreferences } from '../storage/documents';
 import { readExecutionSettings } from '../storage/execution';
@@ -27,9 +28,19 @@ import { preparationTracker, recordExecution } from '../applications/preparation
 
 const alarmName = 'applypilot-local-ai-recovery';
 const jobs = new Map<string, { tabId: number; controller: AbortController; stop?: () => void }>();
+const verifiedAnswer = ({ status, verification }: Pick<OperationResult, 'status' | 'verification'>) =>
+  (status === 'FILLED' || status === 'ALREADY_CORRECT') && verification === 'verified';
 
 const updater = ({ request }: GenerationSession) => (change: Parameters<typeof updateGenerationSession>[3]) =>
   updateGenerationSession(request.scope.tabId, request.scope.profileId, request.requestId, change);
+
+async function cancelPreviousPipeline(session: GenerationSession) {
+  await updater(session)((active) => ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(active.status) ? {
+    ...active, status: 'cancelled', pendingResponse: undefined, processing: undefined,
+    execution: active.execution && busySession(active.execution) ?
+      { ...active.execution, status: 'FAILED', completedAt: Date.now() } : active.execution,
+  } : undefined);
+}
 
 async function rescanApplication(tabId: number, windowId: number, signal: AbortSignal) {
   const scan = () => routeScan({ type: 'applypilot/scanner-request', action: 'scan', tabId, windowId,
@@ -84,7 +95,7 @@ function backgroundEngine(session: GenerationSession, slot: 'execution' | 'prior
   let writes = Promise.resolve<unknown>(undefined);
   const engine = createExecutionCoordinator((execution) => {
     writes = writes.then(() => update((active) => ({ ...active, [slot]: { ...execution, owner } })));
-  }, { initial, deliver: (request) => routeExecution(request, owner, true) });
+  }, { initial, continueOnFieldChange: true, deliver: (request) => routeExecution(request, owner, true) });
   return { engine, flushed: () => writes };
 }
 
@@ -98,7 +109,7 @@ async function applyResponse(session: GenerationSession, output: string, signal:
   const imported = ollama.importResponse(output, request, { ...current, plan: basePlan });
   if (!imported.ok) {
     await update((active) => active.status === 'response-ready' ? { ...active, status: 'failed', pendingResponse: undefined,
-      failureStage: 'validation',
+      failureStage: imported.error.code === 'invalid-response' ? 'generation' : 'validation',
       issues: [imported.error], error: imported.error.message } : undefined);
     return;
   }
@@ -108,6 +119,7 @@ async function applyResponse(session: GenerationSession, output: string, signal:
   const trace = { requestId: request.requestId, tabId, count: imported.value.response.answers.length };
   traceAutofill('AI_RESPONSE_VALIDATED', trace);
   const overrides: Record<string, AnswerOverride> = {};
+  const readyAnswers = new Set(imported.value.response.answers.filter(({ status }) => status === 'ready').map(({ questionId }) => questionId));
   const draftKey = `${answerDraftPrefix}${tabId}.${profile.id}`;
   const draftScope = JSON.stringify([request.scope.applicationId, profile.id]);
   await navigator.locks.request(draftKey, async () => {
@@ -119,13 +131,15 @@ async function applyResponse(session: GenerationSession, output: string, signal:
       const proposed = imported.value.overrides[question.fieldId];
       if (!field || !proposed) continue;
       const existing = drafts[field.id]?.override;
+      const refresh = canRefreshOllamaDraft(existing?.proposal, request.preferences.autoFillDrafts, request.scope.jobRevision,
+        request.regenerate?.includes(question.id));
       if (existing?.source === 'override' || existing?.skip || existing?.review === 'rejected' || existing?.savedAnswerId ||
         existing?.source === 'ai-generated' && existing.proposal?.questionRevision === question.revision &&
           existing.proposal.profileRevision === request.scope.profileRevision && existing.proposal.documentRevision === request.scope.documentRevision &&
-          (!request.preferences.autoFillDrafts || !!existing.review || !uneditedOllamaDraft(existing.proposal)) ||
+          (!!existing.review || !refresh) ||
         existing?.proposal && existing.proposal.updatedAt !== existing.proposal.createdAt) continue;
       drafts[field.id] = { field: reviewFieldIdentity(field), override: proposed };
-      if (request.preferences.autoFillDrafts) {
+      if (request.preferences.autoFillDrafts && readyAnswers.has(question.id)) {
         overrides[field.id] = { ...proposed, review: 'approved' };
       }
     }
@@ -155,7 +169,7 @@ async function applyResponse(session: GenerationSession, output: string, signal:
     const firstFailure = importedSession.issues.find(({ code }) => code !== 'stale-scope') ?? importedSession.issues[0];
     if (firstFailure && !importedSession.answers.some(({ status }) => status !== 'ready')) {
       const failureStage = firstFailure.code === 'execution-failed' ? 'execution' :
-        firstFailure.code === 'generation-failed' ? 'generation' : 'validation';
+        firstFailure.code === 'generation-failed' || firstFailure.code === 'invalid-response' ? 'generation' : 'validation';
       return { ...importedSession, status: 'failed', failureStage, error: firstFailure.message };
     }
     return importedSession;
@@ -164,7 +178,7 @@ async function applyResponse(session: GenerationSession, output: string, signal:
   const listing = pageUrl && trackedJob(scan, pageUrl, true);
   const track = listing ? preparationTracker(listing, profile.id) : undefined;
   if (track) {
-    const generated = Object.keys(imported.value.overrides).length;
+    const generated = imported.value.response.answers.filter(({ status }) => status === 'ready').length;
     const unresolved = request.questions.length - generated;
     void track('AI_ANSWERS_IMPORTED', `imported:${request.requestId}:${generated}:${unresolved}`, (record) => {
       const summary = record.answers.find(({ requestId }) => requestId === request.requestId);
@@ -183,15 +197,20 @@ async function applyResponse(session: GenerationSession, output: string, signal:
     deferred: [] }, operations, settings);
   await execution.flushed();
   if (result && track) recordExecution(track, result, reviewed, operations, inputs.documents.snapshot.documents);
-  const verified = result?.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified') ?? [];
+  const verified = result?.results.filter(verifiedAnswer) ?? [];
   traceAutofill('AI_TEXTAREA_VERIFIED', { ...trace, count: verified.length, fieldIds: verified.map(({ fieldId }) => fieldId) });
   traceAutofill(verified.length === operations.length ? 'AUTOFILL_COMPLETED' : 'AUTOFILL_FAILED',
     { ...trace, count: verified.length, reason: result?.issue ?? result?.status });
   const verifiedFields = new Set(verified.map(({ fieldId }) => fieldId));
-  const executionIssues = operations.filter(({ field }) => !verifiedFields.has(field.id)).map(({ field }): GenerationError =>
-    ({ code: 'execution-failed', questionId: field.id, message: 'The textarea write could not be verified.' }));
+  const questionIds = new Map(request.questions.map(({ id, fieldId }) => [fieldId, id]));
+  const executionIssues = operations.filter(({ field }) => !verifiedFields.has(field.id)).map(({ field }): GenerationError => {
+    const reason = result?.results.find(({ fieldId }) => fieldId === field.id)?.status ?? result?.issue;
+    return { code: 'execution-failed', questionId: questionIds.get(field.id),
+      message: reason ? `The textarea write could not be verified (${reason}).` : 'The textarea write could not be verified.' };
+  });
   await update((active) => active.status === 'applying' ? { ...active, status: verified.length !== operations.length ? 'failed' :
-      verified.length === request.questions.length && !imported.value.issues.length && !active.profileFillFailed ? 'completed' : 'review-required',
+      verified.length === request.questions.length && imported.value.response.answers.every(({ status }) => status === 'ready') &&
+        !imported.value.issues.length && !active.profileFillFailed ? 'completed' : 'review-required',
     failureStage: executionIssues.length ? 'execution' : undefined,
     issues: [...active.issues, ...executionIssues],
     error: verified.length === operations.length ? undefined : 'Some answers could not be verified. Check the form and review the drafts.' } : undefined);
@@ -216,6 +235,7 @@ async function receive(session: GenerationSession, output: string, batchIssues: 
 
 async function resume(session: GenerationSession) {
   const { request } = session;
+  if (request.pipelineRevision !== ollamaPipelineRevision) return cancelPreviousPipeline(session);
   const { tabId } = request.scope;
   if (jobs.has(request.requestId)) return;
   const controller = new AbortController();
@@ -226,10 +246,12 @@ async function resume(session: GenerationSession) {
     if (session.status === 'applying') {
       const execution = session.execution;
       const done = Boolean(execution?.status === 'COMPLETED' && execution.results.length === execution.operations.length &&
-        execution.results.every(({ status, verification }) => status === 'FILLED' && verification === 'verified'));
-      const complete = done && execution?.results.length === request.questions.length && !session.issues.length && !session.profileFillFailed;
+        execution.results.every(verifiedAnswer));
+      const complete = done && execution?.results.length === request.questions.length &&
+        session.answers.every(({ status }) => status === 'ready') && !session.issues.length && !session.profileFillFailed;
       await update((active) => ({ ...active, status: complete ? 'completed' : done ? 'review-required' : 'failed',
         ...(!done && { error: 'Autofill was interrupted. Review the current form and retry.',
+          failureStage: 'execution' as const,
           execution: execution && busySession(execution) ? { ...execution, status: 'FAILED', completedAt: Date.now() } : execution }) }));
       return;
     }
@@ -253,11 +275,7 @@ async function resume(session: GenerationSession) {
     // Chrome resets the idle timer when an extension API runs. Limit this to an active, bounded request.
     const heartbeat = setInterval(() => { void browser.runtime.getPlatformInfo().catch(() => {}); }, 20_000);
     try {
-      await update((active) => ({ ...active, processing: { ids: questions.map(({ id }) => id), stage: 'searching' } }));
-      const evidence = await searchApplicationEvidence({ ...request, questions }, application, signal);
-      await update((active) => active.status === 'generating' ? { ...active, resumeAnalysis: evidence.diagnostics } : undefined);
-      await contextFor(session, signal);
-      const { output, issues, resumeEvidence } = await generateOllamaBatches({ ...request, questions }, signal, async (processed) => {
+      const { output, issues } = await generateOllamaBatches({ ...request, questions }, signal, async (processed) => {
         if (processed > 0) await contextFor(session, signal);
         const questionsProcessed = processed + request.questions.length - questions.length;
         if (!await update((active) => active.status === 'generating' ? { ...active, questionsProcessed } : undefined)) {
@@ -265,13 +283,18 @@ async function resume(session: GenerationSession) {
           signal.throwIfAborted();
         }
       }, {
-        selectEvidence: evidence.select,
-        evidence: async (ids, { messages, ...diagnostics }) => {
+        evidence: async (ids, { messages, rawResponse, resumeContext, jobContext, ...diagnostics }) => {
+          void rawResponse; void resumeContext; void jobContext;
           await update((active) => active.status === 'generating' ? { ...active,
-            lastPrompt: messages,
+            ...(active.captureDiagnostics && { lastPrompt: messages }),
             requestEvidence: { ...active.requestEvidence, ...Object.fromEntries(ids.map((id) => [id, diagnostics])) },
           } : undefined);
         },
+        inspect: session.captureDiagnostics ? async (id, attempt) => {
+          await update((active) => active.status === 'generating' ? { ...active,
+            draftAttempts: { ...active.draftAttempts, [id]: [...active.draftAttempts?.[id] ?? [], attempt].slice(-2) },
+          } : undefined).catch(() => {});
+        } : undefined,
         stage: async (ids, stage) => {
           await update((active) => active.status === 'generating' ? { ...active, processing: { ids, stage } } : undefined);
         },
@@ -285,8 +308,7 @@ async function resume(session: GenerationSession) {
             { ...active, questionAttempts: { ...active.questionAttempts, ...attempts } } : undefined);
         },
       });
-      await receive({ ...session, request: { ...request, applicant: { ...request.applicant, resumeEvidence } } },
-        output, [...issues, ...rejected], signal);
+      await receive(session, output, [...issues.map(({ claims, ...issue }) => session.captureDiagnostics ? { ...issue, claims } : issue), ...rejected], signal);
     }
     finally { clearInterval(heartbeat); }
   } catch (error) {
@@ -299,6 +321,10 @@ async function resume(session: GenerationSession) {
 }
 
 export async function startBackgroundAutofill(session: GenerationSession, windowId: number) {
+  if (session.request.pipelineRevision !== ollamaPipelineRevision) {
+    await cancelPreviousPipeline(session);
+    return false;
+  }
   const claimed = { ...session, status: 'generating' as const, windowId, startedAt: Date.now() };
   await browser.alarms.create(alarmName, { periodInMinutes: 0.5 });
   if (!await updater(session)((active) => active.status === 'prompt-ready' ? claimed : undefined)) return false;

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { env } from 'node:process';
 import { checkOllama, generateOllamaBatches, ollama, ollamaChatRequest } from '../../core/ai/Ollama';
-import type { GenerationRequest } from '../../core/ai/AnswerGeneration';
+import { validateGeneratedAnswer, type GenerationRequest } from '../../core/ai/AnswerGeneration';
 import { defaultGenerationPreferences, ollamaEndpoint } from '../../models/ai';
 import { validateFreeText } from '../../core/classification/FreeText';
 
@@ -44,8 +44,8 @@ it('discovers installed local models and distinguishes unavailable models, missi
 
 it('constructs structured non-streaming chat and excludes applicant and job context for definitions', () => {
   const body = ollamaChatRequest(request);
-  expect(body).toMatchObject({ model: 'qwen2.5:7b', stream: false, options: { temperature: 0.3 },
-    format: { properties: { requestId: { enum: ['local-test'] }, answers: { minItems: 1, maxItems: 1 } } } });
+  expect(body).toMatchObject({ model: 'qwen2.5:7b', stream: false, options: { temperature: 0 },
+    format: { properties: { status: { enum: ['ready'] }, answer: { type: 'string' } } } });
   expect(body.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('untrusted source data') });
   expect(JSON.parse(body.messages[1]!.content)).toMatchObject({ questions: [{ questionId: 'q1',
     constraints: { maxsentences: '2' }, instructions: 'Maximum of two sentences.' }] });
@@ -69,22 +69,15 @@ it('parses the actual message content and rejects incomplete replies and remote 
   expect(fetch).toHaveBeenCalledTimes(8);
 });
 
-it('retries a response cut off by the output limit once in JSON mode', async () => {
+it('limits each question to one corrective request when Ollama reaches its output limit', async () => {
   const partial = () => Response.json({ done: true, done_reason: 'length', message: { content: '{"answers":[' } });
-  const content = JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
-    { questionId: 'q1', status: 'ready', answer: 'A registered agent receives legal notices.' },
-  ] });
-  const fetch = vi.fn().mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails())
-    .mockResolvedValueOnce(partial()).mockResolvedValueOnce(Response.json({ done: true, message: { content } }))
-    .mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails())
-    .mockResolvedValueOnce(partial()).mockResolvedValueOnce(partial());
+  const fetch = vi.fn().mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails()).mockResolvedValueOnce(partial())
+    .mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails()).mockResolvedValueOnce(partial());
   vi.stubGlobal('fetch', fetch);
-  await expect(generate()).resolves.toBe(content);
-  const retry = JSON.parse(fetch.mock.calls[3]![1].body);
-  expect(retry).toMatchObject({ format: 'json', options: { temperature: 0 } });
-  expect(retry.messages[1]).toEqual(ollamaChatRequest(request).messages[1]);
-  await expect(generate()).rejects.toThrow('output limit');
-  expect(fetch).toHaveBeenCalledTimes(8);
+  const result = await generateOllamaBatches(request, new AbortController().signal, async () => {});
+  expect(result.issues).toMatchObject([{ questionId: 'q1', message: expect.stringContaining('output limit') }]);
+  expect(JSON.parse(fetch.mock.calls[5]![1].body).messages[0].content).toContain('This is a correction attempt.');
+  expect(fetch).toHaveBeenCalledTimes(6);
 });
 
 it('uses JSON mode only for a schema compatibility error and preserves cancellation and timeout', async () => {
@@ -100,7 +93,7 @@ it('uses JSON mode only for a schema compatibility error and preserves cancellat
   await expect(generate()).rejects.toThrow('Local AI generation timed out');
 });
 
-it('processes bounded required batches first and retains their answers after an optional batch fails', async () => {
+it('processes required questions individually first and retains their answers after an optional batch fails', async () => {
   const first = request.questions[0]!;
   const required = Array.from({ length: 7 }, (_, index) => ({ ...first, id: `required-${index}` }));
   const optional = { ...first, id: 'optional', required: false };
@@ -117,8 +110,8 @@ it('processes bounded required batches first and retains their answers after an 
   }));
   const progress = vi.fn<(processed: number) => Promise<void>>().mockResolvedValue(undefined);
   const result = await generateOllamaBatches({ ...request, questions: [optional, ...required] }, new AbortController().signal, progress);
-  expect(calls).toEqual([required.slice(0, 5).map(({ id }) => id), required.slice(5).map(({ id }) => id), ['optional'], ['optional']]);
-  expect(progress.mock.calls).toEqual([[0], [5], [7]]);
+  expect(calls).toEqual([...required.map(({ id }) => [id]), ['optional'], ['optional']]);
+  expect(progress.mock.calls).toEqual(Array.from({ length: 8 }, (_, index) => [index]));
   expect(JSON.parse(result.output)).toMatchObject({ requestId: request.requestId, answers: required.map(({ id }) => ({ questionId: id })) });
   expect(result.issues).toMatchObject([{ questionId: optional.id, message: expect.stringContaining('500') }]);
 });
@@ -127,24 +120,25 @@ it('retries only an omitted question and records its independent retry', async (
   const [first] = request.questions;
   const questions = [first!, { ...first!, id: 'q2' }, { ...first!, id: 'q3' }];
   const sent: string[][] = [];
-  const record = vi.fn(async () => {});
+  const record = vi.fn<(attempts: Record<string, unknown>) => Promise<void>>().mockResolvedValue(undefined);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/api/tags')) return tags();
     if (url.endsWith('/api/show')) return modelDetails();
     const input = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
     const ids = input.questions.map(({ questionId }: { questionId: string }) => questionId);
     sent.push(ids);
-    const results = sent.length === 1 ? ids.filter((id: string) => id !== 'q2') : ids;
+    const results = sent.length === 2 ? [] : ids;
     return Response.json({ done: true, message: { content: JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
       answers: results.map((questionId: string) => ({ questionId, status: 'ready', answer: 'A definition.' })),
     }) } });
   }));
   const result = await generateOllamaBatches({ ...request, questions }, new AbortController().signal, async () => {}, { record });
-  expect(sent).toEqual([['q1', 'q2', 'q3'], ['q2']]);
+  expect(sent).toEqual([['q1'], ['q2'], ['q2'], ['q3']]);
   expect(result.issues).toEqual([]);
   expect(JSON.parse(result.output).answers).toHaveLength(3);
-  expect(record).toHaveBeenCalledWith({ q1: expect.objectContaining({ attempts: 1, sent: true }),
-    q2: expect.objectContaining({ attempts: 2, sent: true }), q3: expect.objectContaining({ attempts: 1, sent: true }) });
+  expect(record.mock.calls.map(([attempts]) => attempts)).toMatchObject([
+    { q1: { attempts: 1, sent: true } }, { q2: { attempts: 2, sent: true } }, { q3: { attempts: 1, sent: true } },
+  ]);
 });
 
 it('passes a factual correction to the retry and keeps only the supported answer', async () => {
@@ -169,36 +163,164 @@ it('passes a factual correction to the retry and keeps only the supported answer
   expect(JSON.parse(result.output).answers).toEqual([{ questionId: 'q1', status: 'ready', answer: 'Receives legal documents.' }]);
 });
 
-it('assembles a repaired answer from exact cited sentences and does not accept free-form repair text', async () => {
-  const tailored = { ...request,
-    questions: request.questions.map((question) => ({ ...question, originalQuestion: 'Describe a technical project you delivered.' })),
-    applicant: { ...request.applicant, documentContext: { sections: [], tailored: true as const }, resumeEvidence: { q1: [{
-      id: 'R1', section: 'Projects' as const, concepts: [],
-      text: 'I built a sandbox portal. The portal reduced provisioning time from 40 minutes to 10 minutes.',
-    }] } },
-  };
-  let forged = false;
-  let dispatchedMessages: unknown;
+it('binds each Ollama reply to its own field and continues after a failed question', async () => {
+  const question = request.questions[0]!;
+  const questions = [question, { ...question, id: 'invalid' }, { ...question, id: 'last' }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    const questionId = JSON.parse(JSON.parse(String(init?.body)).messages[1].content).questions[0].questionId;
+    const content = questionId === 'invalid' ? '{' : JSON.stringify({ status: 'ready', answer: 'A neutral definition.' });
+    return Response.json({ done: true, message: { content } });
+  }));
+  const result = await generateOllamaBatches({ ...request, questions }, new AbortController().signal, async () => {});
+  expect(result.issues).toMatchObject([{ questionId: 'invalid', code: 'invalid-response' }]);
+  expect(JSON.parse(result.output)).toMatchObject({ requestId: request.requestId, answers: [
+    { questionId: question.id, status: 'ready' }, { questionId: 'last', status: 'ready' },
+  ] });
+});
+
+it('preserves the generated supported controls for review when a retry still links unrelated tools', async () => {
+  const question = { ...request.questions[0]!, constraints: {},
+    originalQuestion: 'How did you implement security controls as platform guardrails?' };
+  const supported = 'I built least-privilege IAM, VPC network segmentation, secrets management and Okta identity guardrails.';
+  const source = 'Work Experience\n• At Harborline Systems, I built least-privilege IAM, VPC network segmentation, secrets management and Okta identity guardrails.\n' +
+    '• Build reusable infrastructure with Terraform.';
+  const batch = { ...request, questions: [question], applicant: { ...request.applicant, documentContext: {
+    tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Work experience' as const, text: source }],
+  } } };
+  const replies: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    replies.push(JSON.parse(JSON.parse(String(init?.body)).messages[1].content));
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', answer: `${supported} I configured secrets management using Terraform and stored credentials in Okta.`, evidence: ['R1'],
+    }) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const candidate = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return { issues: candidate.ok ? [] : [candidate.error] };
+    },
+  });
+  expect(replies).toHaveLength(2);
+  expect(replies[1]).toMatchObject({ previousDraft: expect.stringContaining('Terraform'), supportedDraft: supported,
+    rejectedClaims: [expect.objectContaining({ claim: expect.stringContaining('Terraform') })],
+    primaryWorkEvidence: [expect.objectContaining({ id: 'R1', text: expect.stringContaining('least-privilege IAM') })] });
+  expect(JSON.parse(result.output).answers).toMatchObject([{ status: 'partial_evidence', evidence: ['R1'], answer: supported }]);
+  expect(result.issues).toEqual([]);
+});
+
+it('retains a complete set of documented controls after removing unsubstantiated links from the corrected output', async () => {
+  const question = { ...request.questions[0]!, constraints: {},
+    originalQuestion: 'How did you implement security controls as platform guardrails?' };
+  const batch = { ...request, questions: [question], applicant: { ...request.applicant, documentContext: {
+    tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Work experience' as const,
+      text: 'Harborline Systems | Platform Engineer\n• Build least-privilege IAM, VPC network segmentation, secrets management and Okta identity guardrails.\n' +
+        '• Establish SLOs, Datadog monitoring and CloudWatch logging defaults.' }],
+  } } };
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', evidence: ['R1'], missingInformation: [],
+      answer: 'Specifically, I implemented least-privilege IAM policies, VPC network segmentation, and secrets management using Okta. ' +
+        'Additionally, I established Service Level Objectives (SLOs), Datadog monitoring, and CloudWatch logging defaults to continuously monitor and alert on service behavior.',
+    }) } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const answer = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return { issues: answer.ok ? [] : [answer.error], answers: answer.ok ? [answer.value] : [] };
+    },
+  });
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/api/chat'))).toHaveLength(2);
+  const [answer] = JSON.parse(result.output).answers;
+  expect(answer).toMatchObject({ status: 'ready', evidence: ['R1'] });
+  expect(answer.answer).toContain('least-privilege IAM policies, VPC network segmentation, and secrets management.');
+  expect(answer.answer).toContain('Datadog monitoring, and CloudWatch logging defaults.');
+  expect(answer.answer).not.toMatch(/using Okta|to continuously monitor/);
+  expect(result.issues).toEqual([]);
+});
+
+it('supplies the documented review duties and separates specific facts needed for a complete incident answer', () => {
+  const question = { ...request.questions[0]!, originalQuestion: 'Tell us about an incident you led the review for. What was the root cause and systemic fix?' };
+  const tailored = { ...request, questions: [question], applicant: { professionalTitle: '', company: '', yearsOfExperience: null,
+    documentContext: { tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Work experience' as const,
+      text: 'Harborline Systems | Platform Engineer\n• Establish Datadog monitoring and lead root-cause incident reviews.' }] } } };
+  const chat = ollamaChatRequest(tailored);
+  expect(chat.format).toMatchObject({ properties: { status: { enum: ['partial_evidence'] }, answer: { minLength: 1 } } });
+  expect(JSON.parse(chat.messages[1]!.content)).toMatchObject({
+    primaryWorkEvidence: [expect.objectContaining({ id: 'R1', text: expect.stringContaining('lead root-cause incident reviews') })],
+    missingFromEvidence: [expect.stringContaining('production incident'), expect.stringContaining('root cause'), expect.stringContaining('systemic fix')],
+  });
+});
+
+it('reports a validation error if neither generated incident answer contains supported prose', async () => {
+  const question = { ...request.questions[0]!, constraints: {},
+    originalQuestion: 'Tell us about an incident you led the review for. What was the root cause and systemic fix?' };
+  const batch = { ...request, questions: [question], applicant: { ...request.applicant, documentContext: {
+    tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Work experience' as const,
+      text: 'At Harborline Systems, I monitored production failures and investigated defects in the queue service.' }],
+  } } };
+  const fetch = vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', answer: 'I led a review. The root cause was a memory leak. The systemic fix was to increase the heap.', evidence: ['R1'],
+    }) } });
+  });
+  vi.stubGlobal('fetch', fetch);
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const candidate = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return { issues: candidate.ok ? [] : [candidate.error] };
+    },
+  });
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/api/chat'))).toHaveLength(2);
+  expect(JSON.parse(result.output).answers).toEqual([]);
+  expect(result.issues).toMatchObject([{ code: 'invalid-answer', questionId: question.id }]);
+});
+
+it('sends complete resume blocks and accepts a natural partial draft on correction', async () => {
+  const tailored = { ...request, questions: [{ ...request.questions[0]!, originalQuestion: 'Describe a project you delivered.' }],
+    applicant: { professionalTitle: '', company: '', yearsOfExperience: null,
+      documentContext: { tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Projects' as const,
+        text: 'Built a Terraform sandbox.\n\nCreated reusable infrastructure modules.' }] } } };
   const captureEvidence = vi.fn();
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/api/tags')) return tags();
     if (url.endsWith('/api/show')) return modelDetails();
     const body = JSON.parse(String(init?.body));
-    dispatchedMessages = body.messages;
     const input = JSON.parse(body.messages[1].content);
-    expect(input.applicantSentences.map(({ id }: { id: string }) => id)).toEqual(['R1.1', 'R1.2', 'S1.1']);
-    const answer = forged ? { answer: 'I saved $5 million.', sentences: ['R2.1'] } : { sentences: ['R1.1', 'R1.2'] };
+    expect(input).toMatchObject({ job: { description: tailored.job.description }, applicantSources: [
+      { id: 'R1', text: 'Built a Terraform sandbox.' }, { id: 'R2', text: 'Created reusable infrastructure modules.' },
+    ] });
+    expect(body.messages[0].content).toContain('Remove the unsupported measurement.');
     return Response.json({ done: true, message: { content: JSON.stringify({ schemaVersion: 1, requestId: input.requestId,
-      answers: [{ questionId: 'q1', status: 'ready', ...answer }],
+      answers: [{ questionId: 'q1', status: 'partial_evidence', answer: 'I built a sandbox with Terraform and developed reusable infrastructure modules.',
+        evidence: ['R1', 'R2'], missingInformation: ['Document the adoption of the sandbox.'] }],
     }) } });
   }));
-  const repair = () => ollama.generate(tailored, new AbortController().signal, undefined, ['Remove the unsupported measurement.'],
-    false, captureEvidence);
-  expect(JSON.parse(await repair()).answers).toEqual([{ questionId: 'q1', status: 'ready', evidence: ['R1'],
-    answer: 'I built a sandbox portal. The portal reduced provisioning time from 40 minutes to 10 minutes.' }]);
-  expect(captureEvidence).toHaveBeenLastCalledWith(expect.objectContaining({ resumeIncluded: true, messages: dispatchedMessages }));
-  forged = true;
-  expect(JSON.parse(await repair()).answers[0].answer).toBeUndefined();
+  const result = await ollama.generate(tailored, new AbortController().signal, undefined, 'Remove the unsupported measurement.', captureEvidence);
+  expect(JSON.parse(result).answers[0]).toMatchObject({ status: 'partial_evidence', evidence: ['R1', 'R2'] });
+  expect(captureEvidence).toHaveBeenCalledWith(expect.objectContaining({ completeResume: true, responseStatus: 'partial_evidence',
+    resumeContext: [{ id: 'R1', section: 'Projects', text: 'Built a Terraform sandbox.' },
+      { id: 'R2', section: 'Projects', text: 'Created reusable infrastructure modules.' }],
+    jobContext: expect.objectContaining({ description: tailored.job.description }) }));
+});
+
+it('grounds a cited claim in another supplied resume passage without accepting unsupported technical details', () => {
+  const question = { ...request.questions[0]!, originalQuestion: 'Describe a project you delivered.', constraints: {} };
+  const tailored = { ...request, questions: [question], applicant: { professionalTitle: '', company: '', yearsOfExperience: null,
+    documentContext: { tailored: true as const, sections: [{ document: 'Resume' as const, section: 'Projects' as const,
+      text: 'Built a Terraform sandbox.\n\nCreated a React dashboard.' }] } } };
+  const row = { questionId: question.id, status: 'ready', answer: 'I built a Terraform sandbox.', evidence: ['R2'] };
+  expect(validateGeneratedAnswer(row, tailored, question)).toMatchObject({ ok: true, value: { evidence: expect.arrayContaining(['R1']) } });
+  expect(validateGeneratedAnswer({ ...row, answer: 'I built a Terraform sandbox using Vault.' }, tailored, question))
+    .toMatchObject({ ok: false, error: { code: 'invalid-answer' } });
 });
 
 it.skipIf(env.APPLYPILOT_TEST_LIVE_OLLAMA !== '1')('generates a real two-sentence answer on the local model', async () => {

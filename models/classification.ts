@@ -94,7 +94,10 @@ export interface ProposalIdentity {
   requestId?: string;
   questionRevision?: string;
   documentRevision?: string;
+  jobRevision?: string;
+  pipelineRevision?: number;
   provider?: { id: string; model?: string };
+  missingInformation?: string[];
 }
 export interface Resolution {
   fieldId: string;

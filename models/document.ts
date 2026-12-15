@@ -29,6 +29,7 @@ export interface ApplicantDocument {
 export interface DocumentSelection { profileId: string; category: DocumentCategory; documentId: string }
 export interface DocumentSnapshot { documents: ApplicantDocument[]; selections: DocumentSelection[] }
 export interface DocumentPreferences {
+  /** Allow the current resume by default. An explicit application selection can carry its own consent. */
   resumeContext: boolean;
   attachedResumeContext: boolean;
   coverLetterContext: boolean;

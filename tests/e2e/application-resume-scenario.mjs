@@ -136,8 +136,7 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
   await text('The application resume changed.');
   await click('Regenerate AI answers');
   const regenerated = await finished(first.scope.tabId, firstRun.request.requestId);
-  assert.equal(regenerated.resumeAnalysis?.cached, false);
-  assert.ok(regenerated.resumeAnalysis?.chunks > 0);
+  assert.ok(Object.values(regenerated.requestEvidence).some(({ completeResume }) => completeResume));
   assert.match(await evaluate(host, 'document.querySelector("#react").value'), /scheduling/i, JSON.stringify(regenerated.issues));
   assert.equal(await evaluate(host, 'document.querySelector("#optional").value'), 'Manually revised answer.');
   assert.notEqual(regenerated.request.scope.documentRevision, firstRun.request.scope.documentRevision);

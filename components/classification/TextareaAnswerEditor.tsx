@@ -3,8 +3,9 @@ import { normalizeMultiline, sentenceCount, wordCount } from '../../core/classif
 import type { AnswerOverride, PlanEntry } from '../../models/classification';
 import type { ScannedField } from '../../models/field';
 import { inputClass, secondaryButton } from '../profiles/controls';
+import { useEffect, useRef } from 'react';
 
-export function TextareaAnswerEditor({ field, entry, override, source, canEdit, setOverride, highlight, fill, save }: {
+export function TextareaAnswerEditor({ field, entry, override, source, canEdit, setOverride, highlight, fill, save, openEditor }: {
   field: ScannedField;
   entry: PlanEntry;
   override?: AnswerOverride;
@@ -14,10 +15,17 @@ export function TextareaAnswerEditor({ field, entry, override, source, canEdit, 
   highlight: () => void;
   fill?: () => void;
   save?: ReactNode;
+  openEditor?: number;
 }) {
   const value = override?.answer ?? entry.formatted ?? '';
   const locked = !canEdit || Boolean(field.hasValue && !override?.overwrite);
-  return <details className="mt-1 text-xs text-slate-700">
+  const editor = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!openEditor || !editor.current) return;
+    editor.current.open = true;
+    editor.current.querySelector('textarea')?.focus();
+  }, [openEditor]);
+  return <details ref={editor} className="mt-1 text-xs text-slate-700">
     <summary className="cursor-pointer py-1 font-medium text-sky-800">{canEdit ? 'View question and edit answer' : 'View full question'}</summary>
     <div className="space-y-2 border-t border-slate-100 pt-2">
       <p className="whitespace-pre-wrap wrap-anywhere font-medium">{questionText(field)}</p>

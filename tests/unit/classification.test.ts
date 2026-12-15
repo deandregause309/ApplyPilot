@@ -18,9 +18,9 @@ import { emptyEducation, emptyEmployment, emptyProfile, emptySavedAnswer, type A
 import { scanSchemaVersion, type ScanResult } from '../../models/scanner';
 import { autofillGenerationQuestions, buildBatchPrompt, generationQuestions, matchesGenerationScope, parseGenerationResponse, prepareGeneration } from '../../core/ai/AnswerGeneration';
 import { chatGpt } from '../../core/ai/ChatGPT';
-import { recordImport, startGeneration } from '../../core/ai/GenerationSession';
+import { generationQuestionStatus, recordImport, startGeneration } from '../../core/ai/GenerationSession';
 import { applicantEvidence, relevantApplicantEvidence } from '../../core/ai/ApplicantContext';
-import { ollamaChatRequest } from '../../core/ai/Ollama';
+import { ollama, ollamaChatRequest } from '../../core/ai/Ollama';
 import { removeLegacyDrafts } from '../../lib/storage/answer-draft-migration';
 import { collectApplicationQuestions } from '../../core/classification/ApplicationQuestions';
 import { approvedOperation } from '../../core/execution/Preflight';
@@ -433,7 +433,7 @@ describe('application textarea answers', () => {
     for (const includeResume of [true, false]) {
       const request = prepareGeneration(current, [react.id, go.id], { includeResume })!;
       expect(Boolean(request.applicant.documentContext)).toBe(includeResume);
-      const prompt = ollamaChatRequest(request);
+      const prompt = ollamaChatRequest({ ...request, questions: [request.questions[0]!] });
       expect(prompt.messages[1]!.content.includes('Delivered a React dashboard')).toBe(includeResume);
       const source = applicantEvidence(request.applicant).find(({ text }) => text.includes('Delivered a React dashboard'))?.id;
       const imported = parseGenerationResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
@@ -457,6 +457,56 @@ describe('application textarea answers', () => {
     const current = scan([unavailable, available]);
     expect(collectApplicationQuestions(current).map(({ fieldId }) => fieldId)).toEqual([available.id]);
     expect(current.counts.total).toBe(2);
+  });
+
+  it('requires review before a supported partial draft can become a textarea operation', () => {
+    const required = field('Describe a tool you built and who used it.', 'textarea', null, { required: true });
+    const optional = field('Describe another tool you built and who used it.', 'textarea');
+    const tooShort = field('Tell us about a project and who used it.', 'textarea', null, { required: true, constraints: { minlength: '70' } });
+    const profile = applicant();
+    profile.workExperience[0]!.responsibilities = 'Built a test harness.';
+    const current = { scan: scan([required, optional, tooShort]), profile, tabId: 2, pageId: 'document' };
+    const request = prepareGeneration(current, [required.id, optional.id, tooShort.id])!;
+    const source = applicantEvidence(request.applicant).find(({ text }) => text === 'Built a test harness.')!;
+    const output = JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: request.questions.map(({ id }) => ({
+      questionId: id, status: 'partial_evidence', answer: 'Built a test harness.', evidence: [source.id], missingInformation: ['Document who used it.'],
+    })) });
+    const imported = ollama.importResponse(output, request, current);
+    expect(imported).toMatchObject({ ok: true, value: { response: { answers: request.questions.map(({ id }) =>
+      ({ questionId: id, status: 'partial_evidence' })) }, issues: [] } });
+    if (!imported.ok) return;
+    const overrides = imported.value.overrides;
+    for (const field of [required, optional, tooShort]) expect(overrides[field.id]).toMatchObject({
+      answer: 'I built a test harness.', proposal: { missingInformation: expect.arrayContaining(['Document who used it.']) },
+    });
+    const pending = build([required, optional, tooShort], { profile, scan: current.scan, overrides });
+    expect(approvedOperation(entry(pending), required, overrides[required.id])).toBeNull();
+    expect(autofillGenerationQuestions({ ...current, plan: pending }, 'ALL_TEXTAREAS', true)).toEqual([]);
+    expect(autofillGenerationQuestions({ ...current, plan: pending }, 'ALL_TEXTAREAS', true, required.id).map(({ id }) => id)).toEqual([required.id]);
+    const approved = { ...overrides[required.id], review: 'approved' as const };
+    const reviewed = build([required, optional, tooShort], { profile, scan: current.scan, overrides: { ...overrides, [required.id]: approved } });
+    expect(approvedOperation(entry(reviewed), required, approved)?.operation.kind).toBe('SET_TEXTAREA');
+    expect(approvedOperation(reviewed.entries.find(({ fieldId }) => fieldId === tooShort.id)!, tooShort, overrides[tooShort.id])).toBeNull();
+  });
+
+  it('distinguishes per-question draft, parsing, grounding, and textarea outcomes in one run', () => {
+    const questions = Array.from({ length: 6 }, (_, index) => field(`Describe project ${index + 1}.`, 'textarea'));
+    const current = { scan: scan(questions), profile: applicant(), tabId: 2, pageId: 'document' };
+    const [ready, partial, missing, parsing, grounding, fill] = questions.map(({ id }) => id) as [string, string, string, string, string, string];
+    const request = prepareGeneration(current, questions.map(({ id }) => id))!;
+    const session = recordImport(startGeneration(request), { response: { schemaVersion: 1, requestId: request.requestId, answers: [
+      { questionId: ready, status: 'ready', answer: 'I built a test harness.' },
+      { questionId: partial, status: 'partial_evidence', answer: 'I built a test harness.', missingInformation: ['Who used it?'] },
+      { questionId: missing, status: 'needs_information', answer: '', missingInformation: ['Which project?'] },
+      { questionId: fill, status: 'ready', answer: 'I built a test harness.' },
+    ] }, overrides: {}, issues: [
+      { questionId: parsing, code: 'invalid-response', message: 'Ollama returned malformed JSON.' },
+      { questionId: grounding, code: 'invalid-answer', message: 'The claim is unsupported.' },
+      { questionId: fill, code: 'execution-failed', message: 'The DOM value could not be verified.' },
+    ] });
+    expect(questions.map(({ id }) => generationQuestionStatus(session, id))).toEqual([
+      'READY', 'PARTIAL_EVIDENCE', 'NEEDS_INFORMATION', 'GENERATION_ERROR', 'VALIDATION_ERROR', 'FILL_ERROR',
+    ]);
   });
 
   it('requires a cited current decision for an answer about what the applicant is weighing', () => {
@@ -490,20 +540,20 @@ describe('application textarea answers', () => {
     const current = { scan: scan([general, question, go]), profile, tabId: 2, pageId: 'document',
       documents: { documents: [resume], revision: 'tailored', limit: 8000, tailored: true } };
     const request = prepareGeneration(current, [question.id, go.id])!;
-    const prompt = ollamaChatRequest(request).messages[1]!.content;
+    const prompt = ollamaChatRequest({ ...request, questions: [request.questions[0]!] }).messages[1]!.content;
     expect(prompt).toContain('2019 to 2024: Shipped a React and TypeScript dashboard.');
     expect(prompt.match(/Shipped a React and TypeScript dashboard/g)).toHaveLength(1);
     expect(prompt).not.toContain('Unrelated professional profile content.');
     expect(prompt).not.toContain('private@example.test');
-    const source = relevantApplicantEvidence(request.applicant, question.id, question.label!).find(({ text }) => text.includes('Shipped a React'))!;
+    const source = relevantApplicantEvidence(request.applicant, question.id).find(({ text }) => text.includes('Shipped a React'))!;
     const validIds = [source.id];
     const grounded = parseGenerationResponse(JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [
       { questionId: question.id, status: 'ready', answer: 'I shipped a React and TypeScript dashboard from 2019 to 2024.', evidence: validIds },
       { questionId: go.id, status: 'ready', answer: 'I have five years of production Go experience.', evidence: validIds },
     ] }), request, current, { id: 'OLLAMA_LOCAL', allowChangedQuestions: true });
     expect(grounded).toMatchObject({ ok: true, value: { response: { answers: [
-      { questionId: question.id, status: 'ready' }, { questionId: go.id, status: 'needs_information' },
-    ] } } });
+      { questionId: question.id, status: 'ready' },
+    ] }, issues: [{ questionId: go.id, code: 'invalid-answer' }] } });
     const answer = JSON.stringify({ schemaVersion: 1, requestId: request.requestId, answers: [] });
     expect(parseGenerationResponse(answer, request, { ...current, documents: { ...current.documents, revision: 'replacement' } },
       { id: 'OLLAMA_LOCAL', allowChangedQuestions: true })).toMatchObject({ ok: false, error: { code: 'stale-scope' } });
@@ -647,7 +697,11 @@ describe('application textarea answers', () => {
         overrides: { [project.id]: { proposal: { provider: { id: 'OLLAMA_LOCAL' } } } } } });
     expect(parseGenerationResponse(response([second, { ...first, missingInformation: ['Missing fact'] }]), request, current, local))
       .toMatchObject({ ok: true, value: { response: { answers: [second] }, overrides: {},
-        issues: [{ code: 'invalid-response', questionId: project.id }] } });
+        issues: [{ code: 'invalid-answer', questionId: project.id }] } });
+    expect(parseGenerationResponse(response([second, { ...supported, status: 'needs_information',
+      evidence: [source], missingInformation: ['Document the project outcome.'] }]), request, current, local))
+      .toMatchObject({ ok: true, value: { response: { answers: [second, { ...supported, status: 'partial_evidence' }] },
+        overrides: { [project.id]: { proposal: { missingInformation: ['Document the project outcome.'] } } }, issues: [] } });
     const partial = chatGpt.importResponse(['```json', response([second, first, { ...first, questionId: sensitive.id }]), '```'].join('\n'), request, current);
     expect(partial).toMatchObject({ ok: true, value: { overrides: { [project.id]: { source: 'ai-generated', proposal: {
       requestId: request.requestId, questionId: project.id, fieldId: project.id, provider: { id: 'ChatGPT' },

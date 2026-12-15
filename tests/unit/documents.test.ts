@@ -60,16 +60,19 @@ describe('application resume context', () => {
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings)).toMatchObject({
       resume: { id: 'tailored' }, context: { tailored: true }, blocked: false,
     });
-    const selected = { ...attached, source: 'SELECTED' as const, document };
+    const selected = { ...attached, source: 'SELECTED' as const, document, useForAI: true };
+    expect(resolveApplicationResume({ fallback: selected }, snapshot, 'alice', defaultDocumentPreferences).resume).toBe(document);
+    expect(resolveApplicationResume({ fallback: { ...selected, useForAI: false } }, snapshot, 'alice', settings).resume).toBeUndefined();
+    expect(resolveApplicationResume({ fallback: selected }, snapshot, 'alice', settings, false).resume).toBeUndefined();
     expect(resolveApplicationResume({ attachment: attached, fallback: selected }, snapshot, 'alice', settings).choice?.source).toBe('SELECTED');
     expect(resolveApplicationResume({ attachment: attached, fallback: { ...selected, status: 'failed' } }, snapshot, 'alice', settings))
       .toMatchObject({ resume: undefined, blocked: true });
-    expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, snapshot, 'alice', settings).choice?.source).toBe('ACTIVE');
+    expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, snapshot, 'alice', settings).blocked).toBe(true);
     expect(resolveApplicationResume({ attachment: { ...attached, status: 'failed' } }, unselected, 'alice', settings)).toMatchObject({
       blocked: true, context: { documents: [] },
     });
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', defaultDocumentPreferences)).toMatchObject({
-      resume: undefined, available: { source: 'ACTIVE', document: { id: 'master' } },
+      resume: undefined, available: { source: 'MASTER', document: { id: 'master' } },
     });
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'alice', settings, false).resume).toBeUndefined();
     expect(resolveApplicationResume({ attachment: attached, fallback }, snapshot, 'bob', settings).resume).toBeUndefined();
@@ -83,7 +86,7 @@ describe('application resume context', () => {
     const initial = resolveApplicationResume({ attachment: attached }, snapshot, 'alice', settings);
     const pending = resolveApplicationResume({ attachment: { ...attached, revision: 'replacement', status: 'extracting' } }, snapshot, 'alice', settings);
     expect(pending.context?.revision).not.toBe(initial.context?.revision);
-    expect(pending.choice?.source).toBe('ACTIVE');
+    expect(pending.blocked).toBe(true);
     const replacement = { ...document, id: 'new-active' };
     const selection = { documents: [document, replacement], selections: [{ ...snapshot.selections[0]!, documentId: replacement.id }] };
     expect(resolveApplicationResume({}, selection, 'alice', settings).context?.revision)
@@ -95,7 +98,7 @@ describe('application resume context', () => {
     const attachment = { ...attached, document: { ...attached.document!, extraction: { status: 'ready' as const, originalText, warnings: [] } } };
     const { context } = resolveApplicationResume({ attachment }, snapshot, 'alice', settings);
     expect(buildResumeContext(context!, [], (value) => value, [], 'Describe your Go experience').sections).toEqual([
-      { document: 'Resume', section: 'Work experience', text: '2019–2024: React dashboard\n\n2025–2026: Go migration' },
+      { document: 'Resume', section: 'Work experience', text: 'WORK EXPERIENCE\n2019–2024: React dashboard\n\n2025–2026: Go migration' },
     ]);
   });
 

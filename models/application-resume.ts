@@ -19,6 +19,7 @@ export interface ApplicationResume {
   mime?: string;
   document?: ApplicantDocument;
   documentId?: string;
+  useForAI?: boolean;
   browserDocumentId?: string;
   replaced?: boolean;
   message?: string;

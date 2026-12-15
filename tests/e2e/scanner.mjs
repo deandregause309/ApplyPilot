@@ -36,8 +36,17 @@ const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
 const gridUnityLive = argv.includes('--gridunity-live');
 const gridUnityMissing = argv.includes('--gridunity-missing');
-const gridUnityPartial = argv.includes('--gridunity-partial');
-const gridUnity = gridUnityLive || gridUnityMissing || gridUnityPartial || argv.includes('--gridunity');
+const gridUnityPartial = argv.includes('--gridunity-partial') || env.APPLYPILOT_TEST_GRIDUNITY === 'partial';
+const gridUnityFixture = argv.includes('--gridunity-fixture') || ['1', 'partial'].includes(env.APPLYPILOT_TEST_GRIDUNITY);
+const gridUnity = gridUnityLive || gridUnityMissing || gridUnityPartial || gridUnityFixture || argv.includes('--gridunity');
+const gridUnityResumePath = argv.find((arg) => arg.startsWith('--gridunity-resume='))?.slice('--gridunity-resume='.length);
+const gridUnityReportPath = argv.find((arg) => arg.startsWith('--gridunity-report='))?.slice('--gridunity-report='.length);
+if ((gridUnityResumePath || gridUnityReportPath) && (!gridUnity || gridUnityMissing || gridUnityPartial || !gridUnityResumePath || !gridUnityReportPath)) {
+  throw new Error('Use --gridunity-live or --gridunity with both --gridunity-resume=PATH and --gridunity-report=PATH to verify a selected resume privately.');
+}
+if (gridUnityFixture && (gridUnityLive || gridUnityMissing || gridUnityResumePath)) {
+  throw new Error('The deterministic GridUnity fixture is available only for the complete or partial synthetic résumé.');
+}
 const ollamaModel = env.APPLYPILOT_TEST_OLLAMA_MODEL ?? 'qwen2.5:7b';
 const ollamaEndpoint = argv.find((arg) => arg.startsWith('--ollama-endpoint='))?.split('=')[1] ??
   env.APPLYPILOT_TEST_OLLAMA_ENDPOINT ?? 'http://localhost:11434';
@@ -338,7 +347,8 @@ async function run() {
   await text('Active profile');
   if (gridUnity) {
     await exerciseGridUnity({ root, panel, host, send, page, ui, text, click, eventually, scan, fixture,
-      ollamaEndpoint, ollamaModel, live: gridUnityLive, missing: gridUnityMissing, partial: gridUnityPartial });
+      ollamaEndpoint, ollamaModel, fixtureOllama: gridUnityFixture, live: gridUnityLive, missing: gridUnityMissing, partial: gridUnityPartial,
+      selectedResumePath: gridUnityResumePath, reportPath: gridUnityReportPath });
     return;
   }
   if (attachedResumes) {

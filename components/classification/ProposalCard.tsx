@@ -22,7 +22,7 @@ const sources: Record<PlanEntry['source'], string> = {
 };
 
 export function ProposalCard({ entry, field, profile, override, canSave, setOverride, setBinding, saveMapping, selected, setSelected,
-  fresh, highlight, result, fillField, saveAnswer, generationNote }: {
+  fresh, highlight, result, fillField, saveAnswer, generationNote, openAnswerEditor }: {
   entry: PlanEntry;
   field: ScannedField;
   profile: ApplicantProfile | null;
@@ -37,6 +37,7 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
   highlight: () => void;
   result?: OperationResult;
   fillField?: () => void;
+  openAnswerEditor?: number;
   saveAnswer?: ReactNode;
   generationNote?: string;
 }) {
@@ -92,7 +93,7 @@ export function ProposalCard({ entry, field, profile, override, canSave, setOver
     {generationNote && <p className="mt-1 text-xs text-amber-900 wrap-anywhere">{generationNote}</p>}
     {multiline && <TextareaAnswerEditor field={field} entry={entry} override={override} source={sources[entry.source]}
       canEdit={Boolean(profile && field.interactable && !manual && entry.status !== 'UNSUPPORTED_FIELD')}
-      setOverride={setOverride} highlight={highlight} fill={fillField} save={saveAnswer} />}
+      setOverride={setOverride} highlight={highlight} fill={fillField} save={saveAnswer} openEditor={openAnswerEditor} />}
     <details className="mt-1 text-xs">
       <summary className="cursor-pointer py-1 font-medium text-sky-800">Field details</summary>
       <div className="space-y-2 border-t border-slate-100 pt-2 text-slate-700">

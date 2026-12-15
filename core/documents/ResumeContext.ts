@@ -1,9 +1,20 @@
 import { activeDocument, type ApplicantDocument, type DocumentPreferences, type DocumentSnapshot } from '../../models/document';
-import { documentSections, type DocumentSection } from './Text';
+import type { ApplicationResume } from '../../models/application-resume';
+import { documentHeading, documentSections, type DocumentSection } from './Text';
 import { normalizeText } from '../classification/TextNormalizer';
 
-export interface ResumeContextSource { documents: ApplicantDocument[]; limit: number; revision: string; tailored?: boolean; blocked?: boolean }
+export interface ResumeContextSource { documents: ApplicantDocument[]; limit: number; revision: string; tailored?: boolean; blocked?: boolean;
+  resumeSource?: ApplicationResume['source'] | 'ACTIVE' }
 export type ResumeSection = { document: 'Resume' | 'Cover letter'; section: DocumentSection; text: string };
+export const resumeRoleHeading = /^[^\n|•]{2,100}\|[^\n|]{0,85}\b(?:engineer|developer|manager|architect|lead|analyst|consultant|administrator|director|specialist)\b/i;
+
+export function employmentPassages(text: string) {
+  // Some PDF extracts put each employer under one heading without blank lines.
+  const lines = text.split('\n');
+  const starts = lines.flatMap((line, index) => index > 0 && resumeRoleHeading.test(line) ? [index] : []);
+  return starts.length ? [0, ...starts].map((start, index) => lines.slice(start, starts[index]).join('\n')) : text.split(/\n\s*\n/);
+}
+
 export function documentContextRevision(documents: ApplicantDocument[], limit: number) {
   return documents.length ? JSON.stringify([limit, documents.map(({ id, updatedAt, checksum }) => [id, updatedAt, checksum])]) : undefined;
 }
@@ -22,8 +33,19 @@ export function readableResumeSections(source: ResumeContextSource, knownFacts: 
   const seen = new Set(knownFacts.flatMap((value) => value.split(/\n|(?<=[.!?])\s+/)).map(normalizeText).filter(Boolean));
   const sections: ResumeSection[] = [];
   for (const item of source.documents) {
-    const text = item.extraction.correctedText ?? item.extraction.originalText;
-    for (const section of documentSections(text)) {
+    let text = (item.extraction.correctedText ?? item.extraction.originalText).trim();
+    if (item.category === 'RESUME') {
+      const lines = text.split(/\r?\n/);
+      const contact = /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i;
+      const contactIndex = lines.slice(0, 4).findIndex((line) => contact.test(line));
+      const name = lines[0] ?? '';
+      if (contactIndex > 0 && !lines.slice(0, contactIndex).some(documentHeading) &&
+        /^[\p{Lu}][\p{L}.'’-]+(?:[ \t]+[\p{Lu}][\p{L}.'’-]+){1,3}$/u.test(name)) {
+        // Contact rows often include the home city and postal code alongside the email or phone.
+        text = lines.filter((_, index) => index !== 0 && index !== contactIndex).join('\n').trimStart();
+      }
+    }
+    for (const section of documentSections(text, source.tailored)) {
       if (excluded.includes(section.title)) continue;
       const cleanLines = (paragraph: string) => paragraph.split('\n').flatMap((line) => {
         if (/^(?:\s*(?:contact|date of birth|home address|street address|driver.?s? licen[cs]e|tax(?:payer)? id|marital status|national origin|demographic|passport|ssn)\b)|\b(?:password|api key)\s*[:=]/i.test(line) ||

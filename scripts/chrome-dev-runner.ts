@@ -3,61 +3,126 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExtensionRunner, Wxt } from 'wxt';
 
-interface LoadUnpackedResponse {
+interface DevToolsMessage {
   id?: number;
-  result?: { id?: string };
+  result?: unknown;
   error?: { message: string };
 }
 
-function installExtension({ incoming, outgoing }: RemoteDebuggingPipes, path: string): Promise<string> {
-  // Chrome's private DevTools pipe carries NUL-delimited JSON messages.
-  return new Promise((resolve, reject) => {
-    let buffered = '';
-    const timeout = setTimeout(() => fail(new Error('Chrome did not respond while loading ApplyPilot.')), 10_000);
+function devTools({ incoming, outgoing }: RemoteDebuggingPipes) {
+  const commands = new Map<number, (error: Error | undefined, result?: unknown) => void>();
+  let nextId = 0;
+  let buffer = '';
 
-    function cleanup() {
-      clearTimeout(timeout);
+  function onData(chunk: string) {
+    buffer += chunk;
+    let delimiter = buffer.indexOf('\0');
+    while (delimiter !== -1) {
+      const message = JSON.parse(buffer.slice(0, delimiter)) as DevToolsMessage;
+      buffer = buffer.slice(delimiter + 1);
+      if (message.id !== undefined) {
+        commands.get(message.id)?.(message.error && new Error(message.error.message), message.result);
+      }
+      delimiter = buffer.indexOf('\0');
+    }
+  }
+
+  function fail(error: Error) {
+    for (const command of commands.values()) command(error);
+  }
+  const closed = () => fail(new Error('Chrome closed while loading ApplyPilot.'));
+  incoming.setEncoding('utf8');
+  incoming.on('data', onData);
+  incoming.once('close', closed);
+  incoming.once('error', fail);
+  outgoing.once('error', fail);
+
+  return {
+    send<T>(method: string, params?: object, sessionId?: string): Promise<T> {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        const finish = (error: Error | undefined, result?: unknown) => {
+          clearTimeout(timeout);
+          commands.delete(id);
+          if (error) reject(error);
+          else resolve(result as T);
+        };
+        const timeout = setTimeout(() => finish(new Error(`Chrome did not respond to ${method}.`)), 10_000);
+        commands.set(id, finish);
+        // Chrome's private DevTools pipe carries NUL-delimited JSON messages.
+        outgoing.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+      });
+    },
+    close() {
       incoming.off('data', onData);
-      incoming.off('close', onClose);
+      incoming.off('close', closed);
       incoming.off('error', fail);
       outgoing.off('error', fail);
-    }
+    },
+  };
+}
 
-    function fail(error: Error) {
-      cleanup();
-      reject(error);
-    }
+async function poll<T>(check: () => Promise<T | undefined>, timeout = 4000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const value = await check();
+    if (value !== undefined) return value;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+}
 
-    function onClose() {
-      fail(new Error('Chrome closed before ApplyPilot was loaded.'));
+async function extensionTab(protocol: ReturnType<typeof devTools>, url: string, expression: string) {
+  const { targetId } = await protocol.send<{ targetId: string }>('Target.createTarget', { url, background: true });
+  try {
+    const { sessionId } = await protocol.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    const pageReady = await poll(async () => {
+      const state = await protocol.send<{ result: { value?: boolean } }>('Runtime.evaluate', {
+        expression: `location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`, returnByValue: true,
+      }, sessionId).catch(() => undefined);
+      return state?.result.value || undefined;
+    });
+    if (!pageReady) throw new Error(`Chrome did not load the temporary development tab at ${url}.`);
+    const response = await protocol.send<{ result: { value?: { error?: string } }; exceptionDetails?: unknown }>(
+      'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+    if (response.exceptionDetails || response.result.value?.error) {
+      throw new Error(response.result.value?.error ?? 'Chrome could not refresh the development extension.');
     }
+  } finally {
+    await protocol.send('Target.closeTarget', { targetId }).catch(() => {});
+  }
+}
 
-    function onData(chunk: string) {
-      buffered += chunk;
-      let delimiter = buffered.indexOf('\0');
-      while (delimiter !== -1) {
-        const message = JSON.parse(buffered.slice(0, delimiter)) as LoadUnpackedResponse;
-        buffered = buffered.slice(delimiter + 1);
-        if (message.id === 1) {
-          if (!message.result?.id) {
-            fail(new Error(message.error?.message ?? 'Chrome did not return an extension ID.'));
-          } else {
-            cleanup();
-            resolve(message.result.id);
-          }
-          return;
-        }
-        delimiter = buffered.indexOf('\0');
-      }
+async function installExtension(pipes: RemoteDebuggingPipes, path: string) {
+  const protocol = devTools(pipes);
+  try {
+    const { id } = await protocol.send<{ id?: string }>('Extensions.loadUnpacked', { path });
+    if (!id) throw new Error('Chrome did not return an extension ID.');
+    const origin = `chrome-extension://${id}/`;
+    const url = origin + 'background.js';
+    const workers = async () => {
+      const { targetInfos } = await protocol.send<{ targetInfos: { type: string; url: string; targetId: string }[] }>('Target.getTargets');
+      return targetInfos.filter((target) => target.type === 'service_worker' && target.url === url);
+    };
+    const previous = new Set((await workers()).map(({ targetId }) => targetId));
+    // Loading the same unpacked ID can leave a registered background script from an earlier build.
+    await extensionTab(protocol, 'chrome://extensions/', `new Promise(resolve =>
+      chrome.developerPrivate.reload(${JSON.stringify(id)}, {failQuietly:true, populateErrorForUnpacked:true},
+        () => resolve({error:chrome.runtime.lastError?.message})))`);
+    const findReplacement = async () => {
+      const active = await workers();
+      if (active.some(({ targetId }) => previous.has(targetId))) return;
+      return active[0];
+    };
+    if (!await poll(findReplacement, 1500)) {
+      // Wake an idle worker without scanning an application or contacting Ollama.
+      await extensionTab(protocol, origin + 'resume-parser.html',
+        `chrome.runtime.sendMessage({type:'applypilot/dev-worker-probe'}).catch(() => undefined)`);
+      if (!await poll(findReplacement)) throw new Error('Chrome did not start the refreshed ApplyPilot background worker.');
     }
-
-    incoming.setEncoding('utf8');
-    incoming.on('data', onData);
-    incoming.once('close', onClose);
-    incoming.once('error', fail);
-    outgoing.once('error', fail);
-    outgoing.write(`${JSON.stringify({ id: 1, method: 'Extensions.loadUnpacked', params: { path } })}\0`);
-  });
+    return id;
+  } finally {
+    protocol.close();
+  }
 }
 
 export function createChromeDevRunner(wxt: Wxt): ExtensionRunner {
@@ -88,11 +153,11 @@ export function createChromeDevRunner(wxt: Wxt): ExtensionRunner {
         const pipes = chrome.remoteDebuggingPipes;
         if (!pipes) throw new Error('Chrome did not open its DevTools pipe.');
         const extensionId = await installExtension(pipes, wxt.config.outDir);
-        wxt.logger.success(`Opened Chrome (PID ${chrome.pid}) with ApplyPilot installed (${extensionId}).`);
+        wxt.logger.success(`Opened Chrome (PID ${chrome.pid}) with the refreshed ApplyPilot extension (${extensionId}).`);
       } catch (error) {
         chrome.kill();
         chrome = undefined;
-        throw new Error('Could not load ApplyPilot in Chrome. Automatic loading requires Chrome 126 or later.', { cause: error });
+        throw new Error('Could not load and verify ApplyPilot in Chrome. Automatic loading requires Chrome 126 or later.', { cause: error });
       }
     },
 

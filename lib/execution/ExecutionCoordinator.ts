@@ -57,7 +57,7 @@ async function send(session: ExecutionSession, action: Action, panelId: string, 
 }
 
 export function createExecutionCoordinator(publish: (session: ExecutionSession) => void, options: {
-  deliver?: (request: ExecutionRequest) => Promise<unknown>; initial?: ExecutionSession;
+  deliver?: (request: ExecutionRequest) => Promise<unknown>; initial?: ExecutionSession; continueOnFieldChange?: boolean;
 } = {}) {
   const panelId = crypto.randomUUID();
   const deliver = options.deliver ?? ((request) => browser.runtime.sendMessage(request));
@@ -106,7 +106,7 @@ export function createExecutionCoordinator(publish: (session: ExecutionSession) 
             if (!response.result) break;
             results.push(response.result);
             update({ results: [...results] });
-            if (response.result.status === 'STALE_PLAN') issue = 'STALE_PLAN';
+            if (response.result.status === 'STALE_PLAN' && !options.continueOnFieldChange) issue = 'STALE_PLAN';
             if (response.result.status === 'CANCELLED') stopRequested = true;
           }
         }

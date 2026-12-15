@@ -1,7 +1,6 @@
 import type { GeneratedAnswer, GenerationError, GenerationRequest, ImportedGeneration } from './AnswerGeneration';
 import type { ExecutionSession } from '../../models/execution';
-import type { OllamaStage, QuestionAttempt } from './Ollama';
-import type { ResumeRequestEvidence, resumeAnalysisCounts } from './ResumeAnalysis';
+import type { OllamaDraftAttempt, OllamaRequestEvidence, OllamaStage, QuestionAttempt } from './Ollama';
 
 export interface GenerationSession {
   version: 1;
@@ -14,9 +13,10 @@ export interface GenerationSession {
   apiDispatched?: boolean;
   questionsProcessed?: number;
   questionAttempts?: Record<string, QuestionAttempt>;
-  requestEvidence?: Record<string, ResumeRequestEvidence>;
-  lastPrompt?: ResumeRequestEvidence['messages'];
-  resumeAnalysis?: ReturnType<typeof resumeAnalysisCounts> & { chunks: number; incomplete: boolean; cached: boolean };
+  requestEvidence?: Record<string, Omit<OllamaRequestEvidence, 'messages' | 'rawResponse' | 'resumeContext' | 'jobContext'>>;
+  captureDiagnostics?: boolean;
+  draftAttempts?: Record<string, OllamaDraftAttempt[]>;
+  lastPrompt?: OllamaRequestEvidence['messages'];
   processing?: { ids: string[]; stage: OllamaStage };
   batchIssues?: GenerationError[];
   failureStage?: 'preflight' | 'generation' | 'validation' | 'execution';
@@ -33,6 +33,26 @@ export interface GenerationSession {
 
 export function startGeneration(request: GenerationRequest): GenerationSession {
   return { version: 1, request, createdAt: new Date().toISOString(), status: 'prompt-ready', answers: [], issues: [] };
+}
+
+export type GenerationQuestionStatus = 'READY' | 'PARTIAL_EVIDENCE' | 'NEEDS_INFORMATION' |
+  'GENERATION_ERROR' | 'VALIDATION_ERROR' | 'FILL_ERROR';
+
+export function generationQuestionStatus(session: GenerationSession, questionId: string): GenerationQuestionStatus | undefined {
+  const fieldId = session.request.questions.find(({ id }) => id === questionId)?.fieldId;
+  const result = session.execution?.results.find((row) => row.fieldId === fieldId);
+  const issues = session.issues.filter((issue) => issue.questionId === questionId || issue.questionId === undefined && session.status === 'failed');
+  if (issues.some(({ code }) => code === 'execution-failed') ||
+    result && (result.status !== 'FILLED' && result.status !== 'ALREADY_CORRECT' || result.verification !== 'verified')) return 'FILL_ERROR';
+  const answer = session.answers.find((answer) => answer.questionId === questionId);
+  if (!result && answer?.status === 'ready' && session.status === 'failed' && session.failureStage === 'execution' &&
+    session.request.preferences.autoFillDrafts) return 'FILL_ERROR';
+  if (answer) return answer.status === 'ready' ? 'READY' : answer.status === 'partial_evidence' ? 'PARTIAL_EVIDENCE' : 'NEEDS_INFORMATION';
+  if (issues.some(({ code }) => code === 'stale-scope') || session.failureStage === 'preflight') return;
+  if (issues.some(({ code }) => code === 'invalid-answer')) return 'VALIDATION_ERROR';
+  if (issues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response')) return 'GENERATION_ERROR';
+  if (session.status === 'failed' && session.failureStage === 'validation') return 'VALIDATION_ERROR';
+  if (issues.length || session.status === 'failed') return 'GENERATION_ERROR';
 }
 
 export function recordImport(session: GenerationSession, imported: ImportedGeneration): GenerationSession {

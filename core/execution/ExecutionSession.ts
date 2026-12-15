@@ -73,13 +73,13 @@ export function createExecutionSession(document: Document, sources: {
 }, adapters: readonly HandlerFactory[] = []) {
   const handlers = [fileHandler, ...adapters, dependentNativeSelect, ...nativeHandlers, observableDropdown];
   let active: Active | null = null;
-  let previous: { session: Active; expiresAt: number } | undefined;
+  let previous: { session: Active; expiresAt: number }[] = [];
   let expires: ReturnType<typeof setTimeout> | undefined;
   function dispose() {
     clearTimeout(expires);
     active?.controller.abort();
     active = null;
-    previous = undefined;
+    previous = [];
   }
   function arm(duration: number) {
     clearTimeout(expires);
@@ -302,9 +302,14 @@ export function createExecutionSession(document: Document, sources: {
           !scan.result.frames.some((frame) => frame.id === frameId && frame.access === 'accessible'))) return reply('FRAME_UNAVAILABLE');
         if (command.approved.some(({ fieldId, frameId }) =>
           scan.liveFields.get(fieldId)?.field.frameId !== frameId)) return reply('FIELD_UNAVAILABLE');
-        const prior = command.backgroundText && active?.finished && active.undo.size ? active : undefined;
+        const now = Date.now();
+        const history = previous.filter(({ session, expiresAt }) => expiresAt > now && scoped(session.scope));
+        if ((command.backgroundText || active?.backgroundText) && active?.finished && active.undo.size && scoped(active.scope)) {
+          history.unshift({ session: { ...active, controller: new AbortController() }, expiresAt: now + undoMs });
+        }
         dispose();
-        if (prior) previous = { session: { ...prior, controller: new AbortController() }, expiresAt: Date.now() + undoMs };
+        // A reviewed draft can follow the background textarea fill and its prior profile batch.
+        previous = history.slice(0, 2);
         active = { owner: command.owner, scope: command.scope, controller: new AbortController(),
           resolve: createElementResolver(document, scan, sources.rescan), approved: new Map(command.approved.map((ref) => [ref.id, ref])),
           dependencies: relatedDropdowns(scan),
@@ -314,8 +319,9 @@ export function createExecutionSession(document: Document, sources: {
         return reply();
       }
       if (command.action === 'undo' && (active?.busy || active && !active.finished)) return reply('BUSY');
-      const session = command.action === 'undo' && previous && previous.expiresAt > Date.now() &&
-        previous.session.scope.sessionId === command.scope.sessionId ? previous.session : active;
+      const retained = command.action === 'undo' ? previous.find(({ session, expiresAt }) =>
+        expiresAt > Date.now() && session.scope.sessionId === command.scope.sessionId)?.session : undefined;
+      const session = retained ?? active;
       if (!session || session.owner !== command.owner ||
         Object.keys(session.scope).some((key) => session.scope[key as keyof ExecutionScope] !== command.scope[key as keyof ExecutionScope])) {
         return reply('STALE_PLAN');
