@@ -24,6 +24,76 @@ const generate = (signal = new AbortController().signal) => ollama.generate(requ
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('rejects the Lever skills-only answer even when the resume supports every word', () => {
+  const originalQuestion = 'Describe a time when you developed or optimized a machine learning protocol for large scale data that led to a meaningful improvement in results or workflow.';
+  const question = { ...request.questions[0]!, constraints: {}, originalQuestion, category: questionCategory(originalQuestion) };
+  const fragment = 'I used Python and ML evaluation methods.';
+  const documented = 'I developed a machine learning evaluation pipeline with Python and processed 12 million records in batches. Evaluation time fell from 48 minutes to 19 minutes.';
+  const batch = { ...request, questions: [question], applicant: { ...request.applicant, summary: fragment, additionalFacts: documented } };
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: ['S2'], answer: fragment },
+    batch, question)).toMatchObject({ ok: false, error: { rejection: 'INSUFFICIENT_QUESTION_COVERAGE' } });
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: ['S3'], answer: 'I used Python for evaluation by' },
+    batch, question)).toMatchObject({ ok: false, error: { rejection: 'INCOMPLETE_SENTENCE' } });
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: ['S3'], answer: documented },
+    batch, question)).toMatchObject({ ok: true, value: { status: 'ready' } });
+  const original = 'I replaced repeated Python dataframe joins with batched DuckDB queries in a machine learning evaluation pipeline for 12 million feature rows. End-to-end evaluation time fell from 48 minutes to 19 minutes.';
+  const optimization = { ...batch, applicant: { ...batch.applicant, additionalFacts: original } };
+  const row = { questionId: question.id, status: 'ready', evidence: ['S3'] };
+  const [method] = original.split('. ');
+  expect(validateGeneratedAnswer({ ...row, answer: method + '. Evaluation runtime dropped from 48 to 19 minutes.' },
+    optimization, question)).toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validateGeneratedAnswer({ ...row, answer: method + '. Evaluation runtime dropped from 48 to 15 minutes.' },
+    optimization, question)).toMatchObject({ ok: false, error: { rejection: 'UNSUPPORTED_MEASUREMENT' } });
+  expect(validateGeneratedAnswer({ ...row, answer: method + '. Model training time dropped from 48 to 19 minutes.' },
+    optimization, question)).toMatchObject({ ok: false, error: { rejection: 'UNSUPPORTED_MEASUREMENT' } });
+});
+
+it('accumulates a slow structured stream and requires the final Ollama event', async () => {
+  vi.useFakeTimers();
+  try {
+    const first = '{"status":"ready","answer":"A registered agent ';
+    const final = 'receives official notices."}';
+    let complete = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/api/tags')) return tags();
+      if (url.endsWith('/api/show')) return modelDetails();
+      const body = new ReadableStream<Uint8Array>({ start(controller) {
+        const encoder = new TextEncoder();
+        const row = JSON.stringify({ message: { content: first } }) + '\n';
+        controller.enqueue(encoder.encode(row.slice(0, 17)));
+        setTimeout(() => {
+          controller.enqueue(encoder.encode(row.slice(17) + JSON.stringify({ message: { content: final } }) + '\n'));
+          if (complete) controller.enqueue(encoder.encode(JSON.stringify({ done: true })));
+          controller.close();
+        }, 35_000);
+      } });
+      return new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } });
+    }));
+    const answer = generate();
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(JSON.parse(await answer).answers).toMatchObject([{ answer: 'A registered agent receives official notices.' }]);
+    complete = false;
+    const truncated = expect(generate()).rejects.toThrow('incomplete');
+    await vi.advanceTimersByTimeAsync(35_000);
+    await truncated;
+  } finally { vi.useRealTimers(); }
+});
+
+it('retries a temporary HTTP 503 once the local model becomes available', async () => {
+  let chats = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    if (++chats === 1) return new Response('', { status: 503 });
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', answer: 'A registered agent receives official notices.',
+    }) } });
+  }));
+  const run = await generateOllamaBatches(request, new AbortController().signal, async () => {});
+  expect(chats).toBe(2);
+  expect(run.issues).toEqual([]);
+  expect(JSON.parse(run.output).answers).toHaveLength(1);
+});
 it('rejects an unrelated grounded fragment and flags missing production LLM components', () => {
   const originalQuestion = 'Pick one LLM system you put into production. What worked the way you expected, what was the biggest gap between expectations and actual behavior, and how did you measure it?';
   const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
@@ -179,7 +249,7 @@ it('reports missing technology experience before dispatching a question to Ollam
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('rejects a grounded sentence that omits the requested technology and recovers the documented answer', async () => {
+it('rejects a grounded sentence that omits the requested technology even when the model repeats it on correction', async () => {
   const originalQuestion = 'Describe your 3+ years of professional experience delivering React software to production.';
   const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
   const documented = 'From 2019 to 2024, I spent five years delivering React software to production.';
@@ -199,7 +269,8 @@ it('rejects a grounded sentence that omits the requested technology and recovers
       return validated.ok ? { answers: [validated.value], issues: [] } : { issues: [validated.error] };
     },
   });
-  expect(JSON.parse(result.output)).toMatchObject({ answers: [{ status: 'ready', answer: documented }] });
+  expect(JSON.parse(result.output).answers).toEqual([]);
+  expect(result.issues[0]).toMatchObject({ code: 'invalid-answer' });
 });
 
 it('accepts loopback HTTP endpoints with configurable ports and rejects external URLs', () => {
@@ -243,7 +314,7 @@ it('parses the actual message content and rejects incomplete replies and remote 
   vi.stubGlobal('fetch', fetch);
   await expect(generate()).resolves.toBe(content);
   expect(fetch).toHaveBeenNthCalledWith(3, 'http://localhost:11434/api/chat',
-    expect.objectContaining({ method: 'POST', body: JSON.stringify(ollamaChatRequest(request)) }));
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ ...ollamaChatRequest(request), stream: true }) }));
   await expect(generate()).rejects.toThrow('incomplete');
   await expect(generate()).rejects.toThrow('remote service');
   expect(fetch).toHaveBeenCalledTimes(8);
@@ -379,7 +450,7 @@ it('retries a malformed response once and accepts the corrected answer for the s
   expect(JSON.parse(result.output).answers).toEqual([{ questionId: 'q1', status: 'ready', answer: 'A registered agent receives official notices.' }]);
 });
 
-it('preserves the generated supported controls for review when a retry still links unrelated tools', async () => {
+it('keeps the textarea empty when the corrected draft still links unrelated tools', async () => {
   const question = { ...request.questions[0]!, constraints: {},
     originalQuestion: 'How did you implement security controls as platform guardrails?' };
   const supported = 'I built least-privilege IAM, VPC network segmentation, secrets management and Okta identity guardrails.';
@@ -404,14 +475,15 @@ it('preserves the generated supported controls for review when a retry still lin
     },
   });
   expect(replies).toHaveLength(2);
-  expect(replies[1]).toMatchObject({ previousDraft: expect.stringContaining('Terraform'), supportedDraft: supported,
+  expect(replies[1]).not.toHaveProperty('previousDraft');
+  expect(replies[1]).toMatchObject({ verifiedSourceDraft: expect.stringContaining('least-privilege IAM'),
     rejectedClaims: [expect.objectContaining({ claim: expect.stringContaining('Terraform') })],
     primaryWorkEvidence: [expect.objectContaining({ id: 'R1', text: expect.stringContaining('least-privilege IAM') })] });
-  expect(JSON.parse(result.output).answers).toMatchObject([{ status: 'partial_evidence', evidence: ['R1'], answer: supported }]);
-  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toEqual([]);
+  expect(result.issues[0]).toMatchObject({ code: 'invalid-answer' });
 });
 
-it('retains a complete set of documented controls after removing unsubstantiated links from the corrected output', async () => {
+it('writes the model rewrite when it removes unsubstantiated links and retains documented controls', async () => {
   const question = { ...request.questions[0]!, constraints: {},
     originalQuestion: 'How did you implement security controls as platform guardrails?' };
   const batch = { ...request, questions: [question], applicant: { ...request.applicant, documentContext: {
@@ -419,13 +491,16 @@ it('retains a complete set of documented controls after removing unsubstantiated
       text: 'Harborline Systems | Platform Engineer\n• Build least-privilege IAM, VPC network segmentation, secrets management and Okta identity guardrails.\n' +
         '• Establish SLOs, Datadog monitoring and CloudWatch logging defaults.' }],
   } } };
+  let calls = 0;
   const fetch = vi.fn(async (url: string) => {
     if (url.endsWith('/api/tags')) return tags();
     if (url.endsWith('/api/show')) return modelDetails();
+    calls++;
     return Response.json({ done: true, message: { content: JSON.stringify({
       status: 'ready', evidence: ['R1'], missingInformation: [],
-      answer: 'Specifically, I implemented least-privilege IAM policies, VPC network segmentation, and secrets management using Okta. ' +
-        'Additionally, I established Service Level Objectives (SLOs), Datadog monitoring, and CloudWatch logging defaults to continuously monitor and alert on service behavior.',
+      answer: calls === 1 ? 'I implemented secrets management using Okta.' :
+        'I built least-privilege IAM policies, VPC network segmentation, secrets management and Okta identity guardrails. ' +
+        'I established SLOs, Datadog monitoring and CloudWatch logging defaults.',
     }) } });
   });
   vi.stubGlobal('fetch', fetch);
@@ -438,8 +513,8 @@ it('retains a complete set of documented controls after removing unsubstantiated
   expect(fetch.mock.calls.filter(([url]) => url.endsWith('/api/chat'))).toHaveLength(2);
   const [answer] = JSON.parse(result.output).answers;
   expect(answer).toMatchObject({ status: 'ready', evidence: ['R1'] });
-  expect(answer.answer).toContain('least-privilege IAM policies, VPC network segmentation, and secrets management.');
-  expect(answer.answer).toContain('Datadog monitoring, and CloudWatch logging defaults.');
+  expect(answer.answer).toContain('least-privilege IAM policies, VPC network segmentation, secrets management');
+  expect(answer.answer).toContain('Datadog monitoring and CloudWatch logging defaults.');
   expect(answer.answer).not.toMatch(/using Okta|to continuously monitor/);
   expect(result.issues).toEqual([]);
 });
@@ -524,7 +599,7 @@ it('grounds a cited claim in another supplied resume passage without accepting u
 
 it.each([
   { retrySuffix: '', status: 'ready', recovery: 'validated' },
-  { retrySuffix: ', which demonstrated improved accuracy.', status: 'partial_evidence', recovery: 'partial' },
+  { retrySuffix: ', which demonstrated improved accuracy.', status: undefined, recovery: 'unsuccessful' },
 ])('recovers a professional answer with status $status and preserves validated details', async ({ retrySuffix, status, recovery }) => {
   const question = { ...request.questions[0]!, originalQuestion: 'Describe the RAG service you developed. How did you assess it?', constraints: {} };
   const source = 'I built a retrieval-augmented generation service with PostgreSQL. I evaluated it on 8 internal support questions.';
@@ -551,9 +626,14 @@ it.each([
   });
   expect(requests).toHaveLength(2);
   expect(requests[1]).toMatchObject({ applicantSources: [{ id: 'R1', text: source }], correctionSourceIds: ['R1'],
-    rejectedClaims: [expect.objectContaining({ claim: rejected })], supportedDraft: complete });
-  expect(result.issues).toEqual([]);
-  expect(JSON.parse(result.output).answers).toMatchObject([{ status, answer: complete }]);
+    rejectedClaims: [expect.objectContaining({ claim: rejected })] });
+  if (status) {
+    expect(result.issues).toEqual([]);
+    expect(JSON.parse(result.output).answers).toMatchObject([{ status, answer: complete }]);
+  } else {
+    expect(JSON.parse(result.output).answers).toEqual([]);
+    expect(result.issues[0]).toMatchObject({ code: 'invalid-answer' });
+  }
   expect(record).toHaveBeenCalledWith({ q1: expect.objectContaining({ attempts: 2, sent: true, received: true, recovery }) });
 });
 

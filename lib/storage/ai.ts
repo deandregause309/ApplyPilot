@@ -2,9 +2,10 @@ import { browser } from 'wxt/browser';
 import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, ollamaPipelineRevision, writingLanguages, writingLengths, writingStyles,
   type GenerationPreferences } from '../../models/ai';
 import { generationPending, type GenerationSession } from '../../core/ai/GenerationSession';
+import { deleteQueueRecords, listQueueRecords, readQueueRecord, watchQueueRecords, writeQueueRecord } from './application-queue';
 
 const preferencesKey = 'preferences.ai.v1';
-const sessionPrefix = 'application.ai-session.';
+export const sessionPrefix = 'application.ai-session.';
 const credentialKey = 'credentials.openai.session';
 const bridgeKey = 'credentials.codex.bridge';
 const sessionKey = (tabId: number, profileId: string) => sessionPrefix + tabId + '.' + profileId;
@@ -54,15 +55,13 @@ export async function saveGenerationPreferences(patch: Partial<GenerationPrefere
 
 export async function readGenerationSession(tabId: number, profileId: string): Promise<GenerationSession | null> {
   const key = sessionKey(tabId, profileId);
-  const value = (await browser.storage.session.get(key))[key] as GenerationSession | undefined;
+  const value = await readQueueRecord<GenerationSession>(key);
   return value?.version === 1 && value.request?.scope?.tabId === tabId && value.request.scope.profileId === profileId ? value : null;
 }
 
 export async function pendingAutomaticSessions() {
-  const values = await browser.storage.session.get(null);
-  return Object.entries(values).flatMap(([key, value]) => {
-    if (!key.startsWith(sessionPrefix)) return [];
-    const session = value as GenerationSession;
+  const values = await listQueueRecords<GenerationSession>(sessionPrefix);
+  return values.flatMap(({ value: session }) => {
     return session?.request?.preferences?.provider === 'OLLAMA_LOCAL' && typeof session.windowId === 'number' &&
       generationPending(session) ? [session] : [];
   });
@@ -70,11 +69,12 @@ export async function pendingAutomaticSessions() {
 
 export function watchGenerationSession(tabId: number, profileId: string, changed: () => void) {
   const key = sessionKey(tabId, profileId);
+  const unwatch = watchQueueRecords(key, changed);
   const listener: Parameters<typeof browser.storage.onChanged.addListener>[0] = (changes, area) => {
     if (area === 'session' && Object.hasOwn(changes, key) || area === 'local' && Object.hasOwn(changes, preferencesKey)) changed();
   };
   browser.storage.onChanged.addListener(listener);
-  return () => browser.storage.onChanged.removeListener(listener);
+  return () => { unwatch(); browser.storage.onChanged.removeListener(listener); };
 }
 
 export function watchGenerationPreferences(changed: () => void) {
@@ -93,7 +93,7 @@ export async function updateGenerationSession(tabId: number, profileId: string, 
     if (!current || current.request.requestId !== requestId) return false;
     const next = await update(current);
     if (!next) return false;
-    await browser.storage.session.set({ [key]: next });
+    await writeQueueRecord(key, next);
     return true;
   });
 }
@@ -113,13 +113,21 @@ export async function saveGenerationSession(next: GenerationSession, expectedReq
         throw new Error('An AI request is already in progress for this tab. Wait for it or cancel it before retrying.');
       }
     }
-    await browser.storage.session.set({ [key]: next });
+    await writeQueueRecord(key, next);
   }));
 }
 
 export async function removeGenerationSessions(tabId: number) {
-  const prefix = sessionPrefix + tabId + '.';
+  await deleteQueueRecords(sessionPrefix + tabId + '.');
+}
+
+export async function migrateQueueSessions() {
   const stored = await browser.storage.session.get(null);
-  const keys = Object.keys(stored).filter((key) => key.startsWith(prefix));
+  const keys = Object.keys(stored).filter((key) => key.startsWith(sessionPrefix));
+  for (const key of keys) {
+    await navigator.locks.request(key, async () => {
+      if (!await readQueueRecord(key)) await writeQueueRecord(key, stored[key]);
+    });
+  }
   if (keys.length) await browser.storage.session.remove(keys);
 }

@@ -10,11 +10,14 @@ let database: Promise<IDBDatabase> | undefined;
 
 function open() {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1);
-    request.onupgradeneeded = () => {
-      const documents = request.result.createObjectStore('documents', { keyPath: 'id' });
-      documents.createIndex('duplicate', ['metadata.profileId', 'metadata.category', 'metadata.checksum'], { unique: true });
-      request.result.createObjectStore('selections', { keyPath: ['profileId', 'category'] });
+    const request = indexedDB.open(databaseName, 2);
+    request.onupgradeneeded = ({ oldVersion }) => {
+      if (oldVersion < 1) {
+        const documents = request.result.createObjectStore('documents', { keyPath: 'id' });
+        documents.createIndex('duplicate', ['metadata.profileId', 'metadata.category', 'metadata.checksum'], { unique: true });
+        request.result.createObjectStore('selections', { keyPath: ['profileId', 'category'] });
+      }
+      request.result.createObjectStore('applicationQueue');
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => { request.result.close(); database = undefined; };
@@ -31,6 +34,23 @@ function result<T>(request: IDBRequest<T>) {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+export async function queueTransaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>) {
+  const tx = (await open()).transaction('applicationQueue', mode);
+  const done = new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('The application queue transaction was interrupted.'));
+  });
+  try {
+    const [value] = await Promise.all([result(run(tx.objectStore('applicationQueue'))), done]);
+    return value;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+      throw new Error('Local storage is full. Free space before queuing another application.', { cause: error });
+    }
+    throw error;
+  }
 }
 
 async function transaction<T>(mode: IDBTransactionMode, run: (documents: IDBObjectStore, selections: IDBObjectStore) => Promise<T>) {
@@ -72,9 +92,12 @@ function verified(value: StoredDocument | undefined): StoredDocument | undefined
 }
 
 export const documentRepository = {
-  async list() {
+  async list(profileId?: string) {
     return transaction('readonly', async (documents, selections) => {
-      const [rows, active] = await Promise.all([result(documents.getAll()), result(selections.getAll())]);
+      const range = profileId === undefined ? undefined : IDBKeyRange.bound([profileId], [profileId, []]);
+      const [rows, active] = await Promise.all([
+        result(range ? documents.index('duplicate').getAll(range) : documents.getAll()), result(selections.getAll(range)),
+      ]);
       return { documents: (rows as StoredDocument[]).flatMap((row) => verified(row) ? [row.metadata] : []),
         selections: active as DocumentSelection[] };
     });

@@ -18,6 +18,7 @@ import type { SemanticField } from '../classification/SemanticFieldRegistry';
 
 const idleMs = 30_000;
 const undoMs = 15 * 60_000;
+const backgroundUndoMs = 24 * 60 * 60_000;
 // Chrome can schedule each verification sample up to a second later in an inactive tab.
 const backgroundVerificationMs = 2400;
 const backgroundOperationMs = 3500;
@@ -32,12 +33,14 @@ interface Active {
   dependencies: Map<string, string[]>;
   approved: Map<string, OperationApproval>;
   attempted: Set<string>;
+  receipts?: Map<string, Promise<OperationResult>>;
   settings: ExecutionSettings;
   undo: Map<string, RestorePoint>;
   busy: boolean;
   finished: boolean;
   finishPending: boolean;
   backgroundText?: true;
+  backgroundProfile?: true;
 }
 
 const downstream: Partial<Record<SemanticField, SemanticField[]>> = {
@@ -106,13 +109,13 @@ export function createExecutionSession(document: Document, sources: {
       session.controller = new AbortController();
       sources.finish(session.settings.rescan);
     }
-    arm(undoMs);
+    arm(session.backgroundText || session.backgroundProfile ? backgroundUndoMs : undoMs);
   }
   function handler(session: Active, operation: FillOperation, deadline: number, selected: (id: OperationResult['handler']) => void,
     resolved?: () => void) {
     const backgroundText = session.backgroundText && !operation.overwrite &&
       ['SET_TEXTAREA', 'SET_CONTENTEDITABLE'].includes(operation.kind);
-    if (!scoped(session.scope) || document.visibilityState === 'hidden' && !backgroundText) throw new ControlError('STALE_PLAN');
+    if (!scoped(session.scope) || document.visibilityState === 'hidden' && !backgroundText && !session.backgroundProfile) throw new ControlError('STALE_PLAN');
     const original = session.resolve.original(operation.fieldId);
     if (!original) throw new ControlError('TARGET_NOT_FOUND');
     const current = session.resolve.resolve(operation.fieldId);
@@ -163,7 +166,7 @@ export function createExecutionSession(document: Document, sources: {
       mappings: [], settings: defaultAnalysisSettings });
     if (original.field.dropdown && originalClassification.category === 'Employment eligibility') return result('SKIPPED_REVIEW_REQUIRED');
     if (originalClassification.sensitive && !operation.reviewed) return result('SKIPPED_REVIEW_REQUIRED');
-    const operationTimeout = session.backgroundText ? Math.max(backgroundOperationMs, session.settings.operationTimeout) :
+    const operationTimeout = session.backgroundText || session.backgroundProfile ? Math.max(backgroundOperationMs, session.settings.operationTimeout) :
       session.settings.operationTimeout;
     const deadline = performance.now() + Math.min(operationTimeout, expiresAt - Date.now());
     let handlerId: OperationResult['handler'] = null;
@@ -216,7 +219,8 @@ export function createExecutionSession(document: Document, sources: {
         await current.apply(signal);
         mark('DOM_WRITE_COMPLETED');
         const verifyStart = performance.now();
-        const verificationTimeout = session.backgroundText ? backgroundVerificationMs : session.settings.verificationTimeout;
+        const backgroundVerification = session.backgroundText || session.backgroundProfile && document.visibilityState === 'hidden';
+        const verificationTimeout = backgroundVerification ? backgroundVerificationMs : session.settings.verificationTimeout;
         const verified = await verifyHandler(() => resolve(), Math.min(deadline, verifyStart + verificationTimeout), signal);
         verificationMs += performance.now() - verifyStart;
         status = verified === 'verified' ? operation.kind === 'ATTACH_FILE' ? 'FILE_SELECTED' : 'FILLED' :
@@ -274,7 +278,8 @@ export function createExecutionSession(document: Document, sources: {
     const result = measure(session, operation);
     const originalSession = { ...session, resolve: point.resolve };
     const isDropdown = Boolean(point.resolve.original(operation.fieldId)?.field.dropdown);
-    const verificationTimeout = session.backgroundText ? backgroundVerificationMs : session.settings.verificationTimeout;
+    const backgroundVerification = session.backgroundText || session.backgroundProfile && document.visibilityState === 'hidden';
+    const verificationTimeout = backgroundVerification ? backgroundVerificationMs : session.settings.verificationTimeout;
     const deadline = performance.now() + Math.min(isDropdown ? session.settings.operationTimeout : verificationTimeout, expiresAt - Date.now());
     const signal = session.controller.signal;
     let handlerId: OperationResult['handler'] = null;
@@ -314,7 +319,8 @@ export function createExecutionSession(document: Document, sources: {
         if (command.approved.some(({ fieldId, frameId }) =>
           scan.liveFields.get(fieldId)?.field.frameId !== frameId)) return reply('FIELD_UNAVAILABLE');
         const now = Date.now();
-        const continuing = command.backgroundText && active?.backgroundText && active.owner === command.owner &&
+        const continuing = (command.backgroundText && active?.backgroundText || command.backgroundProfile && active?.backgroundProfile) &&
+          active && active.owner === command.owner &&
           active.scope.sessionId === command.scope.sessionId && scoped(active.scope);
         const undo = continuing && active ? active.undo : new Map<string, RestorePoint>();
         const history = previous.filter(({ session, expiresAt }) => expiresAt > now && scoped(session.scope));
@@ -322,9 +328,10 @@ export function createExecutionSession(document: Document, sources: {
           reviewed && (kind === 'SET_TEXTAREA' || kind === 'SET_CONTENTEDITABLE'));
         const previousTextarea = active && [...active.approved.values()].some(({ kind, reviewed }) =>
           reviewed && (kind === 'SET_TEXTAREA' || kind === 'SET_CONTENTEDITABLE'));
-        if (!continuing && (command.backgroundText || active?.backgroundText || reviewedTextarea || previousTextarea) &&
+        if (!continuing && (command.backgroundText || command.backgroundProfile || active?.backgroundText || active?.backgroundProfile || reviewedTextarea || previousTextarea) &&
           active?.finished && active.undo.size && scoped(active.scope)) {
-          history.unshift({ session: { ...active, controller: new AbortController() }, expiresAt: now + undoMs });
+          history.unshift({ session: { ...active, controller: new AbortController() },
+            expiresAt: now + (active.backgroundText || active.backgroundProfile ? backgroundUndoMs : undoMs) });
         }
         dispose();
         previous = history.slice(0, 12);
@@ -332,7 +339,8 @@ export function createExecutionSession(document: Document, sources: {
           resolve: createElementResolver(document, scan, sources.rescan), approved: new Map(command.approved.map((ref) => [ref.id, ref])),
           dependencies: relatedDropdowns(scan),
           attempted: new Set(), settings: command.settings, undo, finished: false, busy: false, finishPending: false,
-          backgroundText: command.backgroundText };
+          backgroundText: command.backgroundText, backgroundProfile: command.backgroundProfile,
+          receipts: command.backgroundText ? new Map() : undefined };
         arm(idleMs);
         return reply();
       }
@@ -343,6 +351,10 @@ export function createExecutionSession(document: Document, sources: {
       if (!session || session.owner !== command.owner ||
         Object.keys(session.scope).some((key) => session.scope[key as keyof ExecutionScope] !== command.scope[key as keyof ExecutionScope])) {
         return reply('STALE_PLAN');
+      }
+      if (command.action === 'recover') {
+        const result = await session.receipts?.get(command.operationId);
+        return reply(null, result?.valueRevision ? result : null);
       }
       if (command.action === 'stop') {
         if (!session.finished) session.controller.abort();
@@ -362,7 +374,7 @@ export function createExecutionSession(document: Document, sources: {
         try { return reply(null, await undo(session, command.operationId, command.expiresAt, mark)); }
         finally {
           session.busy = false;
-          if (active === session) arm(undoMs);
+          if (active === session) arm(session.backgroundText || session.backgroundProfile ? backgroundUndoMs : undoMs);
         }
       }
       if (command.action !== 'step' && command.action !== 'check-file' || session.finished) return reply('NOT_APPROVED');
@@ -389,10 +401,14 @@ export function createExecutionSession(document: Document, sources: {
       session.attempted.add(allowed.id);
       session.busy = true;
       arm(idleMs);
-      try { return reply(null, await step(session, command.operation, command.expiresAt, mark)); }
+      try {
+        const result = step(session, command.operation, command.expiresAt, mark);
+        session.receipts?.set(allowed.id, result);
+        return reply(null, await result);
+      }
       finally {
         session.busy = false;
-        if (session.finishPending) finish(session);
+        if (session.finishPending || session.backgroundText && session.attempted.size === session.approved.size) finish(session);
       }
     },
   };

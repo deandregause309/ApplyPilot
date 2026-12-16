@@ -22,6 +22,11 @@ import { routeResumeCapture } from '../lib/messaging/resume-capture-routing';
 import { removeApplicationResumes, removeOtherPageResumes, watchResumeReplacements } from '../lib/storage/application-resumes';
 import { normalizeApplicationUrl } from '../core/applications/identity';
 import { watchResumeAssociations } from '../lib/storage/resume-associations';
+import { applicationJobKey, pendingApplication, type ApplicationJob } from '../core/ai/ApplicationQueue';
+import { readQueueRecord } from '../lib/storage/application-queue';
+import { applicationQueueRows, authorizeQueueAttachment, closeApplicationJobForTab, controlApplicationJob, installApplicationQueue, isApplicationRegistration,
+  pauseReplacedApplication, recordRegistrationFailure, registerApplication,
+  stopApplicationJobForTab } from '../lib/applications/ApplicationQueueManager';
 
 export default defineBackground({
   type: 'module',
@@ -29,11 +34,13 @@ export default defineBackground({
     const panelUrl = browser.runtime.getURL('/sidepanel.html');
     initializeReminders();
     installBackgroundAIRecovery();
+    installApplicationQueue();
     watchResumeAssociations(stopBackgroundAIForResume);
     watchResumeReplacements((tabId, attachmentChanged, fallbackChanged, jobChanged) => {
+      const observedAt = Date.now();
       void readGenerationPreferences().then((ai) => {
         if (jobChanged || ai.includeResume && (fallbackChanged || attachmentChanged)) {
-          stopGenerationForTab(tabId);
+          stopGenerationForTab(tabId, undefined, observedAt);
         }
       }).catch(() => {});
     });
@@ -48,19 +55,52 @@ export default defineBackground({
           if (current !== migrated) await browser.storage.session.set({ [key]: migrated });
         })));
     }).catch(() => {});
+    const replacing = new Map<number, Promise<boolean>>();
+    browser.tabs.onReplaced.addListener((added, removed) => {
+      const paused = pauseReplacedApplication(removed, added).catch((error: unknown) => { console.error(error); return false; });
+      replacing.set(removed, paused);
+      void paused.finally(() => setTimeout(() => replacing.delete(removed), 5000));
+    });
     browser.tabs.onRemoved.addListener((tabId) => {
       stopGenerationForTab(tabId);
-      void removeGenerationSessions(tabId).catch(() => {});
+      void Promise.resolve(replacing.get(tabId)).then(async (paused) => {
+        if (paused) return;
+        await closeApplicationJobForTab(tabId);
+        await removeGenerationSessions(tabId);
+      }).catch(console.error);
       void removeObservation(tabId).catch(() => {});
       void removeApplicationResumes(tabId).catch(() => {});
     });
     browser.tabs.onUpdated.addListener((tabId, change, tab) => {
-      if (change.url || change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url) stopGenerationForTab(tabId);
+      if (!tab.discarded && (change.url || change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url)) {
+        stopGenerationForTab(tabId);
+        stopApplicationJobForTab(tabId);
+      }
+      if (!tab.discarded && change.status === 'complete') {
+        const observedAt = Date.now();
+        void readQueueRecord<ApplicationJob>(applicationJobKey(tabId)).then(async (job) => {
+          if (!job || job.createdAt > observedAt || job.replacementTabId !== undefined || !pendingApplication(job.status)) return;
+          const reply = await routeScan({ type: 'applypilot/scanner-request', action: 'latest',
+            tabId, windowId: tab.windowId, requestId: crypto.randomUUID() }, 'scanned-tab');
+          if (reply.state && reply.state.pageId !== job.pageId) {
+            stopGenerationForTab(tabId, job.pageId, observedAt);
+            stopApplicationJobForTab(tabId, job.pageId, observedAt);
+          }
+        }).catch(console.error);
+      }
       const pageUrl = normalizeApplicationUrl(change.url);
       if (pageUrl) void removeOtherPageResumes(tabId, pageUrl).catch(() => {});
     });
 
     browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+      if (sender.id === browser.runtime.id && sender.frameId === 0 && sender.tab?.id !== undefined &&
+        message && typeof message === 'object' && 'type' in message && message.type === 'applypilot/application-document-closed' &&
+        'pageId' in message && typeof message.pageId === 'string' && /^[a-f\d-]{36}$/i.test(message.pageId)) {
+        stopGenerationForTab(sender.tab.id, message.pageId);
+        stopApplicationJobForTab(sender.tab.id, message.pageId);
+        sendResponse(true);
+        return;
+      }
       if (isResumeCapture(message)) {
         void routeResumeCapture(message, sender).then(sendResponse, () => sendResponse(false));
         return true;
@@ -71,6 +111,36 @@ export default defineBackground({
         return true;
       }
       if (sender.id !== browser.runtime.id || sender.url !== panelUrl) return;
+      if (message && typeof message === 'object' && 'type' in message && message.type === 'applypilot/application-queue') {
+        const command = message as { action?: string; job?: unknown; tabId?: number; jobId?: string; approved?: boolean };
+        if (command.action === 'list') {
+          void applicationQueueRows().then(sendResponse, () => sendResponse({ error: 'The application queue could not be read.' }));
+          return true;
+        }
+        if (command.action === 'register' && isApplicationRegistration(command.job)) {
+          const job = command.job;
+          void registerApplication(job).then(sendResponse, (error: unknown) => {
+            const issue = error instanceof Error ? error.message : 'The application could not be registered.';
+            sendResponse({ error: issue });
+            void recordRegistrationFailure(job, issue).catch(console.error);
+          });
+          return true;
+        }
+        if ((command.action === 'retry' || command.action === 'cancel' || command.action === 'undo-preparation') &&
+          typeof command.tabId === 'number' && typeof command.jobId === 'string') {
+          void controlApplicationJob(command.tabId, command.jobId, command.action).then(sendResponse, (error: unknown) => sendResponse({
+            error: error instanceof Error ? error.message : 'The application queue action failed.',
+          }));
+          return true;
+        }
+        if (command.action === 'authorize-attachment' && typeof command.tabId === 'number' &&
+          typeof command.jobId === 'string' && typeof command.approved === 'boolean') {
+          void authorizeQueueAttachment(command.tabId, command.jobId, command.approved).then(sendResponse, () => sendResponse(false));
+          return true;
+        }
+        sendResponse({ error: 'The application queue request is invalid. Reopen Autofill and scan the application.' });
+        return;
+      }
       if (message && typeof message === 'object' && 'type' in message && message.type === 'applypilot/ollama-connection') {
         void readGenerationPreferences().then(async ({ endpoint, model, timeoutSeconds }) => ({
           model, ...await checkOllama({ endpoint, model, timeoutSeconds }),

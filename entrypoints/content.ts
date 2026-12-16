@@ -31,7 +31,9 @@ export default defineContentScript({
     const session = createScanSession(document, (pageId) => {
       const update: ScanUpdate = { type: 'applypilot/scanner-update', pageId };
       void browser.runtime.sendMessage(update).catch(() => { /* The side panel may be closed. */ });
-    }, tracking.report);
+    }, tracking.report, (pageId) => {
+      void browser.runtime.sendMessage({ type: 'applypilot/application-document-closed', pageId }).catch(() => {});
+    });
     world.applyPilotScanner = session;
     const resumes = isSecureApplicationOrigin(location.origin) ? observeResume(document, session.resumeSnapshot) : undefined;
     const postingContext = createPostingContext(document);

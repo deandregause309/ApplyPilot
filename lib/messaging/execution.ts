@@ -12,14 +12,17 @@ export const contentResponseMs = 4200;
 type Action = { action: 'begin'; approved: OperationApproval[]; settings: ExecutionSettings } |
   { action: 'step'; operation: FillOperation } | { action: 'undo'; operationId: string } |
   { action: 'stop' | 'finish' };
-export type ExecutionRequest = Action & {
+type RecoveryAction = { action: 'recover'; operationId: string };
+type RequestEnvelope = {
   type: 'applypilot/execution-request'; requestId: string; scope: ExecutionScope;
   tabId: number; windowId: number; profileId: string; profileUpdatedAt: string; panelId: string;
   protocol: number; expiresAt: number;
 };
-export type ExecutionCommand = (Action | { action: 'check-file'; operation: FillOperation }) & {
+export type ExecutionRequest = Action & RequestEnvelope;
+export type ExecutionRecoveryRequest = RecoveryAction & RequestEnvelope;
+export type ExecutionCommand = (Action | RecoveryAction | { action: 'check-file'; operation: FillOperation }) & {
   type: 'applypilot/execution-command'; requestId: string; scope: ExecutionScope; owner: string;
-  protocol: number; expiresAt: number; backgroundText?: true;
+  protocol: number; expiresAt: number; backgroundText?: true; backgroundProfile?: true;
 };
 export interface ExecutionReply {
   type: 'applypilot/execution-reply'; requestId: string; issue: ExecutionIssue | null; result: OperationResult | null;
@@ -126,7 +129,7 @@ function action(value: Record<string, unknown>) {
       return kind.startsWith('SELECT_') ? answer.type === 'options' :
         answer.type === 'text' && (answer.expectedCallingCode === undefined || kind === 'SET_TEXT');
     }
-    case 'undo': return uuid(value.operationId);
+    case 'undo': case 'recover': return uuid(value.operationId);
     case 'stop': case 'finish': return true;
     default: return false;
   }
@@ -136,7 +139,7 @@ export function isExecutionRequest(value: unknown): value is ExecutionRequest {
     value.protocol === executionProtocolVersion && int(value.expiresAt, 0, Number.MAX_SAFE_INTEGER) &&
     int(value.tabId, 0, Number.MAX_SAFE_INTEGER) && int(value.windowId, 0, Number.MAX_SAFE_INTEGER) &&
     uuid(value.panelId) && uuid(value.profileId) && typeof value.profileUpdatedAt === 'string' &&
-    Number.isFinite(Date.parse(value.profileUpdatedAt)) && value.action !== 'check-file' && action(value);
+    Number.isFinite(Date.parse(value.profileUpdatedAt)) && value.action !== 'check-file' && value.action !== 'recover' && action(value);
 }
 
 export function executionEnvelope(value: unknown, type: ExecutionRequest['type'] | ExecutionCommand['type'] | ExecutionReply['type']) {
@@ -152,6 +155,7 @@ export function executionOwner(documentId: string | undefined, panelId: string) 
 export function isExecutionCommand(value: unknown): value is ExecutionCommand {
   return object(value) && value.type === 'applypilot/execution-command' && uuid(value.requestId) && scope(value.scope) &&
     (value.backgroundText === undefined || value.backgroundText === true && value.action === 'begin') &&
+    (value.backgroundProfile === undefined || value.backgroundProfile === true && value.action === 'begin') &&
     value.protocol === executionProtocolVersion && int(value.expiresAt, 0, Number.MAX_SAFE_INTEGER) &&
     typeof value.owner === 'string' && (uuid(value.owner) || /^[a-f0-9]{32}$/i.test(value.owner)) && action(value);
 }

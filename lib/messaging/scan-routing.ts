@@ -26,7 +26,7 @@ export function restrictedPage(url: string | undefined) {
     /^https:\/\/(?:chromewebstore\.google\.com(?:\/|$)|chrome\.google\.com\/webstore(?:\/|$))/i.test(url)));
 }
 
-export async function routeScan(request: ScanRequest, target: 'active' | 'scanned-tab' = 'active'): Promise<ScanReply> {
+export async function routeScan(request: ScanRequest, target: 'active' | 'scanned-tab' = 'active', originalDocumentId?: string): Promise<ScanReply> {
   const { tabId, requestId, windowId, ...operation } = request;
   const start = performance.now();
   const scope = { requestId, tabId, frameId: 0 };
@@ -61,7 +61,7 @@ export async function routeScan(request: ScanRequest, target: 'active' | 'scanne
     }
     let response: unknown;
     try {
-      response = await send();
+      response = await send(originalDocumentId);
     } catch (error) {
       traceScan('worker-transport-error', { ...scope, code: transportError(error) }, error);
       if (error instanceof RequestTimeout) return reply('timeout');

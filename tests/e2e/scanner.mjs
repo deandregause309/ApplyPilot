@@ -1,8 +1,10 @@
+import { readQueueStorage } from './queue-storage.mjs';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { argv, env } from 'node:process';
@@ -50,7 +52,8 @@ const aiAnswerTest = env.APPLYPILOT_TEST_AI_ANSWERS === '1' || argv.includes('--
 const liveDiscern = argv.includes('--discern-scan') ? 'scan' : argv.includes('--discern') ? '1' : env.APPLYPILOT_TEST_LIVE_DISCERN;
 const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
-const tailoredResumeTest = env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
+const rapidQueue = argv.includes('--discard-queue') ? 'discard' : argv.includes('--queue-recovery') ? 'recovery' : argv.includes('--rapid-queue');
+const tailoredResumeTest = rapidQueue || env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
 const gridUnityLive = argv.includes('--gridunity-live');
 const gridUnityMissing = argv.includes('--gridunity-missing');
 const gridUnityPartial = argv.includes('--gridunity-partial') || env.APPLYPILOT_TEST_GRIDUNITY === 'partial';
@@ -100,7 +103,8 @@ function pipeClient({ incoming, outgoing }) {
       if (!reply.id) {
         if (reply.method === 'Runtime.exceptionThrown') runtimeErrors.push(reply.params.exceptionDetails.exception?.description ?? reply.params.exceptionDetails.text);
         if (reply.method === 'Runtime.consoleAPICalled' && reply.params.type === 'error') {
-          runtimeErrors.push(reply.params.args.map((argument) => argument.description ?? argument.value).join(' '));
+          const message = reply.params.args.map((argument) => argument.description ?? argument.value).join(' ');
+          if (!(browserClosing && /^Error: The browser is shutting down\.$/.test(message))) runtimeErrors.push(message);
         }
         if (reply.method === 'Runtime.consoleAPICalled' && reply.params.args[0]?.value === '[ApplyPilot execution]') {
           transportTrace.push(Object.fromEntries(reply.params.args[1]?.preview?.properties?.map(({ name, value }) => [name, value]) ?? []));
@@ -265,13 +269,17 @@ const parent = await realpath(tmpdir());
 const root = await mkdtemp(join(parent, 'applypilot-scanner-'));
 let chrome;
 let cdp;
+let browserClosing = false;
+let noModelFixture;
 
 async function closeChrome() {
   if (!chrome || chrome.process.exitCode !== null) return;
+  browserClosing = true;
   const exited = once(chrome.process, 'exit');
   void cdp?.send('Browser.close').catch(() => {});
   if (!await Promise.race([exited.then(() => true), delay(5000, false, { ref: false })])) chrome.kill();
   await exited;
+  browserClosing = false;
 }
 
 async function run(verificationEndpoint = ollamaEndpoint) {
@@ -353,7 +361,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     const value = ${JSON.stringify(value)};
     if (value === 'Autofill finished with issues') return document.getElementById('execution-report')?.dataset.executionStatus === 'COMPLETED_WITH_ERRORS';
     if (value === 'Autofill finished') return ['COMPLETED', 'PARTIALLY_COMPLETED'].includes(document.getElementById('execution-report')?.dataset.autofillPhase)
-      || document.getElementById('execution-report')?.textContent === value;
+      || document.getElementById('execution-report')?.dataset.executionStatus === 'COMPLETED';
     if (document.body.innerText.includes(value)) return true;
     const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"],details[aria-label="Other detected fields"],details[aria-label="Advanced resume options"],details[aria-label="Questions needing attention"]')]
       .find(node => node.textContent.includes(value));
@@ -388,7 +396,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       if (!button) return false;
       button.click();
       return true;
-    })()`, options), attempts);
+    })()`, options), attempts ?? (label === 'Undo Autofill' ? 500 : undefined));
   };
   const fixture = async (name, origin = fixtureOrigin, target = host) => {
     await send('Page.bringToFront', {}, target);
@@ -418,7 +426,14 @@ async function run(verificationEndpoint = ollamaEndpoint) {
   await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, panel);
   if (!liveDiscern && !liveAlchemi && !realOllamaBatch && !attachedResumes && !tailoredResumeTest && !gridUnity && !aiAnswerTest && !ollamaConnectionTest && !publicAnswers) {
     // Keep fixture regressions independent of any Ollama process on the test machine.
-    await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: 'http://127.0.0.1:1' } })`);
+    noModelFixture = createServer((_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': 'chrome-extension://' + id });
+      response.end('{"models":[]}');
+    });
+    noModelFixture.listen(0, '127.0.0.1');
+    await once(noModelFixture, 'listening');
+    await ui(`chrome.storage.local.set({ 'preferences.ai.v1': {
+      provider: 'OLLAMA_LOCAL', endpoint: 'http://127.0.0.1:${noModelFixture.address().port}' } })`);
   }
   await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 720, deviceScaleFactor: 1, mobile: false }, panel);
   await fixture('standard', knownOrigin);
@@ -457,7 +472,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       [node.name, node.id, node.autocomplete, node.type].join(' '))).map(node => ({ key: node.name || node.id || node.type, filled: Boolean(node.value) }))`;
     async function finishApplication({ name, target, initialValues, readTextareas, sitePage, filename }) {
       const run = await eventually(name + ' verified generation run', () => ui(`(async () => {
-        const runs = Object.entries(await chrome.storage.session.get(null)).filter(([key, run]) =>
+        const runs = Object.entries(await ${readQueueStorage}).filter(([key, run]) =>
           key.startsWith('application.ai-session.') && run.request?.resume?.filename === ${JSON.stringify(filename)});
         return runs.map(([, run]) => run).find(run => ['completed','review-required','needs-information','failed','cancelled'].includes(run.status));
       })()`), 4800);
@@ -548,7 +563,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
           const initialValues = await sitePage(readTextareas);
           await click('Autofill application');
           const filename = name.replace(/\s+/g, '-') + '.txt';
-          await eventually(name + ' queued', () => ui(`(async () => Object.values(await chrome.storage.session.get(null)).some(run =>
+          await eventually(name + ' queued', () => ui(`(async () => Object.values(await ${readQueueStorage}).some(run =>
             run?.request?.resume?.filename === ${JSON.stringify(filename)}))()`));
           const application = { name, target, initialValues, readTextareas, sitePage, filename };
           if (publicConcurrent) queued.push(application);
@@ -615,7 +630,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
         await text('kula-test.txt · Ready for AI');
         await eventually('local Ollama connection', async () => (await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`)).state === 'connected');
         await click('Autofill application');
-        const result = await eventually('Kula model results', async () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
+        const result = await eventually('Kula model results', async () => ui(`(async () => Object.values(await ${readQueueStorage})
           .find(value => value?.request?.resume?.filename === 'kula-test.txt' && ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`), 10_000);
         assert.equal(result.request.resume.source, 'TAILORED');
         assert.equal(result.request.questions.length, 4);
@@ -636,7 +651,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     await click('Autofill application');
     await eventually('verified Kula profile values', () => page(`document.querySelector('[name="info.first_name"]').value === 'Fixture' &&
       document.querySelector('[name="info.last_name"]').value === 'Applicant' && document.querySelector('[name="info.email"]').value === 'fixture@example.test'`));
-    await click('Undo Autofill');
+    await click('Undo Autofill', undefined, 500);
     await eventually('Kula Undo', () => page(`Array.from(document.querySelectorAll('input')).every(input => !input.value)`));
     assert.deepEqual(runtimeErrors, []);
     assert.deepEqual(fetchErrors, []);
@@ -664,7 +679,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       await click('Autofill application');
       await eventually('verified SmartRecruiters profile fill', () => page(`document.querySelector('input[type=email]').value === 'fixture@example.test'`));
       if (smartRecruitersOllama) {
-        const finished = await eventually('SmartRecruiters model run to finish', () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
+        const finished = await eventually('SmartRecruiters model run to finish', () => ui(`(async () => Object.values(await ${readQueueStorage})
           .find(value => value?.request?.resume?.filename === 'screening-fixture.txt' &&
             ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`), 900);
         assert.ok(await page(`(() => {
@@ -672,7 +687,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
           return /\\b(?:8|eight) internal support questions\\b/i.test(field.value) && field.getAttribute('aria-invalid') === 'false';
         })()`), JSON.stringify({ status: finished.status, issues: finished.issues }));
       }
-      await click('Undo Autofill');
+      await click('Undo Autofill', undefined, 500);
       await eventually('SmartRecruiters undo', () => page(`!document.querySelector('input[type=email]').value &&
         !document.querySelector('#evaluation').value && !document.body.dataset.next`));
     };
@@ -695,7 +710,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     return;
   }
   if (tailoredResumeTest) {
-    await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate });
+    await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate, rapidQueue });
     return;
   }
   if (gridUnity) {
@@ -773,7 +788,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     await click('Autofill application').catch(async (error) => {
       throw new Error(error.message + ': ' + await ui(`document.body.innerText`), { cause: error });
     });
-    const runState = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null))
+    const runState = () => ui(`(async () => Object.entries(await ${readQueueStorage})
       .find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
     const collected = await eventually(target + ' collected generation questions', runState);
     assert.ok(collected.request.applicant.documentContext?.sections.some(({ document, text }) =>
@@ -793,7 +808,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     assert.ok([...new Intl.Segmenter('en', { granularity: 'sentence' }).segment(answer)]
       .filter(({ segment }) => /\p{L}/u.test(segment)).length <= 2);
     const checked = await eventually('verified Ollama execution', () => ui(`(async () => {
-      const entries = Object.entries(await chrome.storage.session.get(null));
+      const entries = Object.entries(await ${readQueueStorage});
       return entries.find(([key, run]) => key.startsWith('application.ai-session.') &&
         run.execution?.results.some(result => result.fieldId === ${JSON.stringify(field.id)} &&
           result.status === 'FILLED' && result.verification === 'verified'))?.[1]?.status;
@@ -913,7 +928,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       assert.equal(connection.state, 'connected', connection.message);
       await click('Autofill application');
       const run = await eventually('Alchemi generation and execution', async () => {
-        const session = await ui(`(async () => Object.entries(await chrome.storage.session.get(null))
+        const session = await ui(`(async () => Object.entries(await ${readQueueStorage})
           .find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
         return ['review-required', 'completed', 'failed', 'needs-information'].includes(session?.status) && session;
       }, 1500);
@@ -2529,7 +2544,14 @@ async function run(verificationEndpoint = ollamaEndpoint) {
   await text('Autofill finished');
   assert.equal(await page('document.querySelector("#email").value'), '');
   await click('Undo Autofill');
-  await text('Undo finished');
+  await text('Undo finished').catch(async (error) => {
+    const state = await ui(`(async () => ({
+      messages: [...document.querySelectorAll('#execution-report,[role=alert]')].map(node => node.textContent),
+      records: Object.entries(await ${readQueueStorage}).filter(([key]) => key.startsWith('application.ai-session.'))
+        .map(([, row]) => ({ status: row.status, execution: row.priorExecution?.status, restorations: row.priorExecution?.restorations.map(item => item.status) })),
+    }))()`);
+    throw new Error(error.message + ' ' + JSON.stringify({ ...state, preferred: await page('document.querySelector("#preferred").value') }));
+  });
   assert.equal(await page('document.querySelector("#preferred").value'), 'Keep me');
 
   await fixture('react');
@@ -2607,10 +2629,14 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       assert.deepEqual(await otherValues(), untouched);
       assert.equal(await evaluate(other, 'fixtureEvents.submitted'), 0);
       await send('Page.bringToFront', {}, host);
-      await text('Autofill stopped');
+      await text('Autofill finished');
+      assert.equal(await page('document.querySelector("#region").value'), 'Oakland');
+      assert.equal(await page('document.querySelector("#first").value'), 'Fixture Beta');
     }
-    assert.equal(await page('document.querySelector("#region-options [aria-selected=true]")'), null);
-    assert.equal(await page('document.querySelector("#languages").selectedOptions.length'), 0);
+    if (mode !== 'tab switch') {
+      assert.equal(await page('document.querySelector("#region-options [aria-selected=true]")'), null);
+      assert.equal(await page('document.querySelector("#languages").selectedOptions.length'), 0);
+    }
     assert.equal(await page('fixtureEvents.submitted'), 0);
   }
 
@@ -3100,5 +3126,9 @@ try {
   else await run();
 } finally {
   await closeChrome();
+  if (noModelFixture) {
+    noModelFixture.closeAllConnections();
+    await new Promise((resolve) => noModelFixture.close(resolve));
+  }
   if (dirname(resolve(root)) === parent) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

@@ -1,3 +1,4 @@
+import { readQueueStorage } from './queue-storage.mjs';
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { once } from 'node:events';
@@ -62,7 +63,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   await once(server, 'listening');
   const endpoint = 'http://127.0.0.1:' + server.address().port;
   const panelUrl = 'chrome-extension://' + id + '/sidepanel.html';
-  const getRun = (target = panel) => evaluate(target, `(async () => Object.values(await chrome.storage.session.get(null))
+  const getRun = (target = panel) => evaluate(target, `(async () => Object.values(await ${readQueueStorage})
     .filter(run => run?.request?.preferences.provider === 'OLLAMA_LOCAL')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0])()`);
   const status = (expected, target = panel, polls = 250) => eventually(expected + ' generation', async () => {
@@ -133,7 +134,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       });
       assert.equal(await ui(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'applypilot/ai-generation', action: 'generate',
         requestId: persisted.request.requestId, tabId: persisted.request.scope.tabId, profileId: persisted.request.scope.profileId,
-        windowId: persisted.windowId })})`), false);
+        windowId: persisted.windowId })})`), true);
       if (target === host) await eventually('first concurrent model request', () => requests[0]).catch(async (error) => {
         const run = await getRun();
         throw new Error(error.message + ': ' + JSON.stringify({
@@ -148,7 +149,13 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     requests[0].send();
     for (const [target, , question] of concurrentFixtures) {
       await eventually('independent textarea write', async () =>
-        await evaluate(target, 'document.querySelector("#agent").value') === responses.get(question));
+        await evaluate(target, 'document.querySelector("#agent").value') === responses.get(question), 300).catch(async (error) => {
+        await send('Page.navigate', { url: panelUrl }, panel);
+        const runs = await ui(`(async () => Object.values(await ${readQueueStorage}).filter(row => row?.request).map(row => ({
+          status: row.status, issues: row.issues, error: row.error, stage: row.processing?.stage, answers: row.answers
+        })))()`);
+        throw new Error(error.message + ' ' + JSON.stringify({ question, runs, dispatched: requests.map(({ input }) => input.questions[0]?.question) }));
+      });
     }
     assert.equal(requests.length, 2);
     for (const [index, [, , , evidence]] of concurrentFixtures.entries()) {
@@ -192,7 +199,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     const firstRequest = await eventually('/api/chat batch', () => requests[0]);
     await text('Generating answer');
     assert.equal(firstRequest.body.model, model);
-    assert.equal(firstRequest.body.stream, false);
+    assert.equal(firstRequest.body.stream, true);
     assert.ok(firstRequest.origin === undefined || firstRequest.origin === 'chrome-extension://' + id);
     assert.equal(await page('document.querySelector("#phase8-first").value'), 'Fixture');
     assert.deepEqual(firstRequest.input.questions.map(({ question }) => question), [definition]);
@@ -336,11 +343,20 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     mode = 'hold';
     await fixture('standard');
     const beforeNavigation = await start();
+    const registered = await getRun();
     await fixture('codex-background', 'https://jobs.lever.co');
     beforeNavigation.send();
+    const interruptedRun = () => ui(`(async () => Object.values(await ${readQueueStorage})
+      .find(row => row?.request?.requestId === ${JSON.stringify(registered.request.requestId)}))()`);
     await eventually('navigation invalidates the pending answer', async () => {
-      const run = await getRun();
+      const run = await interruptedRun();
       return run?.status === 'cancelled' || run?.status === 'failed' && /application (?:URL|document|tab) changed/i.test(run.error ?? '');
+    }, 300).catch(async (error) => {
+      const run = await interruptedRun();
+      const queue = await ui(`chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'list' })`);
+      const tabs = await ui(`(async () => (await chrome.tabs.query({})).map(({id, url, status}) => ({id, url, status})))()`);
+      throw new Error(error.message + ': ' + JSON.stringify({ status: run?.status, error: run?.error, issues: run?.issues,
+        tabId: run?.request.scope.tabId, stage: run?.processing, attempts: run?.dispatchCounts, queue, tabs }));
     });
     assert.equal(await page('document.querySelector("#agent").value'), '');
     mode = 'reply';
@@ -375,7 +391,11 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       ui('!document.querySelector(\'button[aria-label="Autofill application"]\').disabled'));
     const beforeOptional = requests.length;
     await click('Autofill application');
-    const optionalRun = await status('review-required');
+    const optionalRun = await eventually('current optional generation completed', async () => {
+      const run = await getRun();
+      return run?.status === 'review-required' &&
+        run.request.questions.some(({ originalQuestion }) => originalQuestion === experience) && run;
+    }, 400);
     const optionalRequests = requests.slice(beforeOptional);
     const sentQuestions = optionalRequests.map(({ input }) => {
       assert.equal(input.questions.length, 1);
@@ -421,12 +441,26 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     const legacyNote = 'Legacy pipeline error';
     const staleStart = requests.length;
     assert.ok(await ui(`(async () => {
-      const cache = await chrome.storage.session.get(null);
+      const cache = await ${readQueueStorage};
       const key = Object.keys(cache).find(key => cache[key]?.request?.requestId === ${JSON.stringify(regenerated.request.requestId)});
       if (!key) return false;
       delete cache[key].request.pipelineRevision;
       Object.assign(cache[key], { status: 'prompt-ready', error: ${JSON.stringify(legacyNote)} });
-      await chrome.storage.session.set({ [key]: cache[key] });
+      await new Promise((resolve, reject) => {
+        const opening = indexedDB.open('applypilot-documents', 2);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const tx = db.transaction('applicationQueue', 'readwrite');
+          tx.objectStore('applicationQueue').put({ key, value: cache[key], updatedAt: Date.now(),
+            epoch: cache['application.queue.browser-session'] }, key);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => reject(tx.error);
+        };
+      });
+      const channel = new BroadcastChannel('applypilot-application-queue');
+      channel.postMessage(key);
+      channel.close();
       return true;
     })()`));
     await status('cancelled');

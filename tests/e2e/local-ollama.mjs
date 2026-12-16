@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { URL } from 'node:url';
+import { Readable } from 'node:stream';
 
 export async function withLocalOllama(endpoint, run, observeChat) {
   const target = new URL(endpoint);
@@ -18,12 +19,21 @@ export async function withLocalOllama(endpoint, run, observeChat) {
       for await (const chunk of incoming) body += chunk;
       const result = await globalThis.fetch(target.origin + incoming.url, { method: incoming.method,
         ...(body && { body, headers: { 'Content-Type': 'application/json' } }), signal: globalThis.AbortSignal.timeout(150_000) });
+      const contentType = result.headers.get('content-type') ?? 'application/json';
+      if (result.body && contentType.includes('ndjson') && !observeChat) {
+        outgoing.writeHead(result.status, { 'Content-Type': contentType });
+        outgoing.flushHeaders();
+        Readable.fromWeb(result.body).pipe(outgoing);
+        return;
+      }
       const output = await result.text();
       if (incoming.url === '/api/chat' && result.ok && observeChat) {
         const request = JSON.parse(body);
-        observeChat({ input: JSON.parse(request.messages[1].content), options: request.options, output: JSON.parse(output) });
+        const events = contentType.includes('ndjson') ? output.trim().split('\n').map((line) => JSON.parse(line)) : null;
+        observeChat({ input: JSON.parse(request.messages[1].content), options: request.options,
+          output: events ? { ...events.at(-1), message: { content: events.map((event) => event.message?.content ?? '').join('') } } : JSON.parse(output) });
       }
-      outgoing.writeHead(result.status, { 'Content-Type': 'application/json' }).end(output);
+      outgoing.writeHead(result.status, { 'Content-Type': contentType }).end(output);
     } catch (error) { outgoing.writeHead(502).end(JSON.stringify({ error: error.message })); }
   });
   relay.listen(0, '127.0.0.1');

@@ -6,12 +6,15 @@ import { busySession, createExecutionCoordinator, failedOperation } from '../../
 import type { ScanIssue } from '../../lib/messaging/scanner';
 import { isSecureApplicationOrigin } from '../../lib/messaging/execution';
 import { traceAutofill } from '../../lib/messaging/AutofillTrace';
-import { readExecutionSettings } from '../../lib/storage/execution';
+import { readExecutionSettings, watchExecutionSettings } from '../../lib/storage/execution';
 import type { AutofillPlan } from '../../models/classification';
 import { defaultExecutionSettings, executionRecovery, issueText, type DeferredField, type ExecutionSession } from '../../models/execution';
 import type { ApplicantProfile } from '../../models/profile';
 import type { ScanResult } from '../../models/scanner';
 import { AnalysisPanel, type AnalysisRevision } from '../classification/AnalysisPanel';
+import { ApplicationQueuePanel, queueAction, useApplicationQueue } from './ApplicationQueuePanel';
+import { applicationJobKey, pendingApplication, type ApplicationJob } from '../../core/ai/ApplicationQueue';
+import { readQueueRecord, watchQueueRecords } from '../../lib/storage/application-queue';
 import type { AnalysisStorageState } from '../classification/use-analysis-storage';
 import { secondaryButton, type Confirm } from '../profiles/controls';
 import { ApplicationResume, useApplicationResumes } from '../resumes/ApplicationResume';
@@ -69,6 +72,18 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const [copyMessage, setCopyMessage] = useState('');
   const [executionMessage, setExecutionMessage] = useState('');
   const [executionSettings, setExecutionSettings] = useState(defaultExecutionSettings);
+  useEffect(() => {
+    let revision = 0;
+    const refresh = () => {
+      const attempt = ++revision;
+      void readExecutionSettings().then((settings) => {
+        if (attempt === revision) setExecutionSettings(settings);
+      }).catch(() => {});
+    };
+    const stop = watchExecutionSettings(refresh);
+    refresh();
+    return () => { revision++; stop(); };
+  }, []);
   const [session, setSession] = useState<ExecutionSession | null>(null);
   const [localHistory, setLocalHistory] = useState<ExecutionSession[]>([]);
   const [undoing, setUndoing] = useState(false);
@@ -81,6 +96,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const profileId = profile?.id;
   const track = useMemo(() => job && profileId ? preparationTracker(job, profileId) : undefined, [job, profileId]);
   const [background, setBackground] = useState<GenerationSession | null>(null);
+  const [preparation, setPreparation] = useState<ApplicationJob>();
+  const applicationQueue = useApplicationQueue();
   const targetTab = state?.tabId;
   const targetPage = state?.pageId;
   const targetUrl = state?.pageUrl;
@@ -120,21 +137,46 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const localSession = session && session.profileId === profileId && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
   const generation = background && background.request.scope.profileId === profileId && background.request.scope.tabId === targetTab &&
     (background.pageId ? background.pageId === targetPage && background.pageUrl === targetUrl : background.request.scope.applicationId === appIdentity) ? background : null;
-  const generationBusy = Boolean(generation && generationPending(generation));
+  const queueJob = applicationQueue.rows.find((row) =>
+    row.tabId === targetTab && row.pageId === targetPage && row.applicantProfileId === profileId);
+  useEffect(() => {
+    if (targetTab === undefined || !targetPage || !profileId) return;
+    const key = applicationJobKey(targetTab);
+    let revision = 0;
+    const refresh = () => {
+      const attempt = ++revision;
+      void readQueueRecord<ApplicationJob>(key).then((job) => {
+        if (attempt === revision) setPreparation(job?.pageId === targetPage && job.applicantProfileId === profileId ? job : undefined);
+      }).catch(() => {});
+    };
+    const stop = watchQueueRecords(key, refresh);
+    refresh();
+    return () => { revision++; stop(); };
+  }, [targetTab, targetPage, profileId]);
+  const currentPreparation = preparation?.tabId === targetTab && preparation?.pageId === targetPage &&
+    preparation?.applicantProfileId === profileId ? preparation : undefined;
+  const preparationExecution = currentPreparation?.jobId !== generation?.request.requestId ? currentPreparation?.execution : undefined;
+  const preparing = currentPreparation && currentPreparation.jobId !== generation?.request.requestId &&
+    currentPreparation.status !== 'QUEUED' && pendingApplication(currentPreparation.status);
+  const queueControl = preparing ? currentPreparation : queueJob ?? currentPreparation;
+  const generationBusy = Boolean(preparing || generation && generationPending(generation) || queueJob && pendingApplication(queueJob.status));
   const backgroundExecution = generation?.execution;
   const priorExecution = generation?.priorExecution;
   const localExecutions = localHistory.filter((item) => item.profileId === profileId && item.tabId === state?.tabId &&
     item.scope.pageId === state?.pageId);
-  const profileExecution = priorExecution && (!localSession || priorExecution.startedAt >= localSession.startedAt) ? priorExecution : localSession;
+  const profileExecution = [priorExecution, preparationExecution, localSession].flatMap((item) => item ? [item] : [])
+    .sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
   const currentSession = backgroundExecution && (!profileExecution || backgroundExecution.startedAt >= profileExecution.startedAt) ?
     backgroundExecution : profileExecution;
   const generationUndo = [backgroundExecution, priorExecution].find(canUndo);
   const localUndo = localExecutions.find((item) => canUndo(item) && item.scope.sessionId !== priorExecution?.scope.sessionId);
-  const generationOwnsUndo = generationUndo && (!localUndo || generationUndo.startedAt >= localUndo.startedAt);
-  const priorUndo = Boolean(localUndo || generationUndo);
+  const preparationUndo = canUndo(preparationExecution) ? preparationExecution : undefined;
+  const generationOwnsUndo = generationUndo && generationUndo.startedAt >= Math.max(localUndo?.startedAt ?? 0, preparationUndo?.startedAt ?? 0);
+  const preparationOwnsUndo = preparationUndo && (!localUndo || preparationUndo.startedAt >= localUndo.startedAt);
+  const priorUndo = Boolean(localUndo || generationUndo || preparationUndo);
   const recovery = executionRecovery((currentSession === backgroundExecution ? null : currentSession?.issue) ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
-  const executing = undoing || busySession(localSession) || generationBusy;
+  const executing = undoing || busySession(localSession) || busySession(preparationExecution ?? null) || generationBusy;
   const [preferences, setPreferences] = useState<GenerationPreferences>();
   const [preferencesError, setPreferencesError] = useState('');
   const [connection, setConnection] = useState<{ model: string; message: string; state?: OllamaConnection['state'] }>(
@@ -173,7 +215,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const pageId = state?.pageId;
   useEffect(() => { if (pageId) refreshConnection(); }, [pageId, refreshConnection]);
   const newFields = new Set(currentSession && baseline?.sessionId === currentSession.scope.sessionId && result?.id !== currentSession.scope.scanId ?
-    newVisibleFields(result, baseline.visible).map(({ id }) => id) : []);
+    newVisibleFields(result, baseline.visible).map(({ id }) => id) :
+    generation?.newFieldIds?.filter((id) => result?.fields.some(({ id: fieldId, visible }) => visible && fieldId === id)) ?? []);
   useEffect(() => () => engine.stop(), [engine]);
   const reportTab = session?.tabId;
   const reportPage = session?.scope.pageId;
@@ -198,6 +241,22 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const highlight = (fieldId: string) => {
     if (result) void dispatch({ action: 'highlight', scanId: result.id, fieldId, scroll: true });
   };
+  async function authorizeAttachments(attachments: PreparedOperation[], origin: string) {
+    const filenames = attachments.map(({ operation }) => documents.snapshot.documents.find(({ id }) => id === operation.attachment?.documentId)?.filename)
+      .filter(Boolean).join(', ');
+    const replaces = attachments.some(({ operation }) => operation.overwrite);
+    const approved = await confirm({
+      title: replaces ? 'Replace and attach documents?' : 'Attach documents to this application?',
+      detail: `${filenames} — ${origin}. The website may upload these files as soon as they are selected.${replaces ?
+        ' Existing selections will be replaced and cannot be restored using Undo.' : ''}`,
+      action: replaces ? 'Replace and autofill' : 'Attach and autofill',
+    });
+    if (approved && (await profileRepository.read()).activeProfileId !== profile?.id) {
+      setExecutionMessage(issueText.PROFILE_CHANGED);
+      return 'stale' as const;
+    }
+    return approved;
+  }
   async function execute(plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void, executionScan = result) {
     setExecutionMessage('');
     if (!state || !executionScan || !profile || engine.busy || recoveryRequired) return;
@@ -213,16 +272,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     }
     const attachments = operations.filter(({ operation }) => operation.kind === 'ATTACH_FILE');
     if (attachments.length) {
-      const filenames = attachments.map(({ operation }) => documents.snapshot.documents.find(({ id }) => id === operation.attachment?.documentId)?.filename)
-        .filter(Boolean).join(', ');
-      const replaces = attachments.some(({ operation }) => operation.overwrite);
-      const authorized = await confirm({
-        title: replaces ? 'Replace and attach documents?' : 'Attach documents to this application?',
-        detail: `${filenames} — ${origin}. The website may upload these files as soon as they are selected.${replaces ?
-          ' Existing selections will be replaced and cannot be restored using Undo.' : ''}`,
-        action: replaces ? 'Replace and autofill' : 'Attach and autofill',
-      });
-      if (!authorized || engine.busy) return;
+      const authorized = await authorizeAttachments(attachments, origin);
+      if (authorized !== true || engine.busy) return;
     }
     let settings;
     try { settings = await readExecutionSettings(); }
@@ -307,6 +358,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
           setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');
           return;
         }
+      } else if (preparationOwnsUndo && queueControl) {
+        await queueAction('undo-preparation', queueControl);
       } else if (localUndo) {
         const undone = await engine.undo(localUndo);
         if (undone) setLocalHistory((previous) => previous.map((item) => item.scope.sessionId === undone.scope.sessionId ? undone : item));
@@ -371,12 +424,15 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       Open embedded application ({new URL(url).hostname})
     </a>)}
     {executionMessage && <p role="alert" className="mb-2 text-xs text-rose-800">{executionMessage}</p>}
+    <ApplicationQueuePanel {...applicationQueue} />
     {insecure && <p role="status" className="mb-2 text-xs text-amber-950">{issueText.INSECURE_PAGE}</p>}
     {newFields.size > 0 && <p className="mb-2 text-xs font-medium text-sky-800">{newFields.size} new fields detected or newly required.</p>}
     {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
-      scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId, url: state.pageUrl }}
+      scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId,
+        browserDocumentId: state.browserDocumentId, url: state.pageUrl }}
       profile={profile} storage={analysis} documents={documents} applicationResumes={applicationResumes}
       generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
+      queueJob={queueJob} generationPreferences={preferences} authorizeAttachments={authorizeAttachments}
       includeResume={preferences?.includeResume}
       textareaMode={preferences?.textareaMode}
       aiUnavailable={!preferences ? preferencesError || 'Loading Local AI settings…' :
@@ -400,7 +456,9 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
       } : undefined}
       trackPreparation={track} stop={() => {
-        if (generationBusy && generation) {
+        if (queueControl && pendingApplication(queueControl.status)) {
+          void queueAction('cancel', queueControl).catch((error: unknown) => setExecutionMessage(error instanceof Error ? error.message : 'Cancellation failed.'));
+        } else if (generationBusy && generation) {
           void browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'cancel', requestId: generation.request.requestId,
             tabId: state.tabId, windowId: state.windowId, profileId }).catch(() => {});
         } else engine.stop();

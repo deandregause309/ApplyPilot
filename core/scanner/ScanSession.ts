@@ -12,7 +12,8 @@ import { defaultAdapterPreferences } from '../../models/ats';
 import { equivalentExecutionFields, equivalentScan } from './ScanRevision';
 import { traceScan } from '../../lib/messaging/ScanTrace';
 
-export function createScanSession(document: Document, notify: (pageId: string) => void, observed?: (scan: ScanResult, pageId: string) => void) {
+export function createScanSession(document: Document, notify: (pageId: string) => void, observed?: (scan: ScanResult, pageId: string) => void,
+  closed?: (pageId: string) => void) {
   const view = document.defaultView;
   const browserNavigation = (view as (Window & { navigation?: EventTarget }) | null)?.navigation;
   const scanner = createFormScanner();
@@ -50,6 +51,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   }
   function checkRoute() {
     if (route === document.URL) return false;
+    if (snapshot) closed?.(pageId);
     route = document.URL;
     pageId = browserId();
     execution.dispose();
@@ -83,6 +85,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     notify(pageId);
   }
   function hide() {
+    if (snapshot) closed?.(pageId);
     suspended = true;
     execution.dispose();
     monitor.stop();

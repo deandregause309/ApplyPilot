@@ -5,15 +5,17 @@ import { traceScan } from '../../lib/messaging/ScanTrace';
 import { transportError } from '../../lib/messaging/ExecutionTrace';
 
 interface Target { tabId: number; windowId: number }
+type BrowserDocument = { pageId: string; id: string };
 
 export function useScanner() {
-  const [state, setState] = useState<(ScanState & Target) | null>(null);
+  const [state, setState] = useState<(ScanState & Target & { browserDocumentId?: string }) | null>(null);
   const [issue, setIssue] = useState<ScanIssue | null>(null);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [accessRequested, setAccessRequested] = useState(false);
   const [connectionTrace, setConnectionTrace] = useState<(ScanConnection & Target & { issue: ScanIssue | null })>();
-  const scope = useRef({ target: null as Target | null, revision: 0, request: 0, running: false, pending: false });
+  const scope = useRef({ target: null as Target | null, revision: 0, request: 0, running: false, pending: false,
+    browserDocument: undefined as BrowserDocument | undefined });
 
   const dispatch = useCallback(async (operation: ScanAction) => {
     const current = scope.current;
@@ -49,7 +51,9 @@ export function useScanner() {
       traceScan('panel-response-validated', { ...trace, type: response.type, pageId: response.state?.pageId,
         scanId: response.state?.latest?.id, fieldCount: response.state?.latest?.counts.total, code: response.issue ?? undefined,
         durationMs: performance.now() - start });
-      const resolved = response.state ? { ...response.state, ...target } : null;
+      const document = current.browserDocument;
+      const resolved = response.state ? { ...response.state, ...target,
+        browserDocumentId: document?.pageId === response.state.pageId ? document.id : undefined } : null;
       if (response.connection && (manual || !resolved)) setConnectionTrace({ ...target, ...response.connection, issue: response.issue });
       setState(resolved);
       if (manual || response.issue) setIssue(response.issue);
@@ -95,6 +99,7 @@ export function useScanner() {
       current.target = target;
       current.running = false;
       current.pending = false;
+      current.browserDocument = undefined;
       setState(null);
       setIssue(null);
       setBusy(false);
@@ -129,7 +134,10 @@ export function useScanner() {
     };
     const onUpdate: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (message: unknown, sender) => {
       if (sender.id === browser.runtime.id && sender.frameId === 0 && sender.tab?.id === current.target?.tabId &&
-        sender.tab?.windowId === windowId && isScanUpdate(message)) void dispatch({ action: 'latest' });
+        sender.tab?.windowId === windowId && isScanUpdate(message)) {
+        if (sender.documentId) current.browserDocument = { pageId: message.pageId, id: sender.documentId };
+        void dispatch({ action: 'latest' });
+      }
     };
     const onAccessGranted = ({ origins }: { origins?: string[] }) => {
       if (origins?.length && current.target) void dispatch({ action: 'scan' });

@@ -16,9 +16,19 @@ export const applicationId = (scan: ScanResult, pageId: string) => JSON.stringif
   ...(!scan.mappingScope && !scan.job?.postingId ? [scan.application.title, scan.application.company] : []),
 ]);
 
+function questionDetails(field: ScannedField) {
+  const wording = field.question ?? field.label ?? field.accessibleName;
+  const text = normalizeText(wording ?? '');
+  const helper = field.accessibleDescription && !text.includes(normalizeText(field.accessibleDescription)) ?
+    field.accessibleDescription : undefined;
+  const instructions = field.instructions && ![text, normalizeText(helper ?? '')].some((part) =>
+    part.includes(normalizeText(field.instructions!))) ? field.instructions : undefined;
+  return { wording, helper, instructions };
+}
+
 export function questionText(field: ScannedField) {
-  const question = field.question ?? field.label ?? field.accessibleName;
-  return [question, field.accessibleDescription, field.instructions].filter((text, index, values) => text && values.indexOf(text) === index).join('\n');
+  const { wording, helper, instructions } = questionDetails(field);
+  return [wording, helper, instructions].filter(Boolean).join('\n');
 }
 
 export function readableQuestion(field: ScannedField) {
@@ -94,11 +104,12 @@ export function collectApplicationQuestions(scan: ScanResult, plan?: AutofillPla
       const entry = entries.get(field.id);
       const text = questionText(field);
       if (!text || manualOnly(field)) return [];
+      const { wording, helper, instructions } = questionDetails(field);
       return [{
         id: questionId(field.id), fieldId: field.id, frameId: field.frameId, text, category: questionCategory(text),
-        originalQuestion: field.question ?? field.label ?? field.accessibleName ?? text,
-        helperText: field.accessibleDescription ?? undefined,
-        instructions: field.instructions, required: field.required, constraints: field.constraints,
+        originalQuestion: wording ?? text,
+        helperText: helper,
+        instructions, required: field.required, constraints: field.constraints,
         section: field.section, status: entry?.status ?? 'unanswered',
         approvedAnswer: entry?.reviewStatus === 'approved' ? entry.formatted ?? undefined : undefined,
         aiEligible: aiEligible(field, entry), hasValue: field.hasValue, revision: questionRevision(field),

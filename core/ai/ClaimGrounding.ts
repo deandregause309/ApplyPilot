@@ -1,5 +1,11 @@
 import { technology } from '../classification/SavedAnswerContext';
 
+export type AnswerRejection = 'MISSING_EVIDENCE' | 'UNSUPPORTED_TECHNOLOGY' | 'UNSUPPORTED_ACTION' |
+  'UNSUPPORTED_MEASUREMENT' | 'UNSUPPORTED_DURATION' | 'UNSUPPORTED_CAUSAL_LINK' | 'CROSS_PROJECT_CLAIM' |
+  'INSUFFICIENT_QUESTION_COVERAGE' | 'IRRELEVANT_ANSWER' | 'INCOMPLETE_SENTENCE';
+
+type ClaimRejection = { claim: string; reason: string; category: AnswerRejection };
+
 const connective = new Set(('a an the i me my we our to for of in and with on as at by or from that this it was were is are be been being ' +
   'which what how has had have they their them these those there then so when while about through into during ' +
   'also where within each both such than first then once additionally furthermore separately together ' +
@@ -56,6 +62,9 @@ const synonyms = new Map([
   ['classification', 'classifier'],
   ['cluster', 'concentrate'],
   ['observe', 'notice'],
+  ['runtime', 'duration'],
+  ['disappear', 'vanish'],
+  ['saturate', 'exhaust'],
 ].flatMap(([base, ...terms]) => [base!, ...terms].map((term) => [stem(term), stem(base!)] as const)));
 
 function canonicalText(value: string) {
@@ -88,6 +97,9 @@ function canonicalText(value: string) {
     .replace(/\b(?:large language models?|llms?)\b/g, 'llm')
     .replace(/\b(?:retrieval[- ]augmented generation|rag)\b/g, 'rag')
     .replace(/\b(?:machine learning|ml)\b/g, 'machinelearning')
+    .replace(/\b(?:end[- ]to[- ]end )?(?:evaluation runtime|evaluation (?:run )?time|evaluation duration)\b/g, 'evaluation runtime')
+    .replace(/\b(?:batch queries|queries in batches)\b/g, 'batched queries')
+    .replace(/\b(?:after applying (?:an? )?illumination correction|after correcting (?:for )?uneven illumination)\b/g, 'after illumination correction')
     .replace(/\b(?:the development of|developing)\b/g, 'develop')
     .replace(/^\s*(?:this|that) (?:change|optimization|improvement)\s+(?=(?:reduced|cut|decreased|lowered|improved|increased|saved)\b)/, '')
     .replace(/\b(?:postgresql|postgres)\b/g, 'postgresql')
@@ -220,7 +232,7 @@ function supportsPart(part: EvidenceSpan, span: EvidenceSpan) {
   return supportsMeasurements(part, span);
 }
 
-export function unsupportedClaims(answer: string, sources: readonly string[], oneExperience: boolean, singleIncident = false) {
+export function unsupportedClaims(answer: string, sources: readonly string[], oneExperience: boolean, singleIncident = false): ClaimRejection[] {
   const evidence = sources.map((text) => ({ full: prepareSpan(text), spans: evidenceSpans(text),
     technologies: technologies(text) }));
   const claims = sentences(answer).map((text) => ({
@@ -232,28 +244,33 @@ export function unsupportedClaims(answer: string, sources: readonly string[], on
     const spans = parts.map((part) => source.spans.filter(({ span }) => supportsPart(part, span)));
     return spans.every((matches) => matches.length) ? [{ source, groups: new Set(spans.flat().map(({ group }) => group)) }] : [];
   }));
-  const unsupported = claims.flatMap((claim, index) => {
+  const unsupported = claims.flatMap((claim, index): ClaimRejection[] => {
     if (matched[index]!.length) {
       if (index && relatedSentence.test(claim.text) && matched[index - 1]!.length &&
         !matched[index]!.some(({ source, groups }) => matched[index - 1]!.some((previous) =>
           previous.source === source && [...groups].some((group) => previous.groups.has(group))))) {
-        return [{ claim: claim.text, reason: 'This follow-up links an outcome or implementation to a different documented experience.' }];
+        return [{ claim: claim.text, category: 'CROSS_PROJECT_CLAIM', reason: 'This follow-up links an outcome or implementation to a different documented experience.' }];
       }
       return [];
     }
-    if (!evidence.some((source) => claim.parts.every((part) => source.spans.some(({ span }) => supportsMeasurements(part, span))))) {
-      return [{ claim: claim.text, reason: 'Use only the exact measurements, dates, and durations recorded for that activity.' }];
-    }
+    if (!evidence.length) return [{ claim: claim.text, category: 'MISSING_EVIDENCE', reason: 'Supply applicant evidence for this claim.' }];
     if ([...claim.technologies].some((name) => !evidence.some((source) => source.technologies.has(name)))) {
-      return [{ claim: claim.text, reason: 'This claim includes technologies absent from the cited experience.' }];
+      return [{ claim: claim.text, category: 'UNSUPPORTED_TECHNOLOGY', reason: 'This claim includes technologies absent from the cited experience.' }];
     }
-    return [{ claim: claim.text, reason: singleIncident && (cause.test(claim.text) || prevention.test(claim.text)) ?
-      'The cited incident does not establish this cause or the link to this fix.' :
-      'The cited experience does not support this action or the way it connects these details.' }];
+    if (!evidence.some((source) => claim.parts.every((part) => source.spans.some(({ span }) => supportsMeasurements(part, span))))) {
+      return [{ claim: claim.text, category: /\b\d+\+?\s+(?:years?|months?|weeks?)\b/i.test(claim.text) ?
+        'UNSUPPORTED_DURATION' : 'UNSUPPORTED_MEASUREMENT', reason: 'Use only the exact measurements, dates, and durations recorded for that activity.' }];
+    }
+    if (cause.test(claim.text) || prevention.test(claim.text) || (singleIncident && mechanism.test(claim.text))) {
+      return [{ claim: claim.text, category: 'UNSUPPORTED_CAUSAL_LINK',
+        reason: 'Use the documented cause or mechanism for this specific activity.' }];
+    }
+    return [{ claim: claim.text, category: 'UNSUPPORTED_ACTION',
+      reason: 'Describe the action in the cited passage and preserve its subject, scope, tools and result.' }];
   });
   if (!unsupported.length && oneExperience && !evidence.some((source) => matched.every((matches) =>
     matches.some((match) => match.source === source)))) {
-    return [{ claim: answer, reason: 'Keep the actions and outcomes tied to one documented experience.' }];
+    return [{ claim: answer, category: 'CROSS_PROJECT_CLAIM', reason: 'Keep the actions and outcomes tied to one documented experience.' }];
   }
   return unsupported;
 }
@@ -269,6 +286,7 @@ export function splitProspectiveClaims(answer: string, strategy: 'motivation' | 
   const historical: string[] = [];
   const rejected: string[] = [];
   let prospective = false;
+  const postingTerms = words(jobSources.join(' '));
   for (const sentence of sentences(answer)) {
     const workplace = /^At ([^,.!?]{2,90}),\s+/i.exec(sentence);
     const postedWorkplace = strategy === 'motivation' && workplace && jobSources.some((source) =>
@@ -284,7 +302,7 @@ export function splitProspectiveClaims(answer: string, strategy: 'motivation' | 
     const factual = /\b(?:because|since|having|whose|which|where|previously|already|I have|I've|I had|I (?:led|built|used|developed|achieved|trained|worked|designed|implemented)|my (?:experience|background|work|expertise|track record)|(?:prior|extensive|professional) experience|years of (?:[\w/-]+ ){0,5}experience|(?:is|are|was|were|has|have) (?:known|recognized|certified|leading|won|been))\b/i;
     const topic = words(subject.replace(/^(?:the (?:opportunity|chance) to|this (?:role|position)|(?:working|contributing) (?:on|to)|(?:help(?:ing)?|support(?:ing)?|contribut(?:e|ing)) (?:to )?)\s*/i, ''));
     const matchesPosting = /^(?:this|the) (?:role|position)[.!]?$/i.test(subject) || topic.size > 0 &&
-      jobSources.some((source) => hasAll(topic, words(source)));
+      hasAll(topic, postingTerms);
     if (factual.test(subject) || /^https?:|\bhttps?:\/\//i.test(subject) ||
       strategy === 'motivation' && (!matchesPosting || measures(subject).length > 0)) rejected.push(sentence);
     else prospective = true;

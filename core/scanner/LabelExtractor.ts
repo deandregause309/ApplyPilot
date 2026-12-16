@@ -150,8 +150,16 @@ export function createLabelExtractor() {
       clipped.test(word(multilineQuestion) ?? ''));
     if (truncated && multilineQuestion) {
       const prefix = multilineQuestion.replace(clipped, '').trim().toLowerCase();
-      const expanded = [title, placeholder?.replace(/^enter\s+/i, ''), accessibleDescription].find((candidate) =>
-        candidate && candidate.length > prefix.length && !clipped.test(candidate) && candidate.toLowerCase().startsWith(prefix));
+      const expandedTargets = container ? [...container.row.querySelectorAll('[aria-controls]')].flatMap((control) =>
+        references(control, 'aria-controls').filter((target) => container.row.contains(target) &&
+          !target.querySelector(controlSelector))) : [];
+      const expanded = [referenced, aria, title, placeholder?.replace(/^enter\s+/i, ''), accessibleDescription, instructions,
+        ...expandedTargets.map((node) => authoredText(node, questionLimit)),
+        authoredText(container?.row.querySelector('details > :not(summary)') ?? null, questionLimit)]
+        .filter((candidate): candidate is string => Boolean(candidate && candidate.length > prefix.length &&
+          !clipped.test(candidate) && candidate.toLowerCase().startsWith(prefix) &&
+          !kulaQuestionCutOff(element, 'Enter ' + candidate, candidate)))
+        .sort((first, second) => second.length - first.length)[0];
       if (expanded) {
         multilineQuestion = expanded;
         truncated = false;

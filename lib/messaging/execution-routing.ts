@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { profileRepository } from '../storage/profiles';
 import { contentResponseMs, executionEnvelope, executionProtocolVersion, executionReply,
-  isExecutionReply, isSecureApplicationOrigin, type ExecutionCommand, type ExecutionRequest } from './execution';
+  isExecutionReply, isSecureApplicationOrigin, type ExecutionCommand, type ExecutionRecoveryRequest, type ExecutionRequest } from './execution';
 import { restrictedPage, routeScan } from './scan-routing';
 import { callingCode } from '../../core/ats/GreenhouseOptions';
 import { traceExecution, transportError, transportIssue } from './ExecutionTrace';
@@ -27,7 +27,8 @@ function encodeBinary(buffer: ArrayBuffer) {
   return btoa(parts.join(''));
 }
 
-export async function routeExecution(request: ExecutionRequest, owner: string, backgroundText = false) {
+export async function routeExecution(request: ExecutionRequest | ExecutionRecoveryRequest, owner: string, background: boolean | 'profile' = false) {
+  const backgroundText = background === true;
   const { tabId, windowId, profileId, profileUpdatedAt, requestId, scope, action } = request;
   let stage: ExecutionStage = 'WORKER_RECEIVED';
   const reply = (issue: Parameters<typeof executionReply>[1], code?: TransportCode) =>
@@ -37,15 +38,16 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
   let target: ReturnType<typeof expectAttachmentTarget> | undefined;
   let pageUrl: string | undefined;
   try {
+    if (action === 'recover' && !backgroundText) return reply('INVALID_PAYLOAD');
     if (backgroundText && (action === 'begin' && request.approved.some(({ kind, overwrite }) =>
       overwrite || !['SET_TEXTAREA', 'SET_CONTENTEDITABLE'].includes(kind)) ||
       action === 'step' && (request.operation.overwrite || !['SET_TEXTAREA', 'SET_CONTENTEDITABLE'].includes(request.operation.kind)))) return reply('INVALID_PAYLOAD');
     if (Date.now() >= request.expiresAt) return reply('REQUEST_EXPIRED');
     if ((action === 'begin' || action === 'step') && !isSecureApplicationOrigin(scope.origin)) return reply('INSECURE_PAGE');
     if (!cleanup) {
-      const tab = backgroundText ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
+      const tab = background ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
       // A loading subframe does not change the document. The content script also verifies the page and scan IDs.
-      if (tab?.id !== tabId || tab.windowId !== windowId || tab.pendingUrl && tab.pendingUrl !== tab.url) return reply('TAB_CHANGED');
+      if (tab?.id !== tabId || tab.windowId !== windowId || tab.discarded || tab.pendingUrl && tab.pendingUrl !== tab.url) return reply('TAB_CHANGED');
       if (restrictedPage(tab.url)) return reply('NO_ACCESS');
       if (tab.url && new URL(tab.url).origin !== request.scope.origin) return reply('DOCUMENT_CHANGED');
       pageUrl = normalizeApplicationUrl(tab.url);
@@ -53,7 +55,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     if (action === 'begin' || action === 'step') {
       const profiles = await profileRepository.read();
       const profile = profiles.profiles.find((item) => item.id === profileId && item.updatedAt === profileUpdatedAt);
-      if (!profile || !backgroundText && profiles.activeProfileId !== profileId) return reply('PROFILE_CHANGED');
+      if (!profile || !background && profiles.activeProfileId !== profileId) return reply('PROFILE_CHANGED');
       if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.expectedCallingCode !== undefined &&
         request.operation.value.expectedCallingCode !== callingCode(profile.personal.countryCallingCode)) return reply('PROFILE_CHANGED');
       const textValue = action === 'step' && request.operation.value.type === 'text' ? request.operation.value : undefined;
@@ -100,6 +102,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
       case 'begin': {
         const { retries, operationTimeout, verificationTimeout, highlightFailures, rescan, detailedReports, dropdowns } = request.settings;
         command = { ...base, action, ...(backgroundText && { backgroundText: true }),
+          ...(background === 'profile' && { backgroundProfile: true }),
           settings: { retries, operationTimeout, verificationTimeout, highlightFailures, rescan, detailedReports, dropdowns },
           approved: request.approved.map(({ id, fieldId, frameId, kind, reviewed, overwrite, attachment }) =>
             ({ id, fieldId, frameId, kind, reviewed, overwrite, ...(attachment ? { attachment } : {}) })) };
@@ -133,9 +136,9 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
             const buffer = await stored.binary.arrayBuffer();
             const active = await documentRepository.selected(profileId, reference.category);
             const profiles = await profileRepository.read();
-            const [tab] = await browser.tabs.query({ active: true, windowId });
-            if (tab?.id !== tabId || tab.status === 'loading') return reply('TAB_CHANGED');
-            if (profiles.activeProfileId !== profileId || !profiles.profiles.some((profile) => profile.id === profileId &&
+            const tab = background ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
+            if (tab?.id !== tabId || tab.windowId !== windowId || tab.discarded || tab.status === 'loading') return reply('TAB_CHANGED');
+            if (!background && profiles.activeProfileId !== profileId || !profiles.profiles.some((profile) => profile.id === profileId &&
               profile.updatedAt === profileUpdatedAt)) return reply('PROFILE_CHANGED');
             if (active?.metadata.id !== stored.metadata.id || active.metadata.checksum !== reference.checksum) return failure('ATTACHMENT_UNAVAILABLE');
             const { filename, mime, size, checksum } = stored.metadata;
@@ -153,7 +156,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
         command = { ...base, action, operation: { id, fieldId, frameId, kind, reviewed, overwrite, value: projected } };
         break;
       }
-      case 'undo': command = { ...base, action, operationId: request.operationId }; break;
+      case 'undo': case 'recover': command = { ...base, action, operationId: request.operationId }; break;
       default: command = { ...base, action };
     }
     stage = 'WORKER_VALIDATED';
@@ -171,7 +174,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     if (response.result && (response.result.sessionId !== request.scope.sessionId ||
       (action === 'step' && (response.result.id !== request.operation.id || response.result.fieldId !== request.operation.fieldId ||
         response.result.frameId !== request.operation.frameId)) ||
-      (action === 'undo' && response.result.id !== request.operationId))) return reply('UNEXPECTED_REPLY');
+      ((action === 'undo' || action === 'recover') && response.result.id !== request.operationId))) return reply('UNEXPECTED_REPLY');
     if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.savedAnswer &&
       response.result?.status === 'FILLED' && response.result.verification === 'verified') {
       const { id, revision } = request.operation.value.savedAnswer;

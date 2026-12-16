@@ -9,9 +9,11 @@ import { applicationBlocksAI, employerAIRestriction } from '../classification/Ap
 import { normalizeMultiline, validateFreeText } from '../classification/FreeText';
 import { buildApplicantContext, relevantApplicantEvidence, type ApplicantContext } from './ApplicantContext';
 import { asksAboutCurrentDecisions, asksForIncidentReview, asksForTechnologyExperience, describesCurrentDecisions,
-  generalKnowledgeQuestion, hasRelevantExperience, incidentAccounts, incidentEvidence, isDocumentedExperience, missingExperienceDetails, prospectiveQuestion, relatesToRequestedExperience, supportsRequestedExperience,
+  generalKnowledgeQuestion, hasRelevantExperience, incidentAccounts, incidentEvidence, isDocumentedExperience, missingExperienceDetails, prospectiveQuestion, relatesToRequestedExperience, supportsRequestedExperience, asksForImplementationOutcome,
   unsupportedEmployer, usesApplicantVoice } from './BackgroundDraftPolicy';
 import { splitProspectiveClaims, unsupportedClaims } from './ClaimGrounding';
+import { incompleteAnswer } from './AnswerWritingPolicy';
+import type { AnswerRejection } from './ClaimGrounding';
 import type { ResumeContextSource } from '../documents/ResumeContext';
 import type { DocumentSection } from '../documents/Text';
 import { fingerprint, savedContextWarning } from '../classification/SavedAnswerContext';
@@ -40,7 +42,8 @@ export type GeneratedAnswer =
 export interface GenerationResponse { schemaVersion: 1; requestId: string; answers: GeneratedAnswer[] }
 export interface GenerationError {
   code: 'generation-failed' | 'invalid-response' | 'stale-scope' | 'invalid-answer' | 'execution-failed';
-  kind?: 'timeout' | 'unsupported-claim' | 'irrelevant' | 'scan-unavailable';
+  kind?: 'timeout' | 'transient' | 'unsupported-claim' | 'irrelevant' | 'scan-unavailable';
+  rejection?: AnswerRejection;
   message: string;
   questionId?: string;
   claims?: { claim: string; reason: string }[];
@@ -156,10 +159,10 @@ export function ollamaJobContext(job: JobContext, includeDescription: boolean) {
 
 export function prepareGeneration(current: CurrentApplication, selectedIds: readonly string[],
   preferences: Partial<GenerationPreferences> = {}, applicantNotes = '', excludedSections: readonly DocumentSection[] = [],
-  reuse: { regenerate?: readonly string[]; references?: Readonly<Partial<Record<string, SavedAnswerReference>>> } = {}): GenerationRequest | null {
+  reuse: { regenerate?: readonly string[]; references?: Readonly<Partial<Record<string, SavedAnswerReference>>>; allowEmpty?: boolean } = {}): GenerationRequest | null {
   const ids = new Set(selectedIds);
   const settings = { ...defaultGenerationPreferences, ...preferences };
-  if (ids.size === 0 || ids.size > (settings.provider === 'OLLAMA_LOCAL' ? maxFields : maxGenerationQuestions) || ids.size !== selectedIds.length ||
+  if (!ids.size && !reuse.allowEmpty || ids.size > (settings.provider === 'OLLAMA_LOCAL' ? maxFields : maxGenerationQuestions) || ids.size !== selectedIds.length ||
     applicantNotes.length > maxApplicantNotesLength) return null;
   const regenerate = (reuse.regenerate ?? []).filter((id) => ids.has(id));
   const questions = generationQuestions(current, regenerate).filter(({ id }) => ids.has(id))
@@ -367,6 +370,8 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const constraints = local && !general ? { ...question.constraints, minlength: undefined } : question.constraints;
   const warning = validateFreeText(answer, constraints);
   if (warning) return fail(warning);
+  if (local && incompleteAnswer(answer)) return { ok: false, error: { code: 'invalid-answer', questionId,
+    rejection: 'INCOMPLETE_SENTENCE', message: 'Finish the sentence and remove any dangling clauses.' } };
   if (/\[(?:R|S|D)\d+\b|\b(?:R|S|D)\d+:\s|["'](?:questionId|schemaVersion|missingInformation)["']/m.test(answer)) {
     return fail('Keep evidence IDs and JSON metadata out of the answer text.');
   }
@@ -392,11 +397,13 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   if (!strategy && !hasRelevantExperience(prompt, answer)) {
     const [component] = missingExperienceDetails(prompt, answer, facts.map(({ text }) => text));
     return { ok: false, error: { questionId, code: 'invalid-answer', kind: 'irrelevant',
+      rejection: component ? 'INSUFFICIENT_QUESTION_COVERAGE' : 'IRRELEVANT_ANSWER',
       message: component ?? 'Describe specific, documented work that addresses this question.' } };
   }
   if (!Array.isArray(item.evidence) || !item.evidence.length ||
     !item.evidence.every((id: unknown) => facts.some((fact) => fact.id === id))) {
-    return fail('Cite the IDs of the applicant sources that support the answer.');
+    return { ok: false, error: { code: 'invalid-answer', rejection: 'MISSING_EVIDENCE', questionId,
+      message: 'Cite the IDs of the applicant sources that support the answer.' } };
   }
   const citedIds = new Set(item.evidence);
   if (/\b(?:the (?:provided |attached )?resume (?:documents?|shows?|states?|lists?|does not)|the (?:provided |cited )?sources? (?:show|states?|provide)|(?:the|this) applicant)\b/i.test(answer)) {
@@ -416,8 +423,8 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     const accounts = incident ? incidentAccounts(sourceText) : sourceText;
     const claimSources = completeIncident ? accounts.filter((text) => !incidentEvidence(prompt, text).missing.length) : accounts;
     if (completeIncident && !claimSources.length) return issue('Keep the review, diagnosed cause and systemic fix tied to one documented incident.');
-    const claims = unsupportedClaims(claimText, claimSources, Boolean(incidentDetails?.specificEvent), incident);
-    if (claims.length) return { ...issue(claims[0]!.reason), claims };
+    const claims = unsupportedClaims(claimText, claimSources, Boolean(incidentDetails?.specificEvent) || asksForImplementationOutcome(prompt), incident);
+    if (claims.length) return { ...issue(claims[0]!.reason), rejection: claims[0]!.category, claims };
     if (links.some((link) => !sourceText.some((text) => text.includes(link.replace(/[.,;!?)]*$/, ''))))) {
       return issue('The answer includes a link absent from the cited evidence.');
     }

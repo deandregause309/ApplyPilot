@@ -20,11 +20,12 @@ type Batch = Omit<ExecutionSession, 'status' | 'startedAt' | 'completedAt' | 'op
 const uncertainDelivery = (issue: ExecutionIssue | null) =>
   issue !== null && ['PANEL_TIMEOUT', 'CONTENT_TIMEOUT', 'CHANNEL_CLOSED', 'TRANSPORT_ERROR', 'UNEXPECTED_REPLY', 'PROTOCOL_MISMATCH'].includes(issue);
 
-async function send(session: ExecutionSession, action: Action, panelId: string, deliver: (request: ExecutionRequest) => Promise<unknown>) {
+async function send(session: ExecutionSession, action: Action, panelId: string, deliver: (request: ExecutionRequest) => Promise<unknown>,
+  responseTimeoutMs = panelResponseMs) {
   const { scope, tabId, windowId, profileId, profileUpdatedAt } = session;
   const requestId = crypto.randomUUID();
   const payload: ExecutionRequest = { ...action, type: 'applypilot/execution-request', requestId,
-    scope, tabId, windowId, profileId, profileUpdatedAt, panelId, protocol: executionProtocolVersion, expiresAt: Date.now() + panelResponseMs };
+    scope, tabId, windowId, profileId, profileUpdatedAt, panelId, protocol: executionProtocolVersion, expiresAt: Date.now() + responseTimeoutMs };
   const failure = (issue: ExecutionIssue, code?: TransportCode) => {
     traceExecution(requestId, 'TRANSPORT_FAILURE', code ?? issue);
     return executionReply(requestId, issue, null, { stage: 'PANEL_DISPATCHED', ...(code ? { code } : {}) });
@@ -36,7 +37,7 @@ async function send(session: ExecutionSession, action: Action, panelId: string, 
     const timeout = Symbol();
     const response: unknown = await Promise.race([
       deliver(payload),
-      new Promise((resolve) => { timer = setTimeout(() => resolve(timeout), panelResponseMs); }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(timeout), responseTimeoutMs); }),
     ]);
     if (response === timeout) return failure('PANEL_TIMEOUT');
     const envelope = executionEnvelope(response, 'applypilot/execution-reply');
@@ -58,12 +59,12 @@ async function send(session: ExecutionSession, action: Action, panelId: string, 
 
 export function createExecutionCoordinator(publish: (session: ExecutionSession) => void, options: {
   deliver?: (request: ExecutionRequest) => Promise<unknown>; initial?: ExecutionSession; continueOnFieldChange?: boolean;
-  append?: boolean;
+  append?: boolean; stepResponseMs?: number;
 } = {}) {
   const panelId = crypto.randomUUID();
   const deliver = options.deliver ?? ((request) => browser.runtime.sendMessage(request));
   async function dispatch(session: ExecutionSession, action: Action, publishTransfer = true) {
-    const response = await send(session, action, panelId, deliver);
+    const response = await send(session, action, panelId, deliver, action.action === 'step' ? options.stepResponseMs : undefined);
     if (publishTransfer && state?.scope.sessionId === session.scope.sessionId) {
       update({ owner: response.owner ?? state.owner, transfers: [...state.transfers, { requestId: response.requestId, action: action.action,
         issue: response.issue, resultStatus: response.result?.status, ...response.delivery }] });

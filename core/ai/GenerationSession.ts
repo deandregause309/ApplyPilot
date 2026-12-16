@@ -10,12 +10,14 @@ export interface GenerationSession {
   windowId?: number;
   pageUrl?: string;
   pageId?: string;
+  documentId?: string;
   resumeRevision?: string;
   resumeAssociationKey?: string;
   resumeAssociationRevision?: string;
   completedQuestions?: string[];
   dispatchCounts?: Record<string, number>;
   queueWaitMs?: Record<string, number>;
+  transientRetries?: Record<string, number>;
   filledValueRevisions?: Record<string, string>;
   fillAttempts?: Record<string, number>;
   reconciledScanId?: string;
@@ -28,7 +30,7 @@ export interface GenerationSession {
   captureDiagnostics?: boolean;
   draftAttempts?: Record<string, OllamaDraftAttempt[]>;
   lastPrompt?: OllamaRequestEvidence['messages'];
-  processing?: { ids: string[]; stage: OllamaStage | 'queued' | 'filling' };
+  processing?: { ids: string[]; stage: OllamaStage | 'queued' | 'filling' | 'verifying' };
   batchIssues?: GenerationError[];
   failureStage?: 'preflight' | 'generation' | 'validation' | 'execution';
   profileFillFailed?: boolean;
@@ -41,6 +43,12 @@ export interface GenerationSession {
     revisions: Record<string, string>;
   };
   startedAt?: number;
+  lastTurnAt?: number;
+  availableAt?: number;
+  pausedReason?: string;
+  requiredRemaining?: number;
+  newFieldIds?: string[];
+  excludedQuestionIds?: string[];
   pendingResponse?: string;
   error?: string;
   answers: GeneratedAnswer[];

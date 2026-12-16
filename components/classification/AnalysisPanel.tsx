@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { prepareAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
 import { aiEligible, applicationId, questionId, questionRevision, questionText, scopedOverride, textareaExclusion } from '../../core/classification/ApplicationQuestions';
 import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
@@ -42,6 +42,8 @@ import { ResumeContextDiagnostics } from '../resumes/ResumeContextDiagnostics';
 import { CurrentAnswerSave } from './SavedAnswerActions';
 import type { TrackPreparation } from '../../lib/applications/preparation';
 import { ollamaPipelineRevision, type TextareaAutofillMode } from '../../models/ai';
+import type { GenerationPreferences } from '../../models/ai';
+import { pendingApplication, registeredResumeSelection, type ApplicationQueueRow, type ApplicationRegistration } from '../../core/ai/ApplicationQueue';
 
 const filters = ['All', 'Ready', 'Review', 'Filled', 'Manual'] as const;
 const laneOrder = { Ready: 0, Review: 1, Filled: 2, All: 3, Manual: 4 };
@@ -57,9 +59,10 @@ function lane(entry: PlanEntry, field: ScannedField): (typeof filters)[number] {
 
 export function AnalysisPanel({ scan, page, profile, storage, documents, execute, executing, session, newFields, onClassified,
   highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, scanButton, generation, generationBusy, refreshScan, priorUndo,
-  includeResume, textareaMode = 'ALL_TEXTAREAS', aiUnavailable, applicationResumes, undoGenerated, localExecutions, pageReadOnly }: {
+  includeResume, textareaMode = 'ALL_TEXTAREAS', aiUnavailable, applicationResumes, undoGenerated, localExecutions, pageReadOnly,
+  queueJob, generationPreferences, authorizeAttachments }: {
   scan: ScanResult;
-  page: { tabId: number; windowId: number; documentId: string; url?: string };
+  page: { tabId: number; windowId: number; documentId: string; browserDocumentId?: string; url?: string };
   profile: ApplicantProfile | null;
   storage: AnalysisStorageState;
   documents: DocumentsState;
@@ -87,6 +90,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   applicationResumes?: ApplicationResumes;
   undoGenerated?: () => Promise<ScanResult | null>;
   aiUnavailable?: string;
+  queueJob?: ApplicationQueueRow;
+  generationPreferences?: GenerationPreferences;
+  authorizeAttachments: (operations: PreparedOperation[], origin: string) => Promise<boolean | 'stale'>;
   textareaMode?: TextareaAutofillMode;
 }) {
   const appId = applicationId(scan, page.documentId);
@@ -104,6 +110,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const [saveBusy, setSaveBusy] = useState(false);
   const [excluded, setExcluded] = useState<Record<string, string>>({});
   const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
   const [generationError, setGenerationError] = useState('');
   const [verifiedFacts, setVerifiedFacts] = useState<Record<string, string>>({});
   const [captureDiagnostics, setCaptureDiagnostics] = useState(false);
@@ -210,6 +217,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const currentGeneration = sameApplicantContext ? generation : null;
   const generationPhase: AutofillPhase = currentGeneration?.status === 'applying' ?
     (currentGeneration.execution?.completedAt ? 'VERIFYING' : 'FILLING_TEXTAREAS') :
+    currentGeneration?.processing?.stage === 'verifying' ? 'VERIFYING' :
     currentGeneration?.status === 'prompt-ready' || currentGeneration?.processing?.stage === 'queued' ? 'QUEUED' :
     currentGeneration?.processing?.stage === 'filling' ? 'FILLING_TEXTAREAS' :
     currentGeneration?.status === 'response-ready' || currentGeneration?.processing?.stage === 'validating' ? 'PARSING_RESPONSE' :
@@ -232,7 +240,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   ].map((answer) => [answer.questionId, answer])).values()].filter(({ questionId }) => currentQuestion(questionId)) : [];
   const eligible = current ? autofillGenerationQuestions(current, textareaMode, true) : [];
   const aiCount = eligible.length;
-  const aiPending = aiCount > 0 && !aiUnavailable;
+  const aiPending = aiCount > 0;
   const summary = {
     Detected: entries.length, Ready: ready.length, 'Needs review': entries.filter(({ lane }) => lane === 'Review').length,
     'Profile answers': ready.filter(({ entry }) => entry.source === 'profile' || entry.source === 'derived').length,
@@ -384,57 +392,60 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
 
   async function autofill(regenerate = false, target?: { id: string; facts: string }) {
     if (pageReadOnly) return;
-    if (!plan || !profile || starting || generationBusy) return;
+    if (!plan || !profile || startingRef.current || generationBusy) return;
+    startingRef.current = true;
     setStarting(true);
     setGenerationError('');
     setFillPhase(!regenerate && !target && selected.length ? 'FILLING_PROFILE_FIELDS' : 'PREPARING_PROMPT');
     const trace = { tabId: page.tabId, requestId: crypto.randomUUID(), count: selected.length };
     traceAutofill('AUTOFILL_STARTED', trace);
     try {
+      if (!regenerate && !target) {
+        if (!page.url) throw new Error('The original application URL is unavailable. Rescan the application.');
+        const attachments = selected.filter(({ operation }) => operation.kind === 'ATTACH_FILE');
+        const job: ApplicationRegistration = {
+          requestId: trace.requestId, tabId: page.tabId, windowId: page.windowId, pageId: page.documentId,
+          documentId: page.browserDocumentId,
+          applicationId: appId, applicationUrl: page.url, applicantProfileId: profile.id, applicantProfileRevision: profile.updatedAt,
+          companyName: scan.job?.company?.value ?? scan.application.company, jobTitle: scan.job?.title?.value ?? scan.application.title,
+          resumeSelection: applicationResumes && registeredResumeSelection(applicationResumes),
+          resumeRevision: generationPreferences && applicationResumes ? resumeContext?.revision : undefined,
+          resumeExtractionPending: applicationResumes?.associations?.tailored?.status === 'extracting' ||
+            [applicationResumes?.attachment, applicationResumes?.fallback].some((item) => item?.status === 'extracting' || item?.status === 'detected'),
+          manualJobRevision: applicationResumes && (applicationResumes.jobDescription?.revision ?? null),
+          excludedQuestionIds: entries.flatMap(({ entry, field, override }) =>
+            entry.source === 'override' || entry.source === 'saved-answer' || override?.skip || override?.review === 'rejected' ? [questionId(field.id)] : []),
+          preferences: generationPreferences, operations: selected, captureDiagnostics, confirmAttachment: attachments.length > 0,
+        };
+        const ack: unknown = await browser.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'register', job });
+        if (!ack || typeof ack !== 'object' || !('jobId' in ack) || typeof ack.jobId !== 'string') {
+          throw new Error(ack && typeof ack === 'object' && 'error' in ack && typeof ack.error === 'string' ?
+            ack.error : 'The background worker did not acknowledge registration. Retry Autofill.');
+        }
+        setCaptureDiagnostics(false);
+        setFillPhase('QUEUED');
+        if (attachments.length) {
+          const approved = await authorizeAttachments(attachments, new URL(page.url).origin);
+          const confirmed: unknown = await browser.runtime.sendMessage({ type: 'applypilot/application-queue',
+            action: approved === 'stale' ? 'cancel' : 'authorize-attachment', jobId: ack.jobId, tabId: page.tabId,
+            approved: approved === true });
+          if (confirmed !== true && approved === true) {
+            throw new Error('The attachment confirmation expired. Check the resume field on the original application.');
+          }
+        }
+        return;
+      }
       let fresh = scan;
       const previousExecution = generation?.execution;
       let priorExecution = previousExecution?.results.some(({ id, undo }) => undo && !previousExecution.restorations.some((row) => row.id === id)) ?
         previousExecution : generation?.priorExecution;
-      let standardIssues = false;
-      let profileFillIssue: ExecutionSession['issue'] | undefined;
       if (regenerate && canRestoreAI) {
         const latest = await undoGenerated?.();
         if (!latest) throw new Error('Could not restore the earlier generated answers. Review the fields on the website.');
         fresh = latest;
         priorExecution = isGeneratedExecution(generation?.priorExecution) ? undefined : generation?.priorExecution;
-      } else if (!regenerate && !target && selected.length) {
-        const verifying = () => setFillPhase('VERIFYING');
-        let completed = await execute(plan, selected, verifying);
-        if ((!completed || (completed.issue === 'STALE_SCAN' || completed.issue === 'STALE_PLAN') && !completed.results.length) &&
-          selected.every(({ operation }) => !operation.reviewed && !operation.overwrite && operation.kind !== 'ATTACH_FILE')) {
-          const latest = await refreshScan();
-          if (latest && applicationId(latest, page.documentId) === appId) {
-            const refreshed = prepareAutofillPlan({ scan: latest, tabId: page.tabId, documentId: page.documentId, profile,
-              settings, mappings, documents, documentRevision, jobRevision, savedResumeContext: savedResume })({ overrides: analyzed?.overrides, bindings });
-            const original = new Map(selected.map((item) => [item.field.id, item]));
-            const latestFields = new Map(latest.fields.map((field) => [field.id, field]));
-            const retry = refreshed.entries.flatMap((entry) => {
-              const field = latestFields.get(entry.fieldId);
-              const previous = original.get(entry.fieldId);
-              if (!field || !previous || reviewFieldIdentity(field) !== reviewFieldIdentity(previous.field)) return [];
-              const next = approvedOperation(entry, field, analyzed?.overrides[field.id], profile.personal.countryCallingCode);
-              return next && JSON.stringify(next.operation) === JSON.stringify(previous.operation) ? [next] : [];
-            });
-            if (retry.length) completed = await execute(refreshed, retry, verifying, latest);
-            standardIssues = retry.length !== selected.length;
-          }
-        }
-        if (completed?.status === 'CANCELLED') {
-          traceAutofill('AUTOFILL_FAILED', { ...trace, reason: completed?.issue ?? completed?.status ?? 'EXECUTION_UNAVAILABLE' });
-          setFillPhase('CANCELLED');
-          return;
-        }
-        standardIssues ||= !completed || Boolean(completed.issue) || completed.status !== 'COMPLETED';
-        profileFillIssue = completed?.issue;
-        fresh = await refreshScan() ?? fresh;
-        if (completed?.owner && completed.results.some(({ undo }) => undo)) priorExecution = completed;
       }
-      const preferences = aiUnavailable ? undefined : await readGenerationPreferences();
+      const preferences = await readGenerationPreferences();
       const documentPreferences = await readDocumentPreferences();
       let scopedResumes: ApplicationResumes = {};
       let resumeScope: ApplicationResumeScope | undefined;
@@ -477,7 +488,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         traceAutofill('AUTOFILL_COMPLETED', trace);
         const unresolvedTextarea = fresh.fields.some((field) => field.required && isMultiline(field) &&
           field.hasValue === false && field.interactable);
-        setFillPhase(standardIssues || unresolvedTextarea ? 'PARTIALLY_COMPLETED' : 'COMPLETED');
+        setFillPhase(unresolvedTextarea ? 'PARTIALLY_COMPLETED' : 'COMPLETED');
         return;
       }
       if (!preferences) {
@@ -502,7 +513,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         windowId: page.windowId, pageUrl: page.url, pageId: page.documentId,
         resumeAssociationKey: resumeScope && resumeAssociationKey(resumeScope),
         resumeAssociationRevision: resumeScope && resumeAssociationRevision(scopedResumes.associations),
-        resumeRevision: nextSavedResume, priorExecution, priorUnresolved, profileFillFailed: standardIssues, profileFillIssue });
+        resumeRevision: nextSavedResume, priorExecution, priorUnresolved });
       setCaptureDiagnostics(false);
       traceAutofill('AI_REQUEST_PREPARED', context);
       void trackPreparation?.('AI_GENERATION_STARTED', `generation:${request.requestId}`, (record) => {
@@ -510,15 +521,14 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         record.answers = [...record.answers, { requestId: request.requestId, generated: 0, approved: [],
           unresolved: request.questions.length }].slice(-500);
       }).catch(() => {});
-      await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'generate', requestId: request.requestId,
-        tabId: page.tabId, windowId: page.windowId, profileId: profile.id }).catch(() => {
-        // The worker also discovers the persisted request on startup.
-      });
+      const acknowledged: unknown = await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'generate', requestId: request.requestId,
+        tabId: page.tabId, windowId: page.windowId, profileId: profile.id });
+      if (acknowledged !== true) throw new Error('The saved AI request could not be acknowledged. Check the application status.');
       setFillPhase('IDLE');
     } catch (error) {
       setFillPhase('GENERATION_FAILED');
       setGenerationError(error instanceof Error ? error.message : 'Local AI generation failed. Retry Autofill.');
-    } finally { setStarting(false); }
+    } finally { startingRef.current = false; setStarting(false); }
   }
 
   async function fillReviewed(plan: AutofillPlan, operations: PreparedOperation[]) {
@@ -563,7 +573,15 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     finally { setSaveBusy(false); }
   }
 
-  const displayPhase = scanButton.busy ? 'SCANNING' : generationBusy || fillPhase === 'IDLE' ? generationPhase : fillPhase;
+  const queuePhase: AutofillPhase = !queueJob ? 'IDLE' : queueJob.status === 'FILLING' ? 'FILLING_PROFILE_FIELDS' :
+    queueJob.status === 'VERIFYING' ? 'VERIFYING' : queueJob.status === 'FAILED' ? 'FAILED' :
+    queueJob.status === 'CANCELLED' ? 'CANCELLED' : queueJob.status === 'PAUSED' ? 'REVIEW_REQUIRED' :
+    pendingApplication(queueJob.status) ? 'QUEUED' : 'IDLE';
+  const displayPhase = scanButton.busy ? 'SCANNING' : currentGeneration && !currentGeneration.request.questions.length &&
+    !generationBusy && (currentGeneration.status === 'completed' || currentGeneration.status === 'review-required') ?
+    session?.status === 'COMPLETED' ? 'COMPLETED' : 'IDLE' :
+    currentGeneration && (generationBusy || fillPhase === 'QUEUED' || fillPhase === 'IDLE') ?
+    generationPhase : queueJob && fillPhase !== 'GENERATION_FAILED' ? queuePhase : fillPhase;
   const processed = currentGeneration?.questionsProcessed ?? 0;
   const pendingAI = generationBusy ? generation?.status === 'generating' || generation?.status === 'prompt-ready' ?
     Math.max(0, aiQuestions.length - processed) : 0 : aiCount;
@@ -585,6 +603,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const incompleteTextareas = countStatus('incomplete');
   const unresolvedAI = countStatus('empty');
   const needAttention = incompleteTextareas + unresolvedAI;
+  const aiFieldIds = new Set([...eligible, ...aiQuestions].map(({ fieldId }) => fieldId));
+  const requiredNonAiRemaining = scan.fields.filter((field) => field.visible && field.required && !aiFieldIds.has(field.id) &&
+    (field.hasValue !== true || field.invalid || field.adapter?.invalid)).length;
   const unavailable = !profile ? 'Select an applicant profile to autofill.' :
     pageReadOnly ? 'Open the secure application page to autofill.' :
     scanButton.busy ? 'Waiting for the application scan.' :
@@ -593,12 +614,11 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     starting ? 'Preparing Autofill.' :
     executing ? 'Another action is running on this application.' :
     !plan ? 'Waiting for application analysis.' :
-    aiCount && aiUnavailable ? aiUnavailable :
     !selected.length && !aiPending ? scan.application.status !== 'detected' ? 'Scan a detected job application to use Autofill.' :
       applicationResumes?.associations?.tailored?.status === 'extracting' ? 'Resume extraction is in progress.' :
       resumeDecision?.blocked ? 'Select a resume with readable text.' :
       aiBlocked ? employerAIRestriction : needsInformation ? 'Additional applicant information is required.' :
-        unresolvedAI ? 'No eligible fields are ready. Review the unanswered questions.' : 'All eligible fields are completed.' : undefined;
+        unresolvedAI || incompleteTextareas || remaining ? 'Review the remaining application fields.' : 'All eligible fields are completed.' : undefined;
 
   return <section aria-labelledby="analysis-heading">
     <h2 id="analysis-heading" className="sr-only">Application fields</h2>
@@ -616,7 +636,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           </li>)}
       </ul>
     </>}
-    {(generationError || currentGeneration?.error) && <p role="alert" className="mb-2 text-xs text-rose-800">{generationError || currentGeneration?.error}</p>}
+    {(generationError || currentGeneration?.error || queueJob?.issue) && <p role="alert" className="mb-2 text-xs text-rose-800">
+      {generationError || currentGeneration?.error || queueJob?.issue}</p>}
     {plan && <fieldset disabled={executing} className="min-w-0">
       <dl aria-label="Autofill summary" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
         {Object.entries({ 'Detected textareas': textareaStatus.length,
@@ -625,12 +646,13 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           'Existing or manual answers': existingTextareas,
           'Filled but incomplete': incompleteTextareas,
           'Unresolved textareas': unresolvedAI,
+          'Required non-AI fields remaining': requiredNonAiRemaining,
           'Skipped textareas': countStatus('skipped'),
           ...(generationBusy && { 'Pending textareas': countStatus('pending') }),
           'Questions needing attention': needAttention,
           ...(needAttention > 0 && { 'Required questions needing attention': textareaStatus.filter(({ status, required }) =>
             required && (status === 'empty' || status === 'incomplete')).length }) })
-          .map(([label, count]) => <div key={label} className={['Detected textareas', 'Filled textareas', 'Unresolved textareas',
+          .map(([label, count]) => <div key={label} className={['Detected textareas', 'Filled textareas', 'Unresolved textareas', 'Required non-AI fields remaining',
             'Pending textareas'].includes(label) ? 'flex items-baseline gap-1' : 'sr-only'}>
             <dt>{label}</dt><dd className="font-semibold tabular-nums text-slate-950">{count}</dd>
           </div>)}

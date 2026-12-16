@@ -1,3 +1,4 @@
+import { readQueueStorage } from './queue-storage.mjs';
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { once } from 'node:events';
@@ -73,7 +74,7 @@ async function withGridUnityOllamaFixture(options) {
       const search = ['self-service sandbox portal', 'least-privilege IAM roles', incomplete ? 'investigated defects' : 'operational debrief'][index];
       const source = input.applicantSources.find(({ id, text }) => /^R\d+$/.test(id) && text.replace(/\s+/g, ' ').includes(search));
       assert.ok(source, 'The request must contain the corresponding selected-résumé evidence.');
-      const correction = Boolean(input.previousDraft);
+      const correction = request.messages[0].content.includes('This is a correction attempt.');
       const answer = index === 1 && !correction ? `${resumeSentence} I earned an ISO 27001 certification.` :
         incomplete && !correction ? 'I led a postmortem after a production outage. The root cause was a broken load balancer. The systemic fix was to replace the load balancer.' :
           resumeSentence;
@@ -190,7 +191,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     await send('Network.setBlockedURLs', { urls: ['*'] }, host);
   }
   await click('Autofill application');
-  const readRun = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null)).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
+  const readRun = () => ui(`(async () => Object.entries(await ${readQueueStorage}).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
   const generationPolls = fixtureOllama ? 300 : 12_000;
   const run = await eventually('GridUnity AI completed', async () => {
     const state = await readRun();
@@ -380,7 +381,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
       return true;
     })()`));
     await click('Generate Answer');
-    const getTargeted = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null)).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
+    const getTargeted = () => ui(`(async () => Object.entries(await ${readQueueStorage}).find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
     await eventually('only incident answer filled', async () => {
       if (/retry|dead-letter/i.test((await values())[2] ?? '')) return true;
       const latest = await getTargeted();

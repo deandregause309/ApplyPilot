@@ -1,18 +1,23 @@
+import { readQueueStorage } from './queue-storage.mjs';
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { sampleDocx, samplePdf } from '../fixtures/document-bytes.mjs';
 
 const jobs = ['/fixture/ffffffff-0000-4000-8000-000000000001', '/fixture/ffffffff-0000-4000-8000-000000000002'];
 const concurrentJobs = Array.from({ length: 5 }, (_, index) => '/fixture/ffffffff-0000-4000-8000-00000000001' + index);
+const rapidJobs = Array.from({ length: 14 }, (_, index) => '/fixture/ffffffff-0000-4000-8000-0000000002' + String(index).padStart(2, '0'));
 const questions = ['Describe a professional project you delivered.', 'Describe a technical achievement.'];
 const facts = ['I built a reporting dashboard using React.', 'I built an inventory portal using React.', 'I built a scheduling console using React.',
   'I built a billing dashboard using React.', 'I built a support portal using React.'];
+const rapidFacts = ['budget', 'repair', 'routing', 'payment', 'safety', 'assessment', 'archive', 'inspection', 'policy', 'quality',
+  'forecasting', 'billing', 'shipment', 'licensing'].map((topic) => `I developed a ${topic} dashboard using TypeScript.`);
 const existing = 'Applicant wrote this on the website.';
-export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrentJobs].flatMap((path, index) => {
+export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrentJobs, ...rapidJobs].flatMap((path, index) => {
   const title = ['Reporting Engineer', 'Inventory Engineer'][index] ?? 'Fixture Engineer ' + index;
   const overview = `<!doctype html><script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title, hiringOrganization: { name: 'Fixture Systems' }, description: 'Build internal reporting tools using React.',
@@ -25,11 +30,12 @@ export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrent
     </form>`]];
 }));
 
-export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate }) {
+export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate, rapidQueue = false }) {
   const chats = [];
   const errors = [];
   let hold = false;
   let sendHeld;
+  let slowFact;
   const server = createServer(async (incoming, outgoing) => {
     outgoing.setHeader('Access-Control-Allow-Origin', incoming.headers.origin ?? '*');
     outgoing.setHeader('Access-Control-Allow-Headers', 'content-type');
@@ -45,7 +51,7 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       const request = JSON.parse(body);
       assert.equal(request.model, ollamaModel);
       const input = JSON.parse(request.messages[1].content);
-      const matches = facts.filter((fact) => input.applicantSources.some(({ id, text }) => /^R\d+$/.test(id) && text.includes(fact)));
+      const matches = [...facts, ...rapidFacts].filter((fact) => input.applicantSources.some(({ id, text }) => /^R\d+$/.test(id) && text.includes(fact)));
       assert.equal(matches.length, 1, 'Exactly one job resume must supply evidence.');
       assert.match(JSON.stringify(input), /internal reporting tools using React/i);
       const [fact] = matches;
@@ -53,9 +59,18 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       const [{ question, questionId }] = input.questions;
       const answer = { questionId, status: 'ready', answer: fact, evidence: [source.id] };
       chats.push({ question, fact });
-      const sendAnswer = () => outgoing.end(JSON.stringify({ done: true, message: { content: JSON.stringify({
+      const content = JSON.stringify({
         schemaVersion: 1, requestId: input.requestId, answers: [answer],
-      }) } }));
+      });
+      if (fact === slowFact && question === questions[0]) {
+        slowFact = undefined;
+        outgoing.setHeader('Content-Type', 'application/x-ndjson');
+        outgoing.write(JSON.stringify({ done: false, message: { content: content.slice(0, 40) } }) + '\n');
+        const timer = setTimeout(() => outgoing.end(JSON.stringify({ done: true, message: { content: content.slice(40) } }) + '\n'), 35_000);
+        outgoing.once('close', () => clearTimeout(timer));
+        return;
+      }
+      const sendAnswer = () => outgoing.end(JSON.stringify({ done: true, message: { content } }));
       if (hold) sendHeld = sendAnswer;
       else sendAnswer();
     } catch (error) { errors.push(error.message); outgoing.writeHead(400).end(JSON.stringify({ error: error.message })); }
@@ -111,8 +126,320 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       assert.ok(row.documentId && row.applicationId && row.uploadedAt);
       return row;
     };
-    const getRun = () => ui(`(async () => Object.values(await chrome.storage.session.get(null))
+    const getRun = () => ui(`(async () => Object.values(await ${readQueueStorage})
       .find(value => value?.request?.scope?.profileId === ${JSON.stringify(profile)}))()`);
+    if (rapidQueue === 'recovery') {
+      const workerTarget = async () => (await send('Target.getTargets')).targetInfos.find(({ type, url }) =>
+        type === 'service_worker' && url === 'chrome-extension://' + id + '/background.js');
+      await send('Page.navigate', { url: 'chrome-extension://' + id + '/manifest.json' }, other);
+      await send('ServiceWorker.enable', {}, other);
+      const stopWorker = async (targetId) => {
+        await send('ServiceWorker.stopAllWorkers', {}, other);
+        await eventually('the interrupted worker stopped', async () => (await workerTarget())?.targetId !== targetId);
+      };
+      const phases = ['while queued', 'after validation', 'before insertion', 'after insertion',
+        'before final reconciliation', 'after insertion followed by a manual edit', 'after a verified write reply times out',
+        'with a 35-second response stream'];
+      for (const [index, phase] of phases.entries()) {
+        const manualEdit = phase.endsWith('manual edit');
+        const lostReply = phase.endsWith('times out');
+        const slow = phase.startsWith('with a');
+        const path = rapidJobs[index];
+        const url = 'https://jobs.ashbyhq.com' + path + '/application';
+        const target = await attachFixture();
+        await send('Page.navigate', { url }, target);
+        await send('Page.bringToFront', {}, target);
+        await click('Scan Page');
+        await text('Fixture Engineer ' + (index + 7));
+        const filename = `recovery-${index}.txt`;
+        const fact = rapidFacts[index];
+        await upload(filename, fact, true);
+        await ready(filename);
+        const tabId = await ui(`(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id)()`);
+        await evaluate(target, `(() => {
+          window.textareaWrites = [];
+          document.addEventListener('input', ({ target }) => {
+            if (target.matches('textarea')) window.textareaWrites.push(target.id);
+          });
+        })()`);
+        const run = () => ui(`(async () => Object.values(await ${readQueueStorage}).find(row =>
+          row?.request && row.pageUrl === ${JSON.stringify(url)}))()`);
+        const lock = phase === 'while queued' ? 'applypilot-ollama-generation' : phase === 'after validation' ?
+          `application.answer-drafts.${tabId}.${profile}` : null;
+        const worker = await eventually('worker before ' + phase, workerTarget);
+        let workerSession;
+        if (lock) {
+          await ui(`new Promise(resolve => {
+            const pending = new Promise(release => { window.releaseRecovery = release; });
+            void navigator.locks.request(${JSON.stringify(lock)}, () => { resolve(true); return pending; });
+          })`);
+        } else if (slow) {
+          slowFact = fact;
+        } else {
+          ({ sessionId: workerSession } = await send('Target.attachToTarget', { targetId: worker.targetId, flatten: true }));
+          await evaluate(workerSession, `(() => {
+            const tab = ${tabId};
+            const phase = ${JSON.stringify(phase)};
+            const lostReply = ${lostReply};
+            const sendMessage = chrome.tabs.sendMessage.bind(chrome.tabs);
+            const put = IDBObjectStore.prototype.put;
+            let verifying = false;
+            IDBObjectStore.prototype.put = function (row, ...args) {
+              if (row?.value?.request?.scope?.tabId === tab && row.value.processing?.stage === 'verifying') verifying = true;
+              return put.call(this, row, ...args);
+            };
+            chrome.tabs.sendMessage = async (tabId, message, ...args) => {
+              const aiStep = message.type === 'applypilot/execution-command' && message.action === 'step' &&
+                message.operation.kind === 'SET_TEXTAREA';
+              const finalScan = verifying && message.action === 'scan';
+              if (tabId !== tab || lostReply && globalThis.recoveryBlocked ||
+                !(phase === 'before final reconciliation' ? finalScan : aiStep)) {
+                return sendMessage(tabId, message, ...args);
+              }
+              if (phase.startsWith('after insertion') || lostReply) {
+                const response = await sendMessage(tabId, message, ...args);
+                if (response?.result?.verification !== 'verified') throw new Error('Fixture write was unverified');
+              }
+              globalThis.recoveryBlocked = true;
+              return new Promise(() => {});
+            };
+          })()`);
+        }
+        const before = chats.length;
+        try {
+          await click('Autofill application');
+          if (slow) {
+            await eventually('Ollama sent the first part of the slow answer', () => slowFact === undefined);
+          } else if (lock) {
+            await eventually('durable checkpoint ' + phase, async () => {
+              const checkpoint = await run();
+              return phase === 'while queued' ? checkpoint?.processing?.stage === 'queued' : checkpoint?.answers?.length === 1;
+            });
+          } else {
+            await eventually('worker intercepted ' + phase, () => evaluate(workerSession, 'globalThis.recoveryBlocked === true'));
+          }
+          const expected = phase.startsWith('after insertion') || lostReply ? ['q0'] :
+            phase === 'before final reconciliation' ? ['q0', 'q1'] : [];
+          assert.deepEqual(await evaluate(target, 'window.textareaWrites'), expected, phase);
+          assert.equal(chats.length - before, phase === 'while queued' ? 0 : phase === 'before final reconciliation' ? 2 : 1);
+          if (!slow && !lostReply) await stopWorker(worker.targetId);
+          if (manualEdit) await evaluate(target, `document.querySelector('#q0').value = ${JSON.stringify(existing)}`);
+        } finally {
+          if (lock) await ui('window.releaseRecovery()');
+        }
+        await ui(`chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'list' })`);
+        const final = await eventually('application settled after interruption ' + phase, async () => {
+          const checkpoint = await run();
+          if (manualEdit && checkpoint?.status === 'review-required') return checkpoint;
+          if (['failed', 'review-required'].includes(checkpoint?.status)) throw new Error(JSON.stringify(checkpoint.issues));
+          return checkpoint?.status === 'completed' && checkpoint;
+        }, 550);
+        assert.equal(Object.keys(final.filledValueRevisions).length, manualEdit ? 1 : 2);
+        assert.equal(chats.length - before, 2, 'Only one inference per question ' + phase);
+        assert.deepEqual(await evaluate(target, 'window.textareaWrites'), ['q0', 'q1'], phase);
+        assert.deepEqual(await evaluate(target, `['#q0','#q1','#manual'].map(id => document.querySelector(id).value)`),
+          [manualEdit ? existing : fact, fact, existing]);
+        await click('Undo Autofill');
+        await eventually('Undo restores the original values after interruption ' + phase, () => evaluate(target,
+          `document.querySelector('#q0').value === ${JSON.stringify(manualEdit ? existing : '')} && document.querySelector('#q1').value === '' &&
+            document.querySelector('#manual').value === ${JSON.stringify(existing)}`));
+        console.log(`Chrome ${slow ? 'completed an application' : 'recovered'} ${phase} without duplicate inference or writes and retained Undo.`);
+      }
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (rapidQueue) {
+      if (rapidQueue !== 'discard') {
+        for (const [offset, size] of [[0, 4], [4, 10]]) {
+          const tabs = await Promise.all(rapidJobs.slice(offset, offset + size).map(async (path, index) => {
+            const url = 'https://jobs.ashbyhq.com' + path + '/application';
+            const target = await attachFixture();
+            await send('Page.navigate', { url }, target);
+            await eventually('application loaded', () => evaluate(target, `location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+            return { target, url, fact: rapidFacts[offset + index], title: 'Fixture Engineer ' + (offset + index + 7) };
+          }));
+          hold = true;
+          const start = chats.length;
+          const prepare = async ({ target, title, fact }, index) => {
+            await send('Page.bringToFront', {}, target);
+            await click('Scan Page');
+            await text(title);
+            const filename = `rapid-${offset + index}.txt`;
+            await upload(filename, fact, true);
+            await ready(filename);
+            await eventually('Autofill enabled for original tab', () => ui(
+              'Boolean(document.querySelector(\'button[aria-label="Autofill application"]:enabled\'))'));
+          };
+          await prepare(tabs[0], 0);
+          for (let index = 0; index < tabs.length; index++) {
+            // Dispatch synchronously and switch without observing registration or generation.
+            await ui(`(() => {
+              const button = document.querySelector('button[aria-label="Autofill application"]:enabled');
+              button.click();
+              button.click();
+              return true;
+            })()`);
+            if (tabs[index + 1]) await prepare(tabs[index + 1], index + 1);
+            else await send('Page.bringToFront', {}, other);
+          }
+          const urls = tabs.map(({ url }) => url);
+          const jobsForBatch = () => ui(`(async () => Object.values(await ${readQueueStorage}).filter(row =>
+            row?.jobId && ${JSON.stringify(urls)}.includes(row.applicationUrl)))()`);
+          await eventually(`all ${size} rapid clicks registered`, async () => (await jobsForBatch()).length === size, 175);
+          await eventually(`all ${size} registered applications prepared`, () => ui(`(async () => Object.values(await ${readQueueStorage})
+            .filter(row => row?.request && ${JSON.stringify(urls)}.includes(row.pageUrl)).length === ${size})()`), 450);
+          const release = await eventually('one request dispatches while the queue registers', () => sendHeld, 175);
+          assert.equal(chats.length - start, 1);
+          hold = false;
+          sendHeld = undefined;
+          release();
+          await eventually(`all ${size} jobs completed`, async () => {
+            const runs = await ui(`(async () => Object.values(await ${readQueueStorage}).filter(row =>
+              row?.request && ${JSON.stringify(urls)}.includes(row.pageUrl)))()`);
+            if (runs.some(({ status }) => ['failed', 'review-required', 'needs-information', 'cancelled'].includes(status))) {
+              throw new Error(JSON.stringify(runs.map(({ pageUrl, status, issues, error, priorExecution }) => ({
+                pageUrl, status, issues, error, profileResults: priorExecution?.results.map(({ status }) => status),
+              }))));
+            }
+            return runs.length === size && runs.every(({ status }) => status === 'completed');
+          }, 1000).catch(async (error) => {
+            throw new Error(error.message + ' ' + JSON.stringify({ errors, chats: chats.length - start,
+              rows: (await jobsForBatch()).map(({ applicationUrl, status, issue }) => ({ applicationUrl, status, issue })) }));
+          });
+          for (const { target, fact } of tabs) {
+            assert.deepEqual(await evaluate(target, `['#q0','#q1','#manual'].map(id => document.querySelector(id).value)`), [fact, fact, existing]);
+            assert.equal(await evaluate(target, `document.querySelector('input[type="email"]').value`), 'sample@example.test');
+          }
+          assert.equal(chats.length - start, size * 2);
+          assert.equal(new Set(chats.slice(start, start + size).map(({ fact }) => fact)).size, size);
+          console.log(`Chrome completed ${size} rapid-switch applications with isolated resumes, manual values and one request per question.`);
+        }
+        assert.deepEqual(errors, []);
+        const storage = await ui(`(async () => {
+          const report = [];
+          const resume = Array.from({length: 32}, (_, i) => 'Documented project ' + i +
+            ' used Python and SQL to check records, reduce backlogs and verify output before the monthly reporting handoff.').join('\\n');
+          const description = Array.from({length: 24}, (_, i) => 'Responsibility ' + i +
+            ' includes platform reliability, workflow automation and reviewing model evaluation evidence with stakeholders.').join('\\n');
+          const profileId = ${JSON.stringify(profile)};
+          const updatedAt = new Date().toISOString();
+          const sendJob = job => chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'register', job });
+          const list = () => chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'list' });
+          const originalBytes = await chrome.storage.session.getBytesInUse(null);
+          const synthetic = [];
+          const releaseLocks = [];
+          try {
+            for (let index = 0; index < 50; index++) {
+              const tabId = 50000 + index;
+              let release;
+              const pending = new Promise(resolve => { release = resolve; });
+              releaseLocks.push(release);
+              await new Promise(resolve => {
+                void navigator.locks.request('applypilot-preparation:' + tabId, () => { resolve(); return pending; });
+              });
+              synthetic.push({ requestId: crypto.randomUUID(), tabId, windowId: 1, pageId: crypto.randomUUID(),
+                applicationId: 'synthetic-' + index, applicationUrl: 'https://example.invalid/apply/' + index,
+                companyName: 'Fixture ' + index, jobTitle: 'Application Engineer', applicantProfileId: profileId,
+                applicantProfileRevision: updatedAt, operations: [] });
+            }
+            await chrome.storage.session.set({ 'queue-test-quota': ' '.repeat(chrome.storage.session.QUOTA_BYTES - originalBytes - 4096) });
+            const pressureBytes = await chrome.storage.session.getBytesInUse(null);
+            for (const size of [1, 5, 10, 30, 50]) {
+              const replies = await Promise.all(synthetic.slice(0, size).map(sendJob));
+              const ids = new Set(replies.map(reply => reply?.jobId));
+              if (ids.has(undefined) || ids.size !== size) throw new Error('Registration failed at ' + size);
+              if ((await list()).filter(row => ids.has(row.jobId)).length !== size) throw new Error('Queue listing failed at ' + size);
+              const afterBytes = await chrome.storage.session.getBytesInUse(null);
+              report.push({ size, sessionBytesUnderPressure: afterBytes, sessionGrowth: afterBytes - pressureBytes });
+            }
+            await chrome.storage.session.remove('queue-test-quota');
+            for (const row of report) {
+              const legacy = Object.fromEntries(synthetic.slice(0, row.size).map(({requestId}, index) => ['queue-test-legacy.' + index, {
+                request: { requestId, job: { description }, applicant: { resume },
+                  questions: Array.from({length: 8}, (_, index) => ({ id: 'q' + index,
+                    prompt: 'Describe a specific project and its documented technical outcome.' })) },
+                answers: Array.from({length: 8}, (_, index) => ({questionId: 'q' + index, answer: 'I built the validation pipeline with Python and verified the scheduled report against the documented reference records.' })),
+              }]));
+              await chrome.storage.session.set(legacy);
+              row.legacyBytes = await chrome.storage.session.getBytesInUse(Object.keys(legacy));
+              await chrome.storage.session.remove(Object.keys(legacy));
+            }
+            await Promise.all(synthetic.map(({ tabId, requestId: jobId }) => chrome.runtime.sendMessage({
+              type: 'applypilot/application-queue', action: 'cancel', tabId, jobId,
+            })));
+            return report;
+          } finally {
+            await chrome.storage.session.remove('queue-test-quota');
+            for (const release of releaseLocks) release();
+          }
+        })()`);
+        assert.equal(storage.length, 5);
+        assert.equal(storage.at(-1).size, 50);
+        assert.ok(storage.every(({ sessionGrowth }) => sessionGrowth <= 512));
+        console.log('Chrome durable registration and session quota measurements:', JSON.stringify(storage));
+
+        const recoveryTarget = await attachFixture();
+        const recoveryUrl = 'https://jobs.ashbyhq.com' + rapidJobs[0] + '/application';
+        await send('Page.navigate', { url: recoveryUrl }, recoveryTarget);
+        await send('Page.bringToFront', {}, recoveryTarget);
+        await click('Scan Page');
+        await text('Fixture Engineer 7');
+        await ready('rapid-0.txt');
+        const recoveryTabId = await ui(`(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id)()`);
+        await ui(`new Promise(resolve => {
+          const unblock = new Promise(release => { window.releasePreparation = release; });
+          void navigator.locks.request('applypilot-preparation:${recoveryTabId}', () => { resolve(true); return unblock; });
+        })`);
+        try {
+          await click('Autofill application');
+          const key = 'application.job.' + recoveryTabId + '.';
+          await eventually('registration checkpoint precedes all preparation', () => ui(`(async () =>
+            (await ${readQueueStorage})[${JSON.stringify(key)}]?.status === 'REGISTERED')()`));
+          await send('ServiceWorker.enable', {}, other);
+          await send('ServiceWorker.stopAllWorkers', {}, other);
+        } finally { await ui('window.releasePreparation()'); }
+        await ui(`chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'list' })`);
+        await eventually('registered application resumed after worker termination', () => evaluate(recoveryTarget,
+          `document.querySelector('#q0').value === ${JSON.stringify(rapidFacts[0])} &&
+            document.querySelector('#q1').value === ${JSON.stringify(rapidFacts[0])}`), 450);
+        console.log('Chrome recovered a durably registered application after stopping the worker before preparation.');
+      }
+
+      const discardedTarget = await attachFixture();
+      const discardUrl = 'https://jobs.ashbyhq.com' + rapidJobs[1] + '/application';
+      await send('Page.navigate', { url: discardUrl }, discardedTarget);
+      await send('Page.bringToFront', {}, discardedTarget);
+      await click('Scan Page');
+      await text('Fixture Engineer 8');
+      if (rapidQueue === 'discard') await upload('rapid-1.txt', rapidFacts[1], true);
+      await ready('rapid-1.txt');
+      const discardedTabId = await ui(`(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id)()`);
+      await ui(`new Promise(resolve => {
+        const unblock = new Promise(release => { window.releasePreparation = release; });
+        void navigator.locks.request('applypilot-preparation:${discardedTabId}', () => { resolve(true); return unblock; });
+      })`);
+      const beforeDiscard = chats.length;
+      const discardKey = 'application.job.' + discardedTabId + '.';
+      try {
+        await click('Autofill application');
+        await eventually('registration exists before discarding', () => ui(`(async () => Boolean((await ${readQueueStorage})[${JSON.stringify(discardKey)}]))()`));
+        await send('Page.bringToFront', {}, other);
+        const discarded = await ui(`chrome.tabs.discard(${discardedTabId})`);
+        assert.equal(discarded?.discarded, true);
+      } finally { await ui('window.releasePreparation()'); }
+      await eventually('discarded application is paused', () => ui(`(async () =>
+        (await ${readQueueStorage})[${JSON.stringify(discardKey)}]?.status === 'PAUSED')()`), 350).catch(async (error) => {
+        const state = await ui(`(async () => {
+          const job = (await ${readQueueStorage})[${JSON.stringify(discardKey)}];
+          const tab = await chrome.tabs.get(${discardedTabId}).catch(() => null);
+          return { status: job?.status, issue: job?.issue, tab: tab && { discarded: tab.discarded, status: tab.status, url: tab.url } };
+        })()`);
+        throw new Error(error.message + ' ' + JSON.stringify(state));
+      });
+      assert.equal(chats.length, beforeDiscard);
+      console.log('Chrome retained a discarded application in the queue without sending its evidence to Ollama.');
+      return;
+    }
     const values = () => page(`['#q0','#q1','#manual'].map(id => document.querySelector(id).value)`);
     const fill = async (fact, button = 'Autofill application') => {
       const before = chats.length;
@@ -285,7 +612,7 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       await click('Autofill application');
       applications.push({ target, url, answer: facts[index] });
       await eventually('each tab has an independent generation checkpoint', () => ui(`(async () =>
-        Object.values(await chrome.storage.session.get(null)).some(run => run?.pageUrl === ${JSON.stringify(url)} &&
+        Object.values(await ${readQueueStorage}).some(run => run?.pageUrl === ${JSON.stringify(url)} &&
           run.status === 'generating'))()`));
     }
     const release = await eventually('first inference is held while four applications are queued', () => sendHeld);
@@ -293,7 +620,7 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
     hold = false;
     release();
     await eventually('five concurrent runs reached a verified final state', async () => {
-      const runs = await ui(`(async () => Object.values(await chrome.storage.session.get(null))
+      const runs = await ui(`(async () => Object.values(await ${readQueueStorage})
         .filter(run => ${JSON.stringify(applications.map(({ url }) => url))}.includes(run?.pageUrl)))()`);
       if (runs.some(({ status }) => status === 'failed')) throw new Error(JSON.stringify(runs.map(({ issues }) => issues)));
       return runs.length === 5 && runs.every(({ status }) => status === 'completed');

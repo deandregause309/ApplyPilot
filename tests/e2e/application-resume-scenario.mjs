@@ -1,3 +1,4 @@
+import { readQueueStorage } from './queue-storage.mjs';
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { writeFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
     assert.ok(target.nodeId, selector);
     await send('DOM.setFileInputFiles', { nodeId: target.nodeId, files: [paths[name]] }, session);
   };
-  const records = () => ui(`(async () => Object.entries(await chrome.storage.session.get(null))
+  const records = () => ui(`(async () => Object.entries(await ${readQueueStorage})
     .filter(([key]) => key.startsWith('application.resume.v1.')).map(([, record]) => record))()`);
   const resume = (name) => eventually(name + ' local extraction', async () => {
     const record = (await records()).find(({ attachment }) => attachment?.filename === name)?.attachment;
@@ -48,7 +49,7 @@ export async function exerciseApplicationResumes({ root, panel, host, other, sen
       '<label>Please describe your 3+ years of professional experience delivering React/TypeScript software to production.<textarea id="react"></textarea></label>' +
       '<label>Please describe your 3+ years of professional experience delivering Go/Golang software to production.<textarea id="go"></textarea></label>');
   })()`);
-  const runFor = (tabId) => ui(`(async () => (await chrome.storage.session.get('application.ai-session.${tabId}.${firstProfile}'))
+  const runFor = (tabId) => ui(`(async () => (await ${readQueueStorage})
     ['application.ai-session.${tabId}.${firstProfile}'])()`);
   const finished = (tabId, previous) => eventually('AI run ended', async () => {
     const run = await runFor(tabId);

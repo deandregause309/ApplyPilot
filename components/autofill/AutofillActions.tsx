@@ -49,7 +49,7 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
         {undone && phase !== 'IDLE' && <p>{sessionLabels[session.status]}</p>}
         {running ? <progress className="block h-1.5 w-full accent-sky-800" aria-label="Autofill progress"
           value={session.results.length} max={session.operations.length} /> :
-          !generationBusy && <p>{filled} filled · {remaining} required remaining{files > 0 && ` · ${files} files selected`}{failed > 0 && ` · ${failed} failed`}</p>}
+          <p>{filled} filled · {remaining} required remaining{files > 0 && ` · ${files} files selected`}{failed > 0 && ` · ${failed} failed`}</p>}
         {!running && Boolean(session.results.some(({ status }) => ['FILE_SELECTED', 'UPLOAD_PENDING', 'UPLOAD_CONFIRMED'].includes(status))) &&
           <p>Undo clears selections added by ApplyPilot. If a file already uploaded, remove it on the website.</p>}
         {session.issue && <p role="alert" className="text-rose-800">{issueText[session.issue]}</p>}

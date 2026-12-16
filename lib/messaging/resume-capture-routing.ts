@@ -8,6 +8,8 @@ import { readTabResumes, updateTabResumes } from '../storage/application-resumes
 import { profileRepository } from '../storage/profiles';
 import { parseResumeType, resumeCaptureTimeout, type ResumeCapture, type ResumeParse } from './application-resume';
 import { isSecureApplicationOrigin } from './execution';
+import { applicationJobKey, type ApplicationJob } from '../../core/ai/ApplicationQueue';
+import { readQueueRecord } from '../storage/application-queue';
 
 const parserPath = '/resume-parser.html';
 let opening: Promise<void> | undefined;
@@ -36,8 +38,17 @@ export async function routeResumeCapture(message: ResumeCapture, sender: Paramet
   const currentTab = await browser.tabs.get(tab.id);
   if (currentTab.url && normalizeApplicationUrl(currentTab.url) !== message.pageUrl) return false;
 
-  const [profiles, preferences, ai] = await Promise.all([profileRepository.read(), readDocumentPreferences(), readGenerationPreferences()]);
-  const profileId = profiles.activeProfileId;
+  const [profiles, preferences, ai, state, job] = await Promise.all([
+    profileRepository.read(), readDocumentPreferences(), readGenerationPreferences(), readTabResumes(tab.id),
+    message.action === 'observe' && !message.userSelected ? readQueueRecord<ApplicationJob>(applicationJobKey(tab.id)) : undefined,
+  ]);
+  const attachmentOwner = state.attachment?.revision === message.revision && state.attachment.browserDocumentId === documentId ?
+    state.attachment.scope.profileId : undefined;
+  const registeredOwner = job?.pageId === message.pageId && job.applicationId === message.applicationId &&
+    job.applicationUrl === message.pageUrl ? job.applicantProfileId : undefined;
+  const profileId = message.action === 'observe' && message.userSelected ? profiles.activeProfileId :
+    attachmentOwner ?? registeredOwner ?? profiles.activeProfileId;
+  if (!profileId || !profiles.profiles.some(({ id }) => id === profileId)) return false;
   if (!profileId) return false;
   const scope = { tabId: tab.id, pageId: message.pageId, applicationId: message.applicationId, pageUrl: message.pageUrl, profileId };
   const enabled = ai.includeResume;
@@ -66,7 +77,7 @@ export async function routeResumeCapture(message: ResumeCapture, sender: Paramet
     return stored === true;
   }
 
-  const { attachment } = await readTabResumes(tab.id);
+  const { attachment } = state;
   if (!attachment || attachment.browserDocumentId !== documentId || !sameApplicationResumeScope(attachment.scope, scope) ||
     attachment.revision !== message.revision || attachment.status !== 'extracting' || !attachment.filename ||
     !attachment.size || !enabled) return false;

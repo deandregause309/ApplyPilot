@@ -19,7 +19,8 @@ import { ollamaPipelineRevision } from '../../models/ai';
 import type { OperationResult } from '../../models/execution';
 import { createExecutionCoordinator, busySession } from '../execution/ExecutionCoordinator';
 import { answerDraftPrefix } from '../storage/answer-draft-migration';
-import { pendingAutomaticSessions, readGenerationPreferences, readGenerationSession, updateGenerationSession } from '../storage/ai';
+import { migrateQueueSessions, pendingAutomaticSessions, readGenerationSession, sessionPrefix, updateGenerationSession } from '../storage/ai';
+import { readQueueRecord, watchQueueRecords } from '../storage/application-queue';
 import { mappingRepository } from '../storage/classification';
 import { documentRepository, readDocumentPreferences } from '../storage/documents';
 import { readExecutionSettings } from '../storage/execution';
@@ -28,12 +29,15 @@ import { traceAutofill } from './AutofillTrace';
 import { executionProtocolVersion, panelResponseMs } from './execution';
 import { routeExecution } from './execution-routing';
 import { routeScan } from './scan-routing';
-import { trackedJob } from '../../core/applications/identity';
+import { normalizeApplicationUrl, trackedJob } from '../../core/applications/identity';
 import { preparationTracker, recordExecution } from '../applications/preparation';
+import { applicationJobKey, compareQuestionTurns, type ApplicationJob } from '../../core/ai/ApplicationQueue';
+import { assessReadiness } from '../../core/ats/Readiness';
 
 const alarmName = 'applypilot-local-ai-recovery';
 class ScanUnavailable extends Error {}
-const jobs = new Map<string, { tabId: number; controller: AbortController; stop?: () => void }>();
+class DiscardedApplication extends Error {}
+const jobs = new Map<string, { tabId: number; pageId?: string; createdAt: string; controller: AbortController; stop?: () => void }>();
 const verifiedAnswer = ({ status, verification }: Pick<OperationResult, 'status' | 'verification'>) =>
   (status === 'FILLED' || status === 'ALREADY_CORRECT') && verification === 'verified';
 const maxFillAttempts = 2;
@@ -62,9 +66,9 @@ async function cancelPreviousPipeline(session: GenerationSession) {
   } : undefined);
 }
 
-async function rescanApplication(tabId: number, windowId: number, signal: AbortSignal) {
+export async function rescanApplication(tabId: number, windowId: number, signal: AbortSignal, documentId?: string) {
   const scan = () => routeScan({ type: 'applypilot/scanner-request', action: 'scan', tabId, windowId,
-    requestId: crypto.randomUUID() }, 'scanned-tab');
+    requestId: crypto.randomUUID() }, 'scanned-tab', documentId);
   let reply = await scan();
   // A live form can briefly report the tab as loading while Chrome finishes network requests.
   for (const delay of [250, 750, 1500]) {
@@ -80,23 +84,30 @@ async function contextFor(session: GenerationSession, signal: AbortSignal) {
   const { request, windowId } = session;
   const { tabId, profileId } = request.scope;
   if (windowId === undefined) throw new Error('The application tab changed. Scan it again.');
-  const [profiles, settings, stored, preferences, analysis, reply] = await Promise.all([
-    profileRepository.read(), readGenerationPreferences(), documentRepository.list(), readDocumentPreferences(), mappingRepository.read(),
-    rescanApplication(tabId, windowId, signal),
+  const tab = await browser.tabs.get(tabId);
+  if (tab.discarded) throw new DiscardedApplication('Reopen the discarded application tab to revalidate it.');
+  if (tab.windowId !== windowId) throw new Error('The application tab changed. Scan it again.');
+  if ([tab.pendingUrl, tab.url].some((url) => url && normalizeApplicationUrl(url) !== session.pageUrl)) {
+    throw new Error('The application URL changed. Scan the current page and retry.');
+  }
+  const settings = request.preferences;
+  const [profiles, stored, preferences, analysis, reply] = await Promise.all([
+    profileRepository.read(), documentRepository.list(profileId), readDocumentPreferences(), mappingRepository.read(),
+    rescanApplication(tabId, windowId, signal, session.documentId),
   ]);
   signal.throwIfAborted();
   const profile = profiles.profiles.find(({ id }) => id === profileId);
   const scan = reply.state?.latest;
   if (!profile) throw new Error('The applicant profile was removed. Scan the application and retry.');
   if (!scan || !reply.state || reply.issue) {
+    if (reply.issue === 'tab-changed' || session.documentId && reply.issue === 'content-unavailable') {
+      throw new Error('The application document changed or is unavailable. Scan it again.');
+    }
     const message = `The application could not be rescanned (${reply.issue ?? 'no scan'}). Scan the page and retry.`;
     if (!reply.issue || ['timeout', 'scan-execution', 'content-unavailable'].includes(reply.issue)) throw new ScanUnavailable(message);
     throw new Error(message);
   }
   if (session.pageUrl !== reply.state.pageUrl) throw new Error('The application URL changed. Scan the current page and retry.');
-  if (Object.keys(settings).some((key) => settings[key as keyof typeof settings] !== request.preferences[key as keyof typeof settings])) {
-    throw new Error('Local AI settings changed. Retry Autofill Application.');
-  }
   const pageUrl = reply.state.pageUrl ?? scan.application.url;
   const pageId = reply.state.pageId;
   if (session.pageId && session.pageId !== pageId) throw new Error('The application document changed. Scan it again.');
@@ -125,7 +136,20 @@ function backgroundEngine(session: GenerationSession, slot: 'execution' | 'prior
   let writes = Promise.resolve<unknown>(undefined);
   const engine = createExecutionCoordinator((execution) => {
     writes = writes.then(() => update((active) => ({ ...active, [slot]: { ...execution, owner } })));
-  }, { initial, append: slot === 'execution', continueOnFieldChange: true, deliver: (request) => routeExecution(request, owner, true) });
+  }, { initial, append: slot === 'execution', continueOnFieldChange: true,
+    stepResponseMs: slot === 'execution' ? 2 * panelResponseMs : undefined,
+    deliver: async (request) => {
+      const background = slot === 'execution' ? true : 'profile';
+      if (background !== true || request.action !== 'step') return routeExecution(request, owner, background);
+      // Persist the operation ID and scope before the original document can write a value.
+      await writes;
+      const reply = await routeExecution(request, owner, true);
+      if (reply.issue !== 'CONTENT_TIMEOUT' && reply.issue !== 'CHANNEL_CLOSED' && reply.issue !== 'TRANSPORT_ERROR') return reply;
+      const { id, fieldId, frameId } = request.operation;
+      const { result } = await routeExecution({ ...request, action: 'recover', operationId: id, requestId: crypto.randomUUID() }, owner, true);
+      return result?.valueRevision && result.fieldId === fieldId && result.frameId === frameId && verifiedAnswer(result) ?
+        { ...reply, issue: null, result } : reply;
+    } });
   return { engine, flushed: () => writes };
 }
 
@@ -194,23 +218,44 @@ async function resume(candidate: GenerationSession) {
   if (jobs.has(request.requestId)) return;
   const controller = new AbortController();
   const { signal } = controller;
-  jobs.set(request.requestId, { tabId, controller });
+  jobs.set(request.requestId, { tabId, pageId: candidate.pageId, createdAt: candidate.createdAt, controller });
   const update = updater(candidate);
   try {
     const session = await readGenerationSession(tabId, request.scope.profileId);
     if (!session || session.request.requestId !== request.requestId || session.status !== 'generating') return;
+    const applicationJob = await readQueueRecord<ApplicationJob>(applicationJobKey(tabId));
+    if (applicationJob?.requestId === request.requestId &&
+      (applicationJob.status === 'CANCELLED' || applicationJob.replacementTabId !== undefined)) {
+      await cancelBackgroundAutofill(session);
+      return;
+    }
+    if (!await update((active) => active.status === 'generating' ? {
+      ...active, lastTurnAt: Date.now(), availableAt: undefined, pausedReason: undefined,
+    } : undefined)) return;
     request = session.request;
     let extra = session.reconciliationRequest;
     const completed = new Set(session.completedQuestions);
     traceAutofill('AI_GENERATION_STARTED', { tabId, requestId: request.requestId, count: request.questions.length - completed.size });
-    // The restart checkpoint is the question. Preserve any DOM write already verified and journaled.
+    // The original document can return a verified write when the previous worker missed its reply.
     const interrupted = session.execution;
     if (interrupted && busySession(interrupted)) {
-      await routeExecution({ type: 'applypilot/execution-request', action: 'finish', requestId: crypto.randomUUID(),
-        protocol: executionProtocolVersion, expiresAt: Date.now() + panelResponseMs, panelId: request.requestId,
+      const owner = interrupted.owner ?? request.requestId;
+      const envelope = { type: 'applypilot/execution-request' as const,
+        protocol: executionProtocolVersion, panelId: request.requestId,
         scope: interrupted.scope, tabId, windowId: interrupted.windowId, profileId: interrupted.profileId,
-        profileUpdatedAt: interrupted.profileUpdatedAt }, interrupted.owner ?? request.requestId, true);
-      session.execution = { ...interrupted, status: 'FAILED', completedAt: Date.now(), currentField: null };
+        profileUpdatedAt: interrupted.profileUpdatedAt };
+      const operation = interrupted.operations.at(-1);
+      let results = interrupted.results;
+      if (operation && !results.some(({ id }) => id === operation.id)) {
+        const { result } = await routeExecution({ ...envelope, action: 'recover', operationId: operation.id,
+          requestId: crypto.randomUUID(), expiresAt: Date.now() + panelResponseMs }, owner, true);
+        if (result?.fieldId === operation.fieldId && result.frameId === operation.frameId && result.valueRevision && verifiedAnswer(result)) {
+          results = [...results, result];
+        }
+      }
+      await routeExecution({ ...envelope, action: 'finish', requestId: crypto.randomUUID(),
+        expiresAt: Date.now() + panelResponseMs }, owner, true);
+      session.execution = { ...interrupted, results, status: 'FAILED', completedAt: Date.now(), currentField: null };
       await update((active) => ({ ...active, execution: session.execution }));
     }
     const execution = backgroundEngine(session);
@@ -226,7 +271,7 @@ async function resume(candidate: GenerationSession) {
         const drafts = await applicationDrafts(request);
         const known = new Set(request.questions.map(({ id }) => id));
         const ids = autofillGenerationQuestions(application, request.preferences.textareaMode).filter(({ id, fieldId }) =>
-          !known.has(id) && !protectsAnswer(drafts?.[fieldId]?.override)).slice(0, maxFields - known.size).map(({ id }) => id);
+          !known.has(id) && !session.excludedQuestionIds?.includes(id) && !protectsAnswer(drafts?.[fieldId]?.override)).slice(0, maxFields - known.size).map(({ id }) => id);
         const checkpoint = await readGenerationSession(tabId, request.scope.profileId);
         if (checkpoint?.request.requestId !== request.requestId || checkpoint.status !== 'generating') return;
         const retry = new Set(checkpoint.issues.filter(({ kind }) => kind === 'scan-unavailable').map(({ questionId }) => questionId));
@@ -260,14 +305,14 @@ async function resume(candidate: GenerationSession) {
       } catch (error) {
         if (!(error instanceof ScanUnavailable)) throw error;
         await settle([{ questionId: id, code: 'execution-failed', kind: 'scan-unavailable', message: error.message }]);
-        continue;
+        return;
       }
       const context = application;
       const answer = session.answers.find(({ questionId }) => questionId === id);
       if (answer?.status === 'needs_information' || answer && session.execution?.results.some((row) =>
         row.fieldId === fieldId && row.valueRevision && verifiedAnswer(row))) {
         await settle([]);
-        continue;
+        return;
       }
       const source = extra?.questions.some((item) => item.id === id) ? extra : request;
       if (protectsAnswer((await applicationDrafts(request))?.[fieldId]?.override) ||
@@ -275,11 +320,11 @@ async function resume(candidate: GenerationSession) {
           true, undefined, false, source.applicant.additionalFacts)
         .some((eligible) => eligible.id === id && eligible.revision === revision)) {
         await settle([{ questionId: id, code: 'stale-scope', message: 'The field changed before generation. Its current value was kept.' }]);
-        continue;
+        return;
       }
       if (attempts >= maxOllamaAttempts && !answer) {
         await settle([{ questionId: id, code: 'generation-failed', message: 'Ollama was interrupted and the question exhausted its retry budget.' }]);
-        continue;
+        return;
       }
       const writeIssues: GenerationError[] = [];
       const apply = async (answer: unknown, batch: GenerationRequest) => {
@@ -304,7 +349,7 @@ async function resume(candidate: GenerationSession) {
       if (answer) {
         await apply(answer, batch);
         await settle(writeIssues);
-        continue;
+        return;
       }
       const { issues } = await generateOllamaBatches(batch, signal, async () => {}, {
         attempts: maxOllamaAttempts - attempts,
@@ -352,12 +397,23 @@ async function resume(candidate: GenerationSession) {
               [id]: { ...attempts[id]!, attempts: active.dispatchCounts?.[id] ?? attempts[id]!.attempts } } } : undefined);
         },
       });
+      const transient = issues.some(({ kind }) => kind === 'transient');
+      if (transient && !(session.transientRetries?.[id])) {
+        await update((active) => active.status === 'generating' ? { ...active, processing: { ids: [id], stage: 'queued' },
+          transientRetries: { ...active.transientRetries, [id]: 1 },
+          availableAt: Date.now() + 3_000, pausedReason: 'Waiting for Local AI to recover.',
+          dispatchCounts: { ...active.dispatchCounts, [id]: 0 } } : undefined);
+        return;
+      }
       await settle([...issues, ...writeIssues]);
+      return;
     }
     // The journal records what happened during the write. The scanned value revision
     // establishes whether that exact value is still present at completion.
     const stored = await readGenerationSession(tabId, request.scope.profileId);
     if (stored?.request.requestId !== request.requestId || stored.status !== 'generating') return;
+    if (!await update((active) => active.status === 'generating' ?
+      { ...active, processing: { ids: [], stage: 'verifying' } } : undefined)) return;
     let finalContext = await contextFor(session, signal);
     const recoveryIssues = new Map<string, GenerationError>();
     for (const answer of stored.answers) {
@@ -377,7 +433,7 @@ async function resume(candidate: GenerationSession) {
     const known = new Set(request.questions.map(({ id }) => id));
     const drafts = await applicationDrafts(request);
     const late = request.regenerate?.length ? [] : autofillGenerationQuestions(application, request.preferences.textareaMode)
-      .filter(({ id, fieldId }) => !known.has(id) && !protectsAnswer(drafts?.[fieldId]?.override));
+      .filter(({ id, fieldId }) => !known.has(id) && !session.excludedQuestionIds?.includes(id) && !protectsAnswer(drafts?.[fieldId]?.override));
     await update((active) => {
       if (active.status !== 'generating') return;
       const verifiedIds = new Set<string>();
@@ -410,7 +466,9 @@ async function resume(candidate: GenerationSession) {
         active.answers.every(({ status }) => status === 'ready');
       const failureStage = issues.some(({ code }) => code === 'execution-failed') ? 'execution' :
         issues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response') ? 'generation' : 'validation';
-      return { ...active, questionsProcessed: request.questions.length, processing: undefined, issues,
+      const readiness = assessReadiness(finalScan, active.execution ?? active.priorExecution ?? null, new Set());
+      const requiredRemaining = readiness.required - readiness.completed;
+      return { ...active, questionsProcessed: request.questions.length, processing: undefined, issues, requiredRemaining,
         reconciledScanId: finalScan.id, filledValueRevisions: revisions,
         lateQuestionRevisions: Object.fromEntries(late.map(({ id, revision }) => [id, revision])),
         status: complete ? 'completed' : verified ? 'review-required' : issues.length ? 'failed' : 'needs-information',
@@ -437,6 +495,11 @@ async function resume(candidate: GenerationSession) {
       }
     }
   } catch (error) {
+    if (error instanceof DiscardedApplication && !signal.aborted) {
+      await update((active) => active.status === 'generating' ? { ...active, processing: undefined,
+        pausedReason: error.message, availableAt: Date.now() + 30_000 } : undefined);
+      return;
+    }
     await update((active) => ['generating', 'response-ready', 'applying'].includes(active.status) ? { ...active,
       status: signal.aborted ? 'cancelled' : 'failed', pendingResponse: undefined,
       processing: undefined, failureStage: signal.aborted ? undefined : 'preflight',
@@ -455,37 +518,73 @@ export async function startBackgroundAutofill(session: GenerationSession, window
   }
   await browser.alarms.create(alarmName, { periodInMinutes: 0.5 });
   if (!await updater(session)((active) => active.status === 'prompt-ready' ?
-    { ...active, status: 'generating', windowId, startedAt: Date.now(), processing: { ids: [], stage: 'queued' } } : undefined)) return false;
-  void resume(session);
+    { ...active, status: 'generating', windowId, startedAt: Date.now(), processing: { ids: [], stage: 'queued' } } : undefined)) {
+    const existing = await readGenerationSession(session.request.scope.tabId, session.request.scope.profileId);
+    if (existing?.request.requestId !== session.request.requestId || existing.status === 'cancelled') return false;
+  }
+  kickInferenceQueue();
   return true;
 }
 
-export function installBackgroundAIRecovery() {
-  const recover = async () => {
-    const sessions = await pendingAutomaticSessions();
-    if (!sessions.length && !jobs.size) await browser.alarms.clear(alarmName);
-    for (const session of sessions) {
-      if (session.status === 'prompt-ready' && session.windowId !== undefined) void startBackgroundAutofill(session, session.windowId);
-      else void resume(session);
-    }
-  };
-  browser.storage.onChanged.addListener((changes, area) => {
-    if (area === 'session' && Object.entries(changes).some(([key, change]) => key.startsWith('application.ai-session.') &&
-      (change.newValue as GenerationSession | undefined)?.status === 'prompt-ready')) void recover().catch(() => {});
+let pumping = false;
+let wakeRequested = false;
+function kickInferenceQueue() {
+  wakeRequested = true;
+  if (pumping) return;
+  pumping = true;
+  void navigator.locks.request(alarmName, async () => {
+    do {
+      wakeRequested = false;
+      const sessions = await pendingAutomaticSessions();
+      const now = Date.now();
+      const next = sessions.filter(({ status, availableAt }) =>
+        (status === 'prompt-ready' || status === 'generating') && (availableAt ?? 0) <= now)
+        .sort(compareQuestionTurns)[0];
+      if (next) {
+        wakeRequested = true;
+        if (next.status === 'prompt-ready') await startBackgroundAutofill(next, next.windowId!);
+        else await resume(next);
+      } else if (!sessions.length) await browser.alarms.clear(alarmName);
+      else {
+        const nextTime = Math.min(...sessions.map(({ availableAt }) => availableAt ?? Infinity));
+        if (Number.isFinite(nextTime)) setTimeout(kickInferenceQueue, Math.max(50, nextTime - Date.now()));
+      }
+    } while (wakeRequested);
+  }).catch((error: unknown) => { wakeRequested = false; console.error(error); }).finally(() => {
+    pumping = false;
+    if (wakeRequested) kickInferenceQueue();
   });
-  browser.alarms.onAlarm.addListener(({ name }) => { if (name === alarmName) void recover().catch(() => {}); });
-  void recover().catch(() => {});
 }
 
-export function stopBackgroundAIForTab(tabId: number) {
+export function installBackgroundAIRecovery() {
+  watchQueueRecords(sessionPrefix, () => {
+    if (!pumping) kickInferenceQueue();
+  });
+  browser.alarms.onAlarm.addListener(({ name }) => { if (name === alarmName) kickInferenceQueue(); });
+  browser.tabs.onUpdated.addListener((_id, change) => { if (change.discarded === false) kickInferenceQueue(); });
+  const recover = async () => {
+    await migrateQueueSessions();
+    if ((await pendingAutomaticSessions()).length && !await browser.alarms.get(alarmName)) {
+      await browser.alarms.create(alarmName, { periodInMinutes: 0.5 });
+    }
+    kickInferenceQueue();
+  };
+  browser.runtime.onStartup.addListener(() => { void recover().catch(console.error); });
+  void recover().catch(console.error);
+}
+
+export function stopBackgroundAIForTab(tabId: number, pageId?: string, observedAt = Date.now()) {
+  const applies = (jobPageId: string | undefined, createdAt: string) =>
+    (!pageId || jobPageId === pageId) && Date.parse(createdAt) <= observedAt;
   for (const job of jobs.values()) {
-    if (job.tabId !== tabId) continue;
+    if (job.tabId !== tabId || !applies(job.pageId, job.createdAt)) continue;
     job.stop?.();
     job.controller.abort();
 
   }
   void pendingAutomaticSessions().then(async (sessions) => {
-    for (const session of sessions.filter(({ request }) => request.scope.tabId === tabId)) await cancelBackgroundAutofill(session);
+    for (const session of sessions.filter(({ request, pageId: id, createdAt }) => request.scope.tabId === tabId &&
+      applies(id, createdAt))) await cancelBackgroundAutofill(session);
   }).catch(() => {});
 }
 

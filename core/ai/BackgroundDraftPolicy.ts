@@ -30,7 +30,7 @@ export function asksForImplementationOutcome(question: string) {
 }
 
 const finding = /\b(?:found that|discovered that|observed that|revealed that|showed that|identified (?:an? |the )?(?:pattern|association|correlation|relationship|finding|signal))\b/i;
-const outcome = /\b(?:reduc(?:ed|tion)|improv(?:ed|ement)|increas(?:ed|e)|saved|cut|shortened|enabled|accelerated|from \d+.{1,30}to \d+)\b/i;
+const outcome = /\b(?:reduc(?:ed|tion)|improv(?:ed|ement)|increas(?:ed|e)|decreased|fell|dropped|saved|cut|shortened|enabled|accelerated|from \d+.{1,30}to \d+)\b/i;
 const implementation = /\b(?:using|by|via|with|trained|evaluated|benchmarked|partitioned|parallelized|vectorized|batched|profiled|fine[- ]tuned)\b/i;
 
 export function usesApplicantVoice(answer: string) {
@@ -259,7 +259,11 @@ export function hasRelevantExperience(question: string, answer: string) {
   }
   if (researchFindingQuestion(question)) return finding.test(answer);
   const machineLearning = /\b(?:machine learning|ml|model training|trained|fine[- ]tun\w*|inference|classification model|predictive analytics|behavioral segmentation)\b/i;
-  if (asksForImplementationOutcome(question) && /\b(?:machine learning|ml)\b/i.test(question) && !machineLearning.test(answer)) return false;
+  if (asksForImplementationOutcome(question) && /\b(?:machine learning|ml)\b/i.test(question)) {
+    return machineLearning.test(answer) &&
+      /\b(?:optimiz\w*|develop\w*|implement\w*|replac\w*|design\w*|built|train\w*|normaliz\w*|partition\w*|paralleliz\w*|batch\w*|vectoriz\w*|refactor\w*|index\w*|tun\w*)\b/i.test(answer) &&
+      hasSpecificDetail(question, answer);
+  }
   return !/^(?:describe|walk us through|tell us about|share (?:an|a) example|give (?:us )?(?:an|a) example)\b/.test(normalizeText(question)) ||
     hasSpecificDetail(question, answer);
 }
@@ -286,8 +290,11 @@ export function missingExperienceDetails(question: string, answer: string, sourc
     return ['Describe the documented finding and the analysis or experiment that produced it.'];
   }
   if (asksForImplementationOutcome(question)) {
+    const scale = /\b(?:large[- ]scale|big data|large (?:data(?:\s*sets?)?|volumes?)|at scale)\b/i;
     return [
       ...(!implementation.test(answer) ? ['Describe the documented method or optimization you used.'] : []),
+      ...(scale.test(question) && !scale.test(answer) && !/\b(?:\d[\d,.]*\s*(?:million|billion|thousand|gb|tb|rows|records)|distributed|partition\w*|batch\w*|parallel\w*)\b/i.test(answer) ?
+        ['Explain the documented data scale or how the pipeline handled it.'] : []),
       ...(!outcome.test(answer) ? ['State the documented result for that same work.'] : []),
     ];
   }
@@ -321,6 +328,15 @@ function systemQuestionComponents(question: string) {
   ];
   const metrics = /\b(?:accurac\w*|consisten\w*|quality|correctness|agreement|precision|recall|pass rate)\b/i;
   const method = /\b(?:reference|ground truth|held[- ]out|test (?:set|cases?|suite)|datasets?|rubric|baselines?|repeated runs?|scored|scoring|judg\w*|labels?|human review)\b/i;
+  if (/\b(?:prompt|context window)\b/i.test(question) && /\b(?:context|retriev\w*|examples|tokens)\b/i.test(question) &&
+    /\b(?:decid\w*|cho(?:se|ose|ice)|select\w*|includ\w*|exclud\w*|pick\w*|trade[- ]offs?)\b/i.test(question)) {
+    return [
+      { prompt: 'Describe the documented prompt and the context selection decision.', matches: (text: string) =>
+        /\b(?:prompt|context window)\b/i.test(text) && /\b(?:select\w*|chos\w*|includ\w*|exclud\w*|retriev\w*|filter\w*|rank\w*|truncat\w*|limit\w*)\b/i.test(text) },
+      ...(evaluation.test(question) ? [{ prompt: 'Explain how you evaluated that decision.', matches: (text: string) =>
+        evaluation.test(text) && method.test(text) }] : []),
+    ];
+  }
   if (evaluation.test(question) && /\b(?:dataset|test set)\b/i.test(question) && /\b(?:score|metric|measure)\b/i.test(question)) return [
     { prompt: 'Explain what the documented evaluation measured and how it scored responses.', matches: (text: string) =>
       evaluation.test(text) && (metrics.test(text) || /\b(?:scored|rubric|reference answers?|criteria)\b/i.test(text)) },
