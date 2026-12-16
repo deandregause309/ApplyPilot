@@ -61,6 +61,7 @@ export function createFormScanner() {
         field.sectionId = idFor(adapterSection.element);
       }
       integration.adapter.enhanceField?.(field, logical.candidate);
+      let replaced: Element | undefined;
       if (isMultiline(field) && !field.adapter?.record) {
         const locator = field.locators.find(({ strategy, selector }) => ['id', 'name', 'test-attribute'].includes(strategy) &&
           unique(metadata.identity.root, selector, metadata.element));
@@ -70,13 +71,14 @@ export function createFormScanner() {
           if (prior && !prior.element.isConnected && !targets.has(prior.id) && sameFieldIdentity(prior.identity, metadata.identity)) {
             registry.reuseId(metadata.element, prior.id);
             field.id = prior.id;
+            replaced = prior.element;
           }
           textareas.set(key, { element: metadata.element, identity: metadata.identity, id: field.id });
         }
       }
       const valueState = field.hasValue && field.interactable && (!manualOnly(field) || field.file?.native) ? readControlState(metadata) : null;
       if (valueState !== null) {
-        const previous = valueRevisions.get(metadata.element);
+        const previous = valueRevisions.get(replaced ?? metadata.element);
         const revision = previous?.state === valueState ? previous.revision : browserId();
         valueRevisions.set(metadata.element, { state: valueState, revision });
         field.valueRevision = revision;

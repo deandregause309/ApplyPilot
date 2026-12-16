@@ -40,7 +40,7 @@ export type GeneratedAnswer =
 export interface GenerationResponse { schemaVersion: 1; requestId: string; answers: GeneratedAnswer[] }
 export interface GenerationError {
   code: 'generation-failed' | 'invalid-response' | 'stale-scope' | 'invalid-answer' | 'execution-failed';
-  kind?: 'timeout' | 'unsupported-claim' | 'irrelevant';
+  kind?: 'timeout' | 'unsupported-claim' | 'irrelevant' | 'scan-unavailable';
   message: string;
   questionId?: string;
   claims?: { claim: string; reason: string }[];
@@ -92,9 +92,10 @@ export function generationJobRevision(scan: ScanResult, description?: string) {
 }
 
 function resumeAllowsQuestion({ documents, profile }: CurrentApplication, question: ApplicationQuestion, additionalFacts = '') {
-  if (!documents || generalKnowledgeQuestion(question) || prospectiveQuestion(question)) return true;
+  if (!documents || generalKnowledgeQuestion(question)) return true;
   if (additionalFacts.trim()) return true;
   if (documents.blocked) return false;
+  if (prospectiveQuestion(question)) return true;
   const documentedWork = profile.professional.summary.trim() || profile.workExperience.some(({ description, responsibilities }) =>
     description.trim() || responsibilities.trim());
   return Boolean(documentedWork) || !documents.requiresResume ||
@@ -359,8 +360,8 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   }
   let answer = normalizeMultiline(item.answer).trim();
   if (local && !general) {
-    answer = answer.replace(/^(Built|Configured|Created|Deployed|Designed|Developed|Facilitated|Implemented|Investigated|Led|Monitored|Provided|Supported|Troubleshot|Used)\b/,
-      (verb) => 'I ' + verb.toLowerCase());
+    answer = answer.replace(/^(?:[-*•]\s+)?(Built|Configured|Created|Delivered|Deployed|Designed|Developed|Facilitated|Implemented|Investigated|Led|Maintained|Monitored|Optimized|Provided|Supported|Troubleshot|Used)\b/,
+      (_, verb: string) => 'I ' + verb.toLowerCase());
   }
   // Minimum length can make a truthful draft incomplete; invalid formatting and maximum lengths still apply.
   const constraints = local && !general ? { ...question.constraints, minlength: undefined } : question.constraints;

@@ -1,7 +1,7 @@
 import type { FieldType, ScannedField, Visibility } from '../../models/field';
 import { maxFields } from '../../models/scanner';
 import { unrelatedForm } from '../detection/ApplicationDetector';
-import { attr, authoredText, references, rootOf } from './DOM';
+import { attr, authoredText, multilineControl, references, rootOf } from './DOM';
 import { traverse, type WalkRoot } from './DOMTraverser';
 import { formFor } from './SectionDetector';
 import { dropdownTrigger } from './Dropdown';
@@ -43,11 +43,11 @@ export function detectField(element: Element): Detection | null {
   if (tag === 'select') return { element, type: element.hasAttribute('multiple') ? 'multiselect' : 'select', source: 'native' };
   if (tag === 'button' && element.matches('[type="submit"],[type="reset"]')) return null;
   if (element.matches(dropdownTrigger)) return { element, type: 'combobox', source: 'aria' };
-  if (role === 'textbox' && element.getAttribute('aria-multiline') === 'true') {
+  if (element.matches(multilineControl)) {
     const plain = element.matches('[contenteditable="plaintext-only"],[contenteditable="true"],[contenteditable=""]') &&
       !element.parentElement?.closest('[contenteditable]:not([contenteditable="false"])') &&
       !element.querySelector(':scope > :not(br)');
-    return { element, type: plain ? 'editable' : 'unsupported', source: 'aria' };
+    return { element, type: plain ? 'editable' : 'unsupported', source: role === 'textbox' ? 'aria' : 'editable' };
   }
   if (role && customRoles[role]) return { element, type: customRoles[role], source: 'aria' };
   if (element.matches('[contenteditable]:not([contenteditable="false"])') &&

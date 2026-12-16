@@ -10,6 +10,7 @@ const sourceLabels = { TAILORED: 'Tailored resume upload', LIBRARY: 'Selected fr
 const statusLabels = {
   READY: 'Ready', PARTIAL_EVIDENCE: 'Partial evidence', NEEDS_INFORMATION: 'Needs information',
   GENERATION_ERROR: 'Generation error', VALIDATION_ERROR: 'Validation error', FILL_ERROR: 'Fill error',
+  SKIPPED: 'Skipped',
 };
 const yesNo = (value: boolean) => value ? 'Yes' : 'No';
 
@@ -54,18 +55,19 @@ export function ResumeContextDiagnostics({ document, source, selection, enabled,
       status: session.status, resume: request.resume && { id: request.resume.id, fingerprint: request.resume.fingerprint,
         source: request.resume.source, characters: request.resume.extractedCharacters },
       questions: request.questions.map(({ id, category, answerablePrompt, originalQuestion, fieldId, frameId, required }) => {
-        const result = session.execution?.results.find((item) => item.fieldId === fieldId);
+        const result = session.execution?.results.findLast((item) => item.fieldId === fieldId);
         const info = session.requestEvidence?.[id];
         const answer = session.answers.find((item) => item.questionId === id);
-        return { id, frameId, category, required, questionCharacters: originalQuestion.length, clipped: Boolean(answerablePrompt),
+        return { id, fieldId, frameId, category, required, questionCharacters: originalQuestion.length, clipped: Boolean(answerablePrompt),
           queueWaitMs: session.queueWaitMs?.[id], generation: session.questionAttempts?.[id],
-          context: info && { resumeIncluded: info.resumeIncluded, passages: info.resumePassages, sourceIds: info.sourceIds,
-            jobDescription: info.jobDescriptionIncluded, windowTokens: info.contextTokens, promptTokens: info.promptTokens },
+          fillAttempts: session.fillAttempts?.[id],
+          context: info && { resumeIncluded: info.resumeIncluded, passages: info.resumePassages, resumeCharacters: info.resumeCharacters,
+            jobDescription: info.jobDescriptionIncluded, jobCharacters: info.jobContextCharacters,
+            windowTokens: info.contextTokens, promptTokens: info.promptTokens },
           validation: generationQuestionStatus(session, id), evidence: answer && 'evidence' in answer ? answer.evidence?.map((id) =>
             /^saved-/.test(id) ? 'saved-answer' : id) : undefined,
           missingComponents: answer && 'missingInformation' in answer ? answer.missingInformation.length : 0,
-          issues: session.issues.filter(({ questionId }) => questionId === id).map(({ code, kind, message }) =>
-            ({ code, kind, ...(code === 'invalid-answer' && { reason: message }) })),
+          issues: session.issues.filter(({ questionId }) => questionId === id).map(({ code, kind }) => ({ code, kind })),
           execution: result?.status, verification: result?.verification };
       }),
     };

@@ -18,6 +18,10 @@ describe('automatic local AI drafts', () => {
     });
   });
 
+  it('preserves the applicant’s Required only textarea setting', () => {
+    expect(decodeGenerationPreferences({ provider: 'OLLAMA_LOCAL', textareaMode: 'REQUIRED_ONLY' }).textareaMode).toBe('REQUIRED_ONLY');
+  });
+
   it('recognizes a general definition without an applicant claim', () => {
     expect(generalKnowledgeQuestion(definition)).toBe(true);
     expect(usesApplicantVoice('A registered agent receives official notices for a business.')).toBe(false);

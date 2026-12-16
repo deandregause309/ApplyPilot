@@ -254,7 +254,17 @@ export function createExecutionSession(document: Document, sources: {
       } catch { /* An unverified or replaced field is unavailable for undo. */ }
     }
     const labels = selectedLabels?.filter((label) => label.trim()).slice(0, 24).map((label) => label.slice(0, 180));
-    return { ...result(status, attempts, verificationMs, handlerId), ...(labels?.length ? { selectedLabels: labels } : {}) };
+    let valueRevision: string | undefined;
+    if (session.backgroundText && (status === 'FILLED' || status === 'ALREADY_CORRECT') && operation.value.type === 'text') {
+      try {
+        const live = sources.rescan().liveFields.get(operation.fieldId);
+        if (live?.valueState === operation.value.text && !live.field.invalid && !live.field.adapter?.invalid) {
+          valueRevision = live.field.valueRevision;
+        }
+      } catch { /* A fresh scan can fail while the website is changing. */ }
+      if (!valueRevision) status = 'VERIFICATION_FAILED';
+    }
+    return { ...result(status, attempts, verificationMs, handlerId), valueRevision, ...(labels?.length ? { selectedLabels: labels } : {}) };
   }
   async function undo(session: Active, operationId: string, expiresAt: number, mark: (stage: ExecutionStage) => void) {
     mark('HANDLER_STARTED');

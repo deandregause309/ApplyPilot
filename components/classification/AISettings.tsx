@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
-import { defaultGenerationPreferences, ollamaEndpoint, writingLanguages, writingLengths, type GenerationPreferences } from '../../models/ai';
+import { defaultGenerationPreferences, ollamaEndpoint, textareaAutofillModes, writingLanguages, writingLengths, type GenerationPreferences } from '../../models/ai';
 import { readGenerationPreferences, saveGenerationPreferences } from '../../lib/storage/ai';
 import { localAIConnection } from '../../lib/messaging/ollama-connection';
 import type { OllamaConnection } from '../../core/ai/Ollama';
@@ -99,6 +99,12 @@ export function AISettings() {
         <select className={inputClass} value={preferences.language} onChange={(event) =>
           void save({ language: event.currentTarget.value as GenerationPreferences['language'] })}>
           {writingLanguages.map((value) => <option key={value}>{value}</option>)}
+        </select>
+      </label>
+      <label className="block">Textarea autofill
+        <select className={inputClass} value={preferences.textareaMode} onChange={(event) =>
+          void save({ textareaMode: event.currentTarget.value as GenerationPreferences['textareaMode'] })}>
+          {Object.entries(textareaAutofillModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
       <label className="block">Answer length

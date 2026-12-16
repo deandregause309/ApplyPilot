@@ -315,6 +315,13 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     greenhouseOrigin, legacyGreenhouseOrigin, regionalGreenhouseOrigin, ashbyOrigin, ...(kulaTest ? [kulaOrigin] : []),
     ...(smartRecruitersTest ? [smartRecruitersOrigin] : [])]
     .map((origin) => ({ urlPattern: origin + '/*' }));
+  const fixtureSessions = new Set([host, other]);
+  const attachFixture = async () => {
+    const session = await attach();
+    fixtureSessions.add(session);
+    await send('Fetch.enable', { patterns }, session);
+    return session;
+  };
   const publicRequests = new Map();
   const publicNetworkFailures = new Set();
   if (publicApplications) await send('Network.enable', {}, host);
@@ -328,7 +335,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
       }
       if (method === 'Network.loadingFailed' && !params.canceled) publicNetworkFailures.add(`${publicRequests.get(params.requestId) ?? 'Resource'} ${params.errorText}`);
     }
-    if (method !== 'Fetch.requestPaused' || (sessionId !== host && sessionId !== other)) return;
+    if (method !== 'Fetch.requestPaused' || !fixtureSessions.has(sessionId)) return;
     const path = new URL(params.request.url).pathname;
     const asset = assets.get((trackingTest || previousBuild) && /^\/tracking\/jobs\/\d+$/.test(path) ? '/__applypilot/tracking.html' : path);
     void send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: asset ? 200 : 404,
@@ -688,7 +695,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     return;
   }
   if (tailoredResumeTest) {
-    await exerciseTailoredResume({ root, panel, host, send, page, ui, text, click, eventually, ollamaModel });
+    await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate });
     return;
   }
   if (gridUnity) {

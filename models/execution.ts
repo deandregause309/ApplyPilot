@@ -88,6 +88,7 @@ export interface OperationResult extends OperationRef {
   durationMs: number;
   attempts: number;
   verificationMs: number;
+  valueRevision?: string;
   verification: 'verified' | 'rejected' | 'unavailable';
   validation: 'valid' | 'invalid' | 'unavailable';
   error: OperationStatus | null;

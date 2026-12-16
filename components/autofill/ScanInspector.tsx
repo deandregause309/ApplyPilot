@@ -32,7 +32,7 @@ import { activeDocument } from '../../models/document';
 import { CurrentApplication } from '../history/CurrentApplication';
 import { browser } from 'wxt/browser';
 import { readGenerationPreferences, readGenerationSession, watchGenerationPreferences, watchGenerationSession } from '../../lib/storage/ai';
-import type { GenerationSession } from '../../core/ai/GenerationSession';
+import { generationPending, type GenerationSession } from '../../core/ai/GenerationSession';
 import { localAIConnection } from '../../lib/messaging/ollama-connection';
 import { defaultOllamaModel, type GenerationPreferences } from '../../models/ai';
 import type { OllamaConnection } from '../../core/ai/Ollama';
@@ -98,14 +98,19 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     let mounted = true;
     let revision = 0;
     let previouslyCompleted: number | null | undefined;
+    let previouslyReconciled: string | undefined;
     function refresh() {
       const attempt = ++revision;
       void readGenerationSession(targetTab!, profileId!).then((active) => {
         if (!mounted || attempt !== revision) return;
         setBackground(active?.request.preferences.provider === 'OLLAMA_LOCAL' ? active : null);
         const completion = active?.execution?.completedAt;
-        if (completion && completion !== previouslyCompleted) void dispatch({ action: 'latest' });
+        const reconciled = active?.reconciledScanId;
+        if (completion && completion !== previouslyCompleted || reconciled && reconciled !== previouslyReconciled) {
+          void dispatch({ action: 'latest' });
+        }
         previouslyCompleted = completion;
+        previouslyReconciled = reconciled;
       }).catch(() => {});
     }
     const unsubscribe = watchGenerationSession(targetTab, profileId, refresh);
@@ -115,7 +120,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const localSession = session && session.profileId === profileId && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
   const generation = background && background.request.scope.profileId === profileId && background.request.scope.tabId === targetTab &&
     (background.pageId ? background.pageId === targetPage && background.pageUrl === targetUrl : background.request.scope.applicationId === appIdentity) ? background : null;
-  const generationBusy = Boolean(generation && ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(generation.status));
+  const generationBusy = Boolean(generation && generationPending(generation));
   const backgroundExecution = generation?.execution;
   const priorExecution = generation?.priorExecution;
   const localExecutions = localHistory.filter((item) => item.profileId === profileId && item.tabId === state?.tabId &&
@@ -127,9 +132,9 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const localUndo = localExecutions.find((item) => canUndo(item) && item.scope.sessionId !== priorExecution?.scope.sessionId);
   const generationOwnsUndo = generationUndo && (!localUndo || generationUndo.startedAt >= localUndo.startedAt);
   const priorUndo = Boolean(localUndo || generationUndo);
-  const recovery = executionRecovery(currentSession?.issue ?? null);
+  const recovery = executionRecovery((currentSession === backgroundExecution ? null : currentSession?.issue) ?? null);
   const recoveryRequired = recovery === 'reopen-panel' || recovery === 'rescan' && currentSession?.scope.scanId === result?.id;
-  const executing = undoing || busySession(session) || busySession(backgroundExecution ?? null) || busySession(priorExecution ?? null) || generationBusy;
+  const executing = undoing || busySession(localSession) || generationBusy;
   const [preferences, setPreferences] = useState<GenerationPreferences>();
   const [preferencesError, setPreferencesError] = useState('');
   const [connection, setConnection] = useState<{ model: string; message: string; state?: OllamaConnection['state'] }>(
@@ -373,8 +378,9 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       profile={profile} storage={analysis} documents={documents} applicationResumes={applicationResumes}
       generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
       includeResume={preferences?.includeResume}
+      textareaMode={preferences?.textareaMode}
       aiUnavailable={!preferences ? preferencesError || 'Loading Local AI settings…' :
-        connection.state && connection.state !== 'connected' ? connection.message : undefined}
+        connection.state !== 'connected' ? connection.message : undefined}
       refreshScan={async () => {
         const next = await dispatch({ action: 'scan' });
         return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
@@ -419,6 +425,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
           Scan automatically on this page
         </label>
         {copyMessage && <p className="text-xs text-slate-700" role="status">{copyMessage}</p>}
-      </>} /> : <AutofillActions session={null} blocked scan={scanButton} />}
+      </>} /> : <AutofillActions session={null} blocked scan={scanButton}
+      disabledReason={issue ? issues[issue] : busy ? 'Waiting for the application scan.' : 'Scan an application page to begin.'} />}
   </section>;
 }

@@ -24,6 +24,51 @@ const generate = (signal = new AbortController().signal) => ollama.generate(requ
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('rejects an unrelated grounded fragment and flags missing production LLM components', () => {
+  const originalQuestion = 'Pick one LLM system you put into production. What worked the way you expected, what was the biggest gap between expectations and actual behavior, and how did you measure it?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const unrelated = 'I optimized the database queries.';
+  const supported = 'I deployed a large language model to production.';
+  const context = { ...request, applicant: { ...request.applicant, summary: unrelated, additionalFacts: supported } };
+  const validate = (answer: string, evidence: string[]) => validateGeneratedAnswer({
+    questionId: question.id, status: 'ready', answer, evidence,
+  }, context, question);
+  expect(validate(unrelated, ['S2'])).toMatchObject({ ok: false, error: { kind: 'irrelevant' } });
+  expect(validate(supported, ['S3'])).toMatchObject({ ok: true, value: { status: 'partial_evidence',
+    missingInformation: expect.arrayContaining(['Explain how you measured the difference.']) } });
+});
+
+it('expands the first-pass evidence when Ollama reports a gap and discovers the relevant passage', async () => {
+  const originalQuestion = 'Describe a professional project you delivered.';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const answer = 'I developed a dashboard using React.';
+  const resumeEvidence = { q1: [
+    { id: 'R1', text: 'Engineering team.', section: 'Summary' as const, concepts: [] },
+    { id: 'R2', text: answer, section: 'Projects' as const, concepts: [] },
+  ] };
+  const batch: GenerationRequest = { ...request, questions: [question], applicant: { ...request.applicant,
+    resumeEvidence, initialResumeEvidence: { q1: ['R1'] } } };
+  const seen: string[][] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    const payload = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
+    const sources = payload.applicantSources.map(({ id }: { id: string }) => id);
+    seen.push(sources);
+    const content = sources.includes('R2') ? { status: 'ready', answer: '- Developed a dashboard using React.', evidence: ['R2'] } :
+      { status: 'needs_information', answer: '', evidence: [], missingInformation: ['Describe a project.'] };
+    return Response.json({ done: true, message: { content: JSON.stringify(content) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const validated = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return validated.ok ? { issues: [], answers: [validated.value] } : { issues: [validated.error] };
+    },
+  });
+  expect(seen.map((ids) => ids.filter((id) => id.startsWith('R')))).toEqual([['R1'], ['R1', 'R2']]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{ answer, status: 'ready' }]);
+});
+
 it('validates prospective interest without requiring historical evidence and rejects invented work', () => {
   const originalQuestion = 'What interests you about Example Lab or this position?';
   const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
@@ -316,6 +361,22 @@ it('binds each Ollama reply to its own field and continues after a failed questi
   expect(JSON.parse(result.output)).toMatchObject({ requestId: request.requestId, answers: [
     { questionId: question.id, status: 'ready' }, { questionId: 'last', status: 'ready' },
   ] });
+});
+
+it('retries a malformed response once and accepts the corrected answer for the same question', async () => {
+  const chats: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    chats.push(JSON.parse(String(init?.body)).messages[0].content);
+    const content = chats.length === 1 ? '{' : JSON.stringify({ status: 'ready', answer: 'A registered agent receives official notices.' });
+    return Response.json({ done: true, message: { content } });
+  }));
+  const result = await generateOllamaBatches(request, new AbortController().signal, async () => {});
+  expect(chats).toHaveLength(2);
+  expect(chats[1]).toContain('This is a correction attempt');
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toEqual([{ questionId: 'q1', status: 'ready', answer: 'A registered agent receives official notices.' }]);
 });
 
 it('preserves the generated supported controls for review when a retry still links unrelated tools', async () => {

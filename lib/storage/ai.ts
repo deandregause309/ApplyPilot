@@ -14,7 +14,7 @@ export function decodeGenerationPreferences(raw: unknown): GenerationPreferences
   return {
     provider: 'OLLAMA_LOCAL',
     autoFillDrafts: true,
-    textareaMode: 'ALL_TEXTAREAS',
+    textareaMode: stored.textareaMode === 'REQUIRED_ONLY' ? 'REQUIRED_ONLY' : defaultGenerationPreferences.textareaMode,
     model: stored.provider === 'OLLAMA_LOCAL' && typeof stored.model === 'string' && isLocalOllamaModel(stored.model) ? stored.model : defaultGenerationPreferences.model,
     endpoint: typeof stored.endpoint === 'string' ? ollamaEndpoint(stored.endpoint) ?? defaultGenerationPreferences.endpoint : defaultGenerationPreferences.endpoint,
     timeoutSeconds: typeof stored.timeoutSeconds === 'number' && Number.isInteger(stored.timeoutSeconds) &&

@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import { sampleDocx, samplePdf } from '../fixtures/document-bytes.mjs';
 
 const jobs = ['/fixture/ffffffff-0000-4000-8000-000000000001', '/fixture/ffffffff-0000-4000-8000-000000000002'];
+const concurrentJobs = Array.from({ length: 5 }, (_, index) => '/fixture/ffffffff-0000-4000-8000-00000000001' + index);
 const questions = ['Describe a professional project you delivered.', 'Describe a technical achievement.'];
-const facts = ['I built a reporting dashboard using React.', 'I built an inventory portal using React.', 'I built a scheduling console using React.'];
+const facts = ['I built a reporting dashboard using React.', 'I built an inventory portal using React.', 'I built a scheduling console using React.',
+  'I built a billing dashboard using React.', 'I built a support portal using React.'];
 const existing = 'Applicant wrote this on the website.';
-export const tailoredResumeFixtures = Object.fromEntries(jobs.flatMap((path, index) => {
-  const title = ['Reporting Engineer', 'Inventory Engineer'][index];
+export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrentJobs].flatMap((path, index) => {
+  const title = ['Reporting Engineer', 'Inventory Engineer'][index] ?? 'Fixture Engineer ' + index;
   const overview = `<!doctype html><script type="application/ld+json">${JSON.stringify({
     '@type': 'JobPosting', title, hiringOrganization: { name: 'Fixture Systems' }, description: 'Build internal reporting tools using React.',
   })}</script>`;
@@ -23,7 +25,7 @@ export const tailoredResumeFixtures = Object.fromEntries(jobs.flatMap((path, ind
     </form>`]];
 }));
 
-export async function exerciseTailoredResume({ root, panel, host, send, page, ui, text, click, eventually, ollamaModel }) {
+export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate }) {
   const chats = [];
   const errors = [];
   let hold = false;
@@ -187,8 +189,125 @@ export async function exerciseTailoredResume({ root, panel, host, send, page, ui
     await click('Remove tailored resume');
     await text('Upload Tailored Resume');
     assert.equal((await associations()).length, 1);
+
+    // Only the first two textareas exist when Autofill is clicked. The website
+    // clears the first verified answer while the second inference is in flight.
+    await openJob(0);
+    await upload('reconciliation.txt', facts[0], true);
+    await ready('reconciliation.txt');
+    await page(`(() => {
+      document.querySelector('[autocomplete="name"]').value = 'Fixture Applicant';
+      document.querySelector('input[type=email]').value = 'sample@example.test';
+    })()`);
+    await click('Scan Page');
+    const before = chats.length;
+    hold = true;
+    sendHeld = undefined;
+    await click('Autofill application');
+    const firstAnswer = await eventually('first question dispatched on an AI-only plan', () => sendHeld);
+    firstAnswer();
+    await eventually('second question dispatched after the first verified write',
+      () => sendHeld !== firstAnswer && sendHeld);
+    await page(`(() => {
+      const first = document.querySelector('#q0');
+      const replacement = first.cloneNode();
+      replacement.value = '';
+      first.replaceWith(replacement);
+      const submit = document.querySelector('button[type="submit"],form > button');
+      for (let i = 2; i < 6; i++) {
+        const label = document.createElement('label');
+        label.textContent = 'Describe a professional project you delivered for team ' + i + '.';
+        const field = document.createElement(i === 5 ? 'div' : 'textarea');
+        field.id = 'q' + i;
+        if (i === 5) {
+          field.setAttribute('contenteditable', 'plaintext-only');
+          field.setAttribute('aria-label', label.textContent);
+        }
+        label.append(field);
+        submit.before(label);
+      }
+    })()`);
+    const serviceWorker = async () => (await send('Target.getTargets')).targetInfos.find((target) =>
+      target.type === 'service_worker' && target.url === 'chrome-extension://' + id + '/background.js');
+    const originalWorker = await eventually('worker before interruption', serviceWorker);
+    await send('Page.navigate', { url: 'chrome-extension://' + id + '/manifest.json' }, other);
+    await send('ServiceWorker.enable', {}, other);
+    await send('ServiceWorker.stopAllWorkers', {}, other);
+    await eventually('the worker stopped with an unfinished question', async () => (await serviceWorker())?.targetId !== originalWorker.targetId);
+    hold = false;
+    await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
+    const reconciled = await eventually('all six questions reconciled', async () => {
+      const run = await getRun();
+      if (chats.length >= before + 2 && ['failed', 'review-required'].includes(run?.status)) throw new Error(JSON.stringify(run.issues));
+      return run?.status === 'completed' && run.request.questions.length === 6 && run;
+    }, 225);
+    assert.equal(chats.length - before, 7, 'Only the inference interrupted by worker suspension is repeated.');
+    assert.equal(chats.slice(before).filter(({ question }) => question === questions[0]).length, 1,
+      'Verified answer recovery reuses the existing draft.');
+    assert.equal(Object.values(reconciled.fillAttempts).filter((count) => count === 2).length, 1);
+    assert.equal(Object.keys(reconciled.filledValueRevisions).length, 6);
+    assert.deepEqual(await page(`[...document.querySelectorAll('[id^="q"]')].map(field => field.value ?? field.innerText)`), Array(6).fill(facts[0]));
+    await click('Undo Autofill');
+    await eventually('Undo restored the six reconciled controls', () => page(`[...document.querySelectorAll('[id^="q"]')]
+      .every(field => !(field.value ?? field.innerText)) && document.querySelector('#manual').value === ${JSON.stringify(existing)}`));
+
+    await openJob(0);
+    await ready('reconciliation.txt');
+    await ui(`(async () => {
+      const key = 'preferences.ai.v1';
+      const settings = (await chrome.storage.local.get(key))[key];
+      await chrome.storage.local.set({ [key]: { ...settings, textareaMode: 'REQUIRED_ONLY' } });
+    })()`);
+    await eventually('required-only mode excludes the optional question', () => ui(`document.querySelector('[aria-label="Textarea AI diagnostics"]')
+      ?.textContent.includes('AI questions pending1')`));
+    await click('Autofill application');
+    await eventually('only the required textarea was filled', async () => {
+      const run = await getRun();
+      return run?.status === 'completed' && run.request.questions.length === 1;
+    });
+    assert.deepEqual(await values(), [facts[0], '', existing]);
+
+    const beforeConcurrent = chats.length;
+    const applications = [];
+    hold = true;
+    sendHeld = undefined;
+    for (const [index, path] of concurrentJobs.entries()) {
+      const target = await attachFixture();
+      const url = 'https://jobs.ashbyhq.com' + path + '/application';
+      await send('Page.navigate', { url }, target);
+      await eventually('concurrent application loaded', () => evaluate(target, `location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+      await send('Page.bringToFront', {}, target);
+      await click('Scan Page');
+      await text('Fixture Engineer ' + (index + 2));
+      const filename = 'concurrent-' + index + '.txt';
+      await upload(filename, facts[index], true);
+      await ready(filename);
+      await click('Autofill application');
+      applications.push({ target, url, answer: facts[index] });
+      await eventually('each tab has an independent generation checkpoint', () => ui(`(async () =>
+        Object.values(await chrome.storage.session.get(null)).some(run => run?.pageUrl === ${JSON.stringify(url)} &&
+          run.status === 'generating'))()`));
+    }
+    const release = await eventually('first inference is held while four applications are queued', () => sendHeld);
+    assert.equal(chats.length - beforeConcurrent, 1, 'Only one application may dispatch while Ollama is busy.');
+    hold = false;
+    release();
+    await eventually('five concurrent runs reached a verified final state', async () => {
+      const runs = await ui(`(async () => Object.values(await chrome.storage.session.get(null))
+        .filter(run => ${JSON.stringify(applications.map(({ url }) => url))}.includes(run?.pageUrl)))()`);
+      if (runs.some(({ status }) => status === 'failed')) throw new Error(JSON.stringify(runs.map(({ issues }) => issues)));
+      return runs.length === 5 && runs.every(({ status }) => status === 'completed');
+    }, 300);
+    for (const { target, answer } of applications) {
+      assert.deepEqual(await evaluate(target, `['#q0','#q1','#manual'].map(id => document.querySelector(id).value)`), [answer, '', existing]);
+    }
+    await click('Undo Autofill');
+    const last = applications.at(-1);
+    await eventually('Undo targets the active concurrent application', () => evaluate(last.target, `!document.querySelector('#q0').value`));
+    assert.equal(await evaluate(applications[0].target, `document.querySelector('#q0').value`), applications[0].answer);
+    assert.equal(chats.length - beforeConcurrent, 5);
     assert.deepEqual(errors, []);
-    console.log('Chrome verified direct PDF and DOCX upload, TXT drag and drop, checksum reuse, job and profile isolation, restoration, request evidence, cancellation, regeneration, Undo, and extraction errors.');
+    console.log('Chrome verified tailored PDF, DOCX and TXT, cancellation, regeneration, extraction errors, worker restart, six-question reconciliation, required-only mode, five isolated concurrent sessions and Undo.');
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

@@ -76,14 +76,16 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   const submitted = () => page('document.querySelector("form")?.dataset.submissions');
   const uploadProjectResume = async (evidence = projectEvidence, filename = 'project.txt') => {
     await eventually('upload control enabled', () => ui(`(() => {
-      const input = document.querySelector('input[aria-label="Upload Tailored Resume"]:enabled');
+      const input = document.querySelector('input:is([aria-label="Upload Tailored Resume"],[aria-label="Replace tailored resume"]):enabled');
       if (!input) return false;
       const files = new DataTransfer();
       files.items.add(new File([${JSON.stringify(evidence)}], ${JSON.stringify(filename)}, { type: 'text/plain' }));
       input.files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
-    })()`));
+    })()`)).catch(async (error) => {
+      throw new Error(error.message + ': ' + await ui(`document.body.innerText.slice(0, 1800)`), { cause: error });
+    });
     await text(filename + ' · Ready for AI');
   };
   try {
@@ -93,7 +95,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
         personal: { legalFirstName: name, legalLastName: 'Applicant', email: 'sample@example.test' },
         professional: { summary: ${JSON.stringify(projectEvidence)} } }));
       await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: profiles[0].id, profiles },
-        'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: ${JSON.stringify(endpoint)}, timeoutSeconds: 20, textareaMode: 'REQUIRED_ONLY' } });
+        'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: ${JSON.stringify(endpoint)}, timeoutSeconds: 20, textareaMode: 'ALL_TEXTAREAS' } });
       return profiles.map(({ id }) => id);
     })()`);
     await click('Local AI settings');
@@ -132,7 +134,12 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       assert.equal(await ui(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'applypilot/ai-generation', action: 'generate',
         requestId: persisted.request.requestId, tabId: persisted.request.scope.tabId, profileId: persisted.request.scope.profileId,
         windowId: persisted.windowId })})`), false);
-      if (target === host) await eventually('first concurrent model request', () => requests[0]);
+      if (target === host) await eventually('first concurrent model request', () => requests[0]).catch(async (error) => {
+        const run = await getRun();
+        throw new Error(error.message + ': ' + JSON.stringify({
+          status: run?.status, error: run?.error, issues: run?.issues, stage: run?.processing?.stage,
+        }), { cause: error });
+      });
     }
     await send('Page.navigate', { url: 'about:blank' }, panel);
     await delay(1200);
@@ -175,7 +182,6 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
         '<label>What is a transaction?<textarea id="transaction" required></textarea></label>');
     })()`);
     await click('Scan Page');
-    await text('Upload Tailored Resume');
     await uploadProjectResume();
     await eventually('required and optional AI questions', () => ui(`(() => {
       const pending = [...document.querySelectorAll('[aria-label="Textarea AI diagnostics"] dt')]

@@ -1,4 +1,4 @@
-import { attr, authoredText, cleanText, references, rootOf, word } from './DOM';
+import { attr, authoredText, cleanText, multilineControl, references, rootOf, word } from './DOM';
 import { incompleteQuestionWarning, type LabelSource } from '../../models/field';
 
 export const controlSelector = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="combobox"],[role="listbox"],[role="textbox"],[role="spinbutton"],[role="radio"],[role="checkbox"]';
@@ -74,7 +74,7 @@ export function createLabelExtractor() {
   }
 
   return (element: Element, group?: Element | null) => {
-    const multiline = element.matches('textarea,[contenteditable][role="textbox"][aria-multiline="true"]');
+    const multiline = element.matches(multilineControl);
     const limit = multiline ? Infinity : questionLimit;
     const warnings: string[] = [];
     const referenced = labelledText(element, limit);

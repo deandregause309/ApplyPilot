@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { generateOllamaBatches, maxOllamaAttempts, ollama } from '../../core/ai/Ollama';
-import { autofillGenerationQuestions, matchesGenerationScope, type CurrentApplication, type GenerationError, type GenerationRequest } from '../../core/ai/AnswerGeneration';
+import { autofillGenerationQuestions, matchesGenerationScope, prepareGeneration, validateGeneratedAnswer,
+  type CurrentApplication, type GenerationError, type GenerationRequest } from '../../core/ai/AnswerGeneration';
 import { generationPending, isGeneratedExecution, type GenerationSession } from '../../core/ai/GenerationSession';
 import { buildAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
 import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
@@ -10,7 +11,8 @@ import { applicationResumeIdentity } from '../../core/documents/ApplicationResum
 import { readApplicationResumes } from '../storage/application-resumes';
 import { resumeAssociationRevision } from '../storage/resume-associations';
 import type { ResumeAssociations } from '../../models/application-resume';
-import { applicationId } from '../../core/classification/ApplicationQuestions';
+import { applicationId, questionRevision } from '../../core/classification/ApplicationQuestions';
+import { maxFields } from '../../models/scanner';
 import { approvedOperation, preflight } from '../../core/execution/Preflight';
 import type { AnswerOverride } from '../../models/classification';
 import { ollamaPipelineRevision } from '../../models/ai';
@@ -34,6 +36,20 @@ class ScanUnavailable extends Error {}
 const jobs = new Map<string, { tabId: number; controller: AbortController; stop?: () => void }>();
 const verifiedAnswer = ({ status, verification }: Pick<OperationResult, 'status' | 'verification'>) =>
   (status === 'FILLED' || status === 'ALREADY_CORRECT') && verification === 'verified';
+const maxFillAttempts = 2;
+
+async function applicationDrafts(request: GenerationRequest) {
+  const { tabId, profileId, applicationId } = request.scope;
+  const key = answerDraftPrefix + tabId + '.' + profileId;
+  const stored = (await browser.storage.session.get(key))[key] as
+    { scope?: string; drafts?: Record<string, { override: AnswerOverride }> } | undefined;
+  return stored?.scope === JSON.stringify([applicationId, profileId]) ? stored.drafts : undefined;
+}
+
+function protectsAnswer(existing?: AnswerOverride) {
+  return Boolean(existing && (existing.source === 'override' || existing.skip || existing.savedAnswerId ||
+    existing.review === 'rejected' || existing.proposal && existing.proposal.updatedAt !== existing.proposal.createdAt));
+}
 
 const updater = ({ request }: GenerationSession) => (change: Parameters<typeof updateGenerationSession>[3]) =>
   updateGenerationSession(request.scope.tabId, request.scope.profileId, request.requestId, change);
@@ -133,13 +149,8 @@ async function fillQuestion(session: GenerationSession, batch: GenerationRequest
   if (validated.status === 'needs_information') return;
   if (!proposed) return;
   const draftKey = answerDraftPrefix + tabId + '.' + profile.id;
-  const draftScope = JSON.stringify([request.scope.applicationId, profile.id]);
   return navigator.locks.request(draftKey, async (): Promise<GenerationError | undefined> => {
-    const stored = (await browser.storage.session.get(draftKey))[draftKey] as
-      { scope?: string; drafts?: Record<string, { override: AnswerOverride }> } | undefined;
-    const existing = stored?.scope === draftScope ? stored.drafts?.[field.id]?.override : undefined;
-    if (existing?.source === 'override' || existing?.skip || existing?.savedAnswerId || existing?.review === 'rejected' ||
-      existing?.proposal && existing.proposal.updatedAt !== existing.proposal.createdAt) {
+    if (protectsAnswer((await applicationDrafts(request))?.[field.id]?.override)) {
       return { code: 'stale-scope', questionId: question.id, message: 'A manual answer or field choice was kept.' };
     }
     const plan = buildAutofillPlan({ ...inputs, overrides: { [field.id]: proposed }, automaticTextarea: field.id });
@@ -150,22 +161,23 @@ async function fillQuestion(session: GenerationSession, batch: GenerationRequest
       message: entry?.warnings[0] ?? 'The validated answer could not be added to the current fill plan.' };
     const settings = await readExecutionSettings();
     signal.throwIfAborted();
-    if (!await update((active) => active.status === 'generating' ?
-      { ...active, processing: { ids: [question.id], stage: 'filling' } } : undefined)) return;
+    if (!await update((active) => active.status === 'generating' && (active.fillAttempts?.[question.id] ?? 0) < maxFillAttempts ?
+      { ...active, processing: { ids: [question.id], stage: 'filling' },
+        fillAttempts: { ...active.fillAttempts, [question.id]: (active.fillAttempts?.[question.id] ?? 0) + 1 } } : undefined)) {
+      return { code: 'execution-failed', questionId: question.id, message: 'The textarea write exhausted its retry budget.' };
+    }
     const scope = { sessionId: request.requestId, planId: plan.id, pageId, scanId: scan.id, origin };
     traceAutofill('AI_TEXTAREA_FILL_STARTED', { requestId: request.requestId, tabId, fieldIds: [field.id] });
     const result = await execution.engine.start({ scope, tabId, windowId, profileId: profile.id, profileUpdatedAt: profile.updatedAt,
-      deferred: [] }, [operation], settings);
+      deferred: [] }, [operation], { ...settings, retries: 0, rescan: true });
     await execution.flushed();
-    if (result?.results.some((row) => row.fieldId === field.id && verifiedAnswer(row))) {
-      const checked = await routeScan({ type: 'applypilot/scanner-request', action: 'latest', tabId, windowId,
-        requestId: crypto.randomUUID() }, 'scanned-tab');
-      const revision = checked.state?.pageId === pageId ? checked.state.latest?.fields.find(({ id }) => id === field.id)?.valueRevision : undefined;
-      if (revision) await update((active) => ({ ...active, filledValueRevisions: { ...active.filledValueRevisions, [field.id]: revision } }));
+    const last = result?.results.findLast((row) => row.fieldId === field.id);
+    if (last?.valueRevision && verifiedAnswer(last)) {
+      await update((active) => ({ ...active, filledValueRevisions: { ...active.filledValueRevisions, [field.id]: last.valueRevision! } }));
       traceAutofill('AI_TEXTAREA_VERIFIED', { requestId: request.requestId, tabId, fieldIds: [field.id], count: 1 });
       return;
     }
-    const reason = result?.results.find(({ fieldId }) => fieldId === field.id)?.status ?? result?.issue;
+    const reason = last?.status ?? result?.issue;
     return { code: 'execution-failed', questionId: question.id,
       message: 'The textarea write could not be verified' + (reason ? ' (' + reason + ').' : '.') };
   }).catch((error: unknown): GenerationError => {
@@ -176,7 +188,7 @@ async function fillQuestion(session: GenerationSession, batch: GenerationRequest
 }
 
 async function resume(candidate: GenerationSession) {
-  const { request } = candidate;
+  let { request } = candidate;
   if (request.pipelineRevision !== ollamaPipelineRevision) return cancelPreviousPipeline(candidate);
   const { tabId } = request.scope;
   if (jobs.has(request.requestId)) return;
@@ -187,6 +199,8 @@ async function resume(candidate: GenerationSession) {
   try {
     const session = await readGenerationSession(tabId, request.scope.profileId);
     if (!session || session.request.requestId !== request.requestId || session.status !== 'generating') return;
+    request = session.request;
+    let extra = session.reconciliationRequest;
     const completed = new Set(session.completedQuestions);
     traceAutofill('AI_GENERATION_STARTED', { tabId, requestId: request.requestId, count: request.questions.length - completed.size });
     // The restart checkpoint is the question. Preserve any DOM write already verified and journaled.
@@ -203,7 +217,31 @@ async function resume(candidate: GenerationSession) {
     const job = jobs.get(request.requestId);
     if (job) job.stop = execution.engine.stop;
     let application: CurrentApplication | undefined;
-    for (const question of request.questions) {
+    let work = request.questions;
+    for (let index = 0; ; index++) {
+      if (index === work.length) {
+        if (session.reconciliationPass || extra || request.regenerate?.length) break;
+        const { current, plan } = await contextFor(session, signal);
+        application = { ...current, plan: buildAutofillPlan(plan) };
+        const drafts = await applicationDrafts(request);
+        const known = new Set(request.questions.map(({ id }) => id));
+        const ids = autofillGenerationQuestions(application, request.preferences.textareaMode).filter(({ id, fieldId }) =>
+          !known.has(id) && !protectsAnswer(drafts?.[fieldId]?.override)).slice(0, maxFields - known.size).map(({ id }) => id);
+        const checkpoint = await readGenerationSession(tabId, request.scope.profileId);
+        if (checkpoint?.request.requestId !== request.requestId || checkpoint.status !== 'generating') return;
+        const retry = new Set(checkpoint.issues.filter(({ kind }) => kind === 'scan-unavailable').map(({ questionId }) => questionId));
+        const recoverable = request.questions.filter(({ id }) => retry.has(id));
+        for (const { id } of recoverable) completed.delete(id);
+        extra = ids.length ? prepareGeneration(application, ids, request.preferences) ?? undefined : undefined;
+        if (extra) request = { ...request, questions: [...request.questions, ...extra.questions] };
+        work = [...request.questions, ...recoverable];
+        if (!await update((active) => active.status === 'generating' ?
+          { ...active, request, reconciliationRequest: extra, reconciliationPass: true, completedQuestions: [...completed],
+            issues: active.issues.filter(({ questionId }) => !retry.has(questionId)) } : undefined)) return;
+        session.reconciliationPass = true;
+        if (index === work.length) break;
+      }
+      const question = work[index]!;
       const { id, revision, fieldId } = question;
       if (completed.has(id)) continue;
       signal.throwIfAborted();
@@ -221,16 +259,20 @@ async function resume(candidate: GenerationSession) {
         application = { ...current, plan: buildAutofillPlan(plan) };
       } catch (error) {
         if (!(error instanceof ScanUnavailable)) throw error;
-        await settle([{ questionId: id, code: 'execution-failed', message: error.message }]);
+        await settle([{ questionId: id, code: 'execution-failed', kind: 'scan-unavailable', message: error.message }]);
         continue;
       }
       const context = application;
       const answer = session.answers.find(({ questionId }) => questionId === id);
-      if (answer?.status === 'needs_information' || answer && session.execution?.results.some((row) => row.fieldId === fieldId && verifiedAnswer(row))) {
+      if (answer?.status === 'needs_information' || answer && session.execution?.results.some((row) =>
+        row.fieldId === fieldId && row.valueRevision && verifiedAnswer(row))) {
         await settle([]);
         continue;
       }
-      if (!autofillGenerationQuestions(context, 'ALL_TEXTAREAS', true, undefined, false, request.applicant.additionalFacts)
+      const source = extra?.questions.some((item) => item.id === id) ? extra : request;
+      if (protectsAnswer((await applicationDrafts(request))?.[fieldId]?.override) ||
+        !autofillGenerationQuestions(context, source.regenerate?.includes(id) ? 'ALL_TEXTAREAS' : request.preferences.textareaMode,
+          true, undefined, false, source.applicant.additionalFacts)
         .some((eligible) => eligible.id === id && eligible.revision === revision)) {
         await settle([{ questionId: id, code: 'stale-scope', message: 'The field changed before generation. Its current value was kept.' }]);
         continue;
@@ -242,14 +284,23 @@ async function resume(candidate: GenerationSession) {
       const writeIssues: GenerationError[] = [];
       const apply = async (answer: unknown, batch: GenerationRequest) => {
         try {
-          const issue = await fillQuestion(session, batch, answer, execution, signal);
+          if (!answer || typeof answer !== 'object') return;
+          const checked = validateGeneratedAnswer(answer as Record<string, unknown>, batch, question);
+          if (!checked.ok) {
+            writeIssues.push(checked.error);
+            return;
+          }
+          if (!await update((active) => active.status === 'generating' ? { ...active,
+            answers: [...active.answers.filter(({ questionId }) => questionId !== id), checked.value] } : undefined)) return;
+          if (checked.value.status === 'needs_information') return;
+          const issue = await fillQuestion(session, batch, checked.value, execution, signal);
           if (issue) writeIssues.push({ ...issue, questionId: issue.questionId ?? id });
         } catch (error) {
           if (!(error instanceof ScanUnavailable)) throw error;
           writeIssues.push({ questionId: id, code: 'execution-failed', message: error.message });
         }
       };
-      const batch = { ...request, questions: [question] };
+      const batch = { ...source, questions: [question] };
       if (answer) {
         await apply(answer, batch);
         await settle(writeIssues);
@@ -303,18 +354,68 @@ async function resume(candidate: GenerationSession) {
       });
       await settle([...issues, ...writeIssues]);
     }
+    // The journal records what happened during the write. The scanned value revision
+    // establishes whether that exact value is still present at completion.
+    const stored = await readGenerationSession(tabId, request.scope.profileId);
+    if (stored?.request.requestId !== request.requestId || stored.status !== 'generating') return;
+    let finalContext = await contextFor(session, signal);
+    const recoveryIssues = new Map<string, GenerationError>();
+    for (const answer of stored.answers) {
+      if (answer.status === 'needs_information') continue;
+      const question = request.questions.find(({ id }) => id === answer.questionId);
+      const field = finalContext.current.scan.fields.find(({ id }) => id === question?.fieldId);
+      if (!question || field?.hasValue !== false || questionRevision(field) !== question.revision ||
+        (stored.fillAttempts?.[question.id] ?? 0) >= maxFillAttempts ||
+        stored.issues.some(({ code, questionId }) => code === 'stale-scope' && questionId === question.id)) continue;
+      const source = extra?.questions.some(({ id }) => id === question.id) ? extra : request;
+      const failure = await fillQuestion(session, { ...source, questions: [question] }, answer, execution, signal);
+      if (failure) recoveryIssues.set(question.id, failure);
+    }
+    if (stored.answers.some(({ status }) => status !== 'needs_information')) finalContext = await contextFor(session, signal);
+    application = { ...finalContext.current, plan: buildAutofillPlan(finalContext.plan) };
+    const finalScan = application.scan;
+    const known = new Set(request.questions.map(({ id }) => id));
+    const drafts = await applicationDrafts(request);
+    const late = request.regenerate?.length ? [] : autofillGenerationQuestions(application, request.preferences.textareaMode)
+      .filter(({ id, fieldId }) => !known.has(id) && !protectsAnswer(drafts?.[fieldId]?.override));
     await update((active) => {
       if (active.status !== 'generating') return;
-      const allIssues = active.issues;
-      const verified = active.execution?.results.filter(verifiedAnswer).length ?? 0;
-      const complete = verified === request.questions.length && !allIssues.length && !active.profileFillFailed &&
+      const verifiedIds = new Set<string>();
+      const allIssues = [...active.issues];
+      const revisions = { ...active.filledValueRevisions };
+      for (const question of request.questions) {
+        const { id, fieldId, revision } = question;
+        const answer = active.answers.find(({ questionId }) => questionId === id);
+        const result = active.execution?.results.findLast((row) => row.fieldId === fieldId);
+        const field = finalScan.fields.find(({ id }) => id === fieldId);
+        if (field?.hasValue && !field.invalid && !field.adapter?.invalid && questionRevision(field) === revision &&
+          result?.valueRevision && result.valueRevision === field.valueRevision && verifiedAnswer(result)) {
+          revisions[fieldId] = result.valueRevision;
+          verifiedIds.add(id);
+        } else {
+          delete revisions[fieldId];
+          if (answer && answer.status !== 'needs_information' && !allIssues.some(({ questionId, code }) =>
+            questionId === id && code === 'stale-scope')) {
+            allIssues.push(recoveryIssues.get(id) ?? { questionId: id, code: 'execution-failed',
+              message: field?.hasValue ? 'The field now contains a different or invalid value. Its current value was kept.' :
+                field ? 'The validated answer could not be verified in the current textarea.' : 'The textarea is no longer present on the application.' });
+          }
+        }
+      }
+      const verified = verifiedIds.size;
+      const issues = allIssues.filter(({ code, questionId }) => code !== 'execution-failed' || !questionId || !verifiedIds.has(questionId));
+      for (const { id } of late) issues.push({ questionId: id, code: 'stale-scope',
+        message: 'The question appeared after the additional scan. Run Autofill again to answer it.' });
+      const complete = verified === request.questions.length && !issues.length && !active.profileFillFailed &&
         active.answers.every(({ status }) => status === 'ready');
-      const failureStage = allIssues.some(({ code }) => code === 'execution-failed') ? 'execution' :
-        allIssues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response') ? 'generation' : 'validation';
-      return { ...active, questionsProcessed: request.questions.length, processing: undefined, issues: allIssues,
-        status: complete ? 'completed' : verified ? 'review-required' : allIssues.length ? 'failed' : 'needs-information',
-        failureStage: allIssues.length ? failureStage : undefined,
-        error: !verified && allIssues.length ? allIssues[0]?.message : undefined };
+      const failureStage = issues.some(({ code }) => code === 'execution-failed') ? 'execution' :
+        issues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response') ? 'generation' : 'validation';
+      return { ...active, questionsProcessed: request.questions.length, processing: undefined, issues,
+        reconciledScanId: finalScan.id, filledValueRevisions: revisions,
+        lateQuestionRevisions: Object.fromEntries(late.map(({ id, revision }) => [id, revision])),
+        status: complete ? 'completed' : verified ? 'review-required' : issues.length ? 'failed' : 'needs-information',
+        failureStage: issues.length ? failureStage : undefined,
+        error: !verified && issues.length ? issues[0]?.message : undefined };
     });
     const listing = session.pageUrl && application && trackedJob(application.scan, session.pageUrl, true);
     if (listing) {
@@ -322,8 +423,8 @@ async function resume(candidate: GenerationSession) {
       if (final?.request.requestId === request.requestId) {
         const generated = final.answers.filter(({ status }) => status !== 'needs_information').length;
         const completeIds = new Set(final.answers.filter(({ status }) => status === 'ready').map(({ questionId }) => questionId));
-        const unresolved = request.questions.length - (final.execution?.results.filter((result) =>
-          verifiedAnswer(result) && completeIds.has(result.fieldId)).length ?? 0);
+        const unresolved = request.questions.filter(({ id, fieldId }) =>
+          !completeIds.has(id) || !final.filledValueRevisions?.[fieldId]).length;
         const track = preparationTracker(listing, request.scope.profileId);
         if (final.execution && application?.plan) {
           recordExecution(track, { ...final.execution, status: final.status === 'completed' ? 'COMPLETED' : 'COMPLETED_WITH_ERRORS' },
@@ -339,6 +440,10 @@ async function resume(candidate: GenerationSession) {
     await update((active) => ['generating', 'response-ready', 'applying'].includes(active.status) ? { ...active,
       status: signal.aborted ? 'cancelled' : 'failed', pendingResponse: undefined,
       processing: undefined, failureStage: signal.aborted ? undefined : 'preflight',
+      issues: signal.aborted ? active.issues : [...active.issues, ...active.request.questions
+        .filter(({ id }) => !active.completedQuestions?.includes(id))
+        .map(({ id }) => ({ questionId: id, code: 'stale-scope' as const,
+          message: error instanceof Error ? error.message : 'The application could not be rechecked.' }))],
       error: signal.aborted ? undefined : error instanceof Error ? error.message : 'Local AI generation failed.' } : undefined);
   } finally { jobs.delete(request.requestId); }
 }

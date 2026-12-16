@@ -32,18 +32,28 @@ export function readableQuestion(field: ScannedField) {
   return /\?|^(?:describe|explain|tell|share|give|provide|list|walk)\b/i.test(request) ? request : null;
 }
 
-export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
+export function textareaExclusion(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
   const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
-  return (field.type === 'textarea' || field.type === 'editable' && field.multiline === true) && !field.dropdown &&
-    field.visible && field.interactable && !field.disabled && !field.readOnly &&
-    // A required field may already show a missing-value error. Execution checks validity after the write.
-    field.hasValue === false && (!field.invalid || field.required) && !field.adapter?.invalid &&
-    Boolean(readableQuestion(field)) && !manualOnly(field) && !questionBlocksAI(field) &&
-    !entry?.original.sensitive && !entry?.classification.sensitive &&
-    entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&
-    !protectedQuestion(text) && !referenceContext.test(text) &&
-    !/\b(salary|compensation|email address|phone number|(?:street|mailing) address|postal code|first name|last name|full name|permission|signature|disclose|(?:verify|confirm) (?:your )?identity|(?:i|you) (?:agree|declare|attest))\b/.test(text) &&
-    field.labelSource !== 'unknown' && field.labelSource !== 'attribute' && Boolean(questionText(field));
+  if (!isMultiline(field) || !['textarea', 'editable'].includes(field.type) || field.dropdown) return 'Unsupported control';
+  if (!field.visible) return 'Hidden field';
+  if (field.disabled) return 'Disabled field';
+  if (field.readOnly) return 'Read-only field';
+  if (!field.interactable) return 'Field is unavailable';
+  if (field.hasValue !== false) return field.hasValue ? 'Existing answer' : 'Value could not be checked';
+  // A required field can already show a missing-value error.
+  if (field.invalid && !field.required || field.adapter?.invalid) return 'Field needs website validation';
+  if (questionBlocksAI(field)) return 'Employer restricts AI assistance';
+  if (manualOnly(field) || entry?.original.sensitive || entry?.classification.sensitive ||
+    entry?.original.category === 'Personal' || entry?.classification.category === 'Personal' ||
+    protectedQuestion(text) || referenceContext.test(text) ||
+    /\b(salary|compensation|email address|phone number|(?:street|mailing) address|postal code|first name|last name|full name|permission|signature|disclose|(?:verify|confirm) (?:your )?identity|(?:i|you) (?:agree|declare|attest))\b/.test(text)) return 'Requires a manual answer';
+  if (!readableQuestion(field) || field.labelSource === 'unknown' || field.labelSource === 'attribute' || !questionText(field)) {
+    return 'Employer question wording is unavailable or incomplete';
+  }
+}
+
+export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
+  return textareaExclusion(field, entry) === undefined;
 }
 
 export function questionRevision(field: ScannedField) {

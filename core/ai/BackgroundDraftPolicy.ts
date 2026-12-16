@@ -211,7 +211,8 @@ export function incidentAccounts(sources: readonly string[]) {
 }
 
 export function isDocumentedExperience(question: string, source: string) {
-  if (asksForIncidentReview(question) || asksForSelfService(question) || asksForGuardrails(question)) {
+  if (asksForIncidentReview(question) || asksForSelfService(question) || asksForGuardrails(question) ||
+    (researchFindingQuestion(question) || systemQuestionComponents(question).length > 0) && missingExperienceDetails(question, source, [source]).length === 0) {
     return hasRelevantExperience(question, source);
   }
   if (/\b\d{1,2}[+]?\s+years?\b/i.test(question) && /\bexperience\b/i.test(question) &&
@@ -256,6 +257,9 @@ export function hasRelevantExperience(question: string, answer: string) {
     return /\b(?:automat\w*|self[- ]service|reusable modules?|provision\w*|infrastructure as code|deployment pipelines?)\b/i.test(answer) &&
       hasSpecificDetail(question, answer);
   }
+  if (researchFindingQuestion(question)) return finding.test(answer);
+  const machineLearning = /\b(?:machine learning|ml|model training|trained|fine[- ]tun\w*|inference|classification model|predictive analytics|behavioral segmentation)\b/i;
+  if (asksForImplementationOutcome(question) && /\b(?:machine learning|ml)\b/i.test(question) && !machineLearning.test(answer)) return false;
   return !/^(?:describe|walk us through|tell us about|share (?:an|a) example|give (?:us )?(?:an|a) example)\b/.test(normalizeText(question)) ||
     hasSpecificDetail(question, answer);
 }
@@ -296,6 +300,16 @@ function systemQuestionComponents(question: string) {
   const change = /\b(?:switch\w*|chang\w*|migrat\w*|replac\w*|upgrad\w*|transitio\w*|swapp?\w*)\b/i;
   const evaluation = /\b(?:measur\w*|evaluat\w*|test\w*|scor\w*|assess\w*|verif\w*|benchmark\w*|compar\w*)\b/i;
   const criteria = /\b(?:readiness|criteria|acceptance|pass(?:ed|ing)?|thresholds?|release gates?|baselines?)\b/i;
+  const llm = /\b(?:llms?|large language models?)\b/i;
+  const production = /\b(?:production|deploy\w*|launch\w*|shipp\w*|live (?:service|system))\b/i;
+  if (llm.test(question) && production.test(question) && /\b(?:expect\w*|actual behavior|gaps?)\b/i.test(question)) return [
+    { prompt: 'Describe the documented LLM system and what was deployed.', matches: (text: string) => llm.test(text) && production.test(text) },
+    { prompt: 'Explain the expected behavior and what worked.', matches: (text: string) => /\b(?:expect\w*|intended|as designed|met (?:the |our )?(?:goal|target|criteria))\b/i.test(text) },
+    { prompt: 'Describe the observed gap between expected and actual behavior.', matches: (text: string) =>
+      /\b(?:gaps?|shortfalls?|unexpected\w*|fail\w*|inconsisten\w*|fell short|missed|instead|worse|regress\w*|however)\b/i.test(text) },
+    ...(evaluation.test(question) ? [{ prompt: 'Explain how you measured the difference.', matches: (text: string) =>
+      evaluation.test(text) && /\b(?:cases?|queries|samples?|rates?|latenc\w*|accuracy|scores?|sets?|baseline|traces?|logs?|rubric)\b/i.test(text) }] : []),
+  ];
   if (model.test(question) && change.test(question) && /\b(?:production|regressions?|readiness|migrat\w*)\b/i.test(question)) return [
     { prompt: 'Describe the documented model change and its production context.', matches: (text: string) => model.test(text) && change.test(text) },
     ...(/\b(?:readiness|criteria|decid\w*|ready)\b/i.test(question) ? [
@@ -333,15 +347,20 @@ export function requiredAnswerComponents(question: string) {
 }
 
 function requestedTechnologies(question: string) {
-  const requested = new Set([...question.replace(/\bTS\b/g, 'TypeScript').toLowerCase().matchAll(technology)]
-    .map(([name]) => name === 'golang' ? 'go' : name));
+  const requested = new Set(technologyNames(question));
   if (/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/.test(question)) requested.add('go');
   return [...requested];
 }
 
+function technologyNames(text: string) {
+  return [...text.replace(/\bTS\b/g, 'TypeScript').toLowerCase()
+    .replace(/\bamazon web services\b/g, 'aws').replace(/\bpostgres\b/g, 'postgresql').matchAll(technology)]
+    .map(([name]) => name === 'golang' ? 'go' : name);
+}
+
 const namesTechnology = (value: string, name: string) => name === 'go' ?
   /\bGolang\b/i.test(value) || /\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/.test(value) :
-  [...value.replace(/\bTS\b/g, 'TypeScript').toLowerCase().matchAll(technology)].some(([term]) => term === name);
+  technologyNames(value).includes(name);
 
 export function relatesToRequestedExperience(question: string, answer: string) {
   const requested = requestedTechnologies(question);

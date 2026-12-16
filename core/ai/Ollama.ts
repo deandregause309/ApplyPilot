@@ -182,6 +182,7 @@ export function ollamaChatRequest(request: GenerationRequest, correction?: strin
       strategy === 'motivation' ? 'Write a prospective expression of interest in the advertised work. Open with “I am interested in” and reuse the wording of a concrete responsibility from the posting when available. Put documented experience in separate sentences with source IDs. Avoid invented motivations, preferences, company facts and past achievements.' :
       strategy === 'approach' ? 'Describe a proposed approach in sentences beginning with “I would”. Keep any documented past work in separate sentences with source IDs.' :
       'Write a natural first-person answer in American English. Match its length to the supported components and field constraints. Relate the situation, actions and documented outcomes where relevant. Use the job description only to select relevant experience. Preserve documented employers, implementations, technologies and outcomes. Cite the applicant evidence for each claim.',
+    'When evidence and field limits allow, aim for 1–3 concise sentences for factual questions, 60–120 words for motivation, 80–150 words for technical experience, and 100–200 words for complex examples. Shorten to fit what the sources actually support.',
     ...(question.answerablePrompt ? ['The employer prompt is cut off. Respond only to answerablePrompt. Never infer the missing wording.'] : []),
     ...(!general && !strategy ? [
       'Cite all supporting source IDs in evidence. Use ready when the prose answers the essential parts and leave missingInformation empty. Describe documented qualitative outcomes when no metric is recorded. Omit optional details. Use partial_evidence only when an essential part is unanswered, and name the exact gap. Use needs_information with an empty answer and evidence only if no relevant work is documented.',
@@ -230,6 +231,7 @@ export interface OllamaRequestEvidence {
   completeResume: boolean;
   resumeCharacters: number;
   jobDescriptionIncluded: boolean;
+  jobContextCharacters?: number;
   contextLimited: boolean;
   contextTokens: number;
   promptTokens?: number;
@@ -272,7 +274,10 @@ export const ollama = {
       diagnostics = { resumeIncluded: Boolean(resume.length), completeResume: Boolean(resume.length) && !contextLimited,
         resumeCharacters: resume.map(({ text }) => text).join('\n\n').length,
         resumePassages: resume.length, sourceIds: resume.map(({ id }) => id),
-        jobDescriptionIncluded: Boolean(payload.job?.description), contextLimited, contextTokens: body.options.num_ctx,
+        jobDescriptionIncluded: Boolean(payload.job?.description || payload.job?.responsibilities ||
+          payload.job?.requiredQualifications || payload.job?.preferredQualifications || payload.job?.companyDescription),
+        jobContextCharacters: Object.values(payload.job ?? {}).filter((value): value is string => typeof value === 'string').join('\n').length,
+        contextLimited, contextTokens: body.options.num_ctx,
         messages: body.messages, resumeContext: resume, jobContext: payload.job };
       onDispatch?.();
       const response = await requestJson(configuration, '/api/chat', signal, body, () => {
@@ -486,6 +491,7 @@ export async function generateOllamaBatches(request: GenerationRequest, signal: 
     let recovered: Extract<GeneratedAnswer, { status: 'partial_evidence' }> | undefined;
     let completenessCorrection: string | undefined;
     let resolved: GeneratedAnswer | Record<string, unknown> | undefined;
+    let missingAfterFirst: Extract<GeneratedAnswer, { status: 'needs_information' }> | undefined;
     let reference: ReturnType<typeof verifiedCorrectionSource>;
     let attempt = 1;
     const maxAttempts = options.attempts ?? maxOllamaAttempts;
@@ -532,6 +538,12 @@ export async function generateOllamaBatches(request: GenerationRequest, signal: 
           previousDraft = typeof row.answer === 'string' ? row.answer.slice(0, answerLimit) : undefined;
           continue;
         }
+        if (attempt === 1 && accepted?.status === 'needs_information' &&
+          firstBatch !== batch && (initialPassages?.length ?? 0) < (batch.applicant.resumeEvidence?.[id]?.length ?? 0)) {
+          missingAfterFirst = accepted;
+          completenessCorrection = 'Recheck the additional resume passages. Use relevant documented work to answer the question and list any details still missing.';
+          continue;
+        }
         if (attempt === 1 && accepted?.status === 'partial_evidence') {
           completenessCorrection = completenessFeedback(batch, accepted);
           if (completenessCorrection) {
@@ -571,7 +583,7 @@ export async function generateOllamaBatches(request: GenerationRequest, signal: 
     }
     // The original source can cover a part that both Ollama drafts missed. Use it
     // only after it has passed the same factual and completeness checks.
-    const supported = resolved ?? recovered;
+    const supported = resolved ?? recovered ?? missingAfterFirst;
     const completeReference = reference?.status === 'ready' && (asksForTechnologyExperience(question.originalQuestion) ||
       Array.from(draftSentences.segment(reference.answer)).length > 1);
     const final = completeReference && supported?.status !== 'ready' ? reference :

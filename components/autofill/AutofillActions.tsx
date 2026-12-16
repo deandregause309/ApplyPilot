@@ -12,7 +12,8 @@ const sessionLabels = {
 export interface ScanActionButton { run: () => void; disabled: boolean; busy: boolean; scanned: boolean }
 
 export function AutofillActions({ session, count = 0, remaining = 0, aiPending = false, generationBusy = false, priorUndo = false, undoBusy = false, phase = 'IDLE',
-  blocked, fill, stop, undo, retry, recovery, scan, disabledReason, generationProgress, fillingTextarea }: {
+  blocked, fill, stop, undo, retry, recovery, scan, disabledReason, generationProgress, fillingTextarea,
+  questionsProcessed = 0, questionCount = 0 }: {
   session: ExecutionSession | null; count?: number; remaining?: number; blocked: boolean;
   aiPending?: boolean;
   generationBusy?: boolean;
@@ -25,6 +26,8 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
   disabledReason?: string;
   generationProgress?: string;
   fillingTextarea?: boolean;
+  questionsProcessed?: number;
+  questionCount?: number;
 }) {
   const running = busySession(session);
   const restoredIds = new Set(session?.restorations.map(({ id }) => id));
@@ -36,7 +39,7 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
   const stopping = session?.status === 'CANCELLING' || session?.status === 'UNDOING' || session?.status === 'CANCELLED';
   const actionable = !blocked && (count > 0 || aiPending);
   return <footer aria-label="Autofill actions" className="sticky bottom-0 z-10 -mx-3 mt-3 border-t border-slate-200 bg-white px-3 py-2.5 shadow-[0_-6px_20px_-12px_#64748b] min-[480px]:-mx-4 min-[480px]:px-4">
-    {(session || phase !== 'IDLE' || scan?.scanned) && <div className="mb-2 space-y-1 text-xs text-slate-700">
+    {(session || phase !== 'IDLE' || scan?.scanned || disabledReason) && <div className="mb-2 space-y-1 text-xs text-slate-700">
       <p id="execution-report" role="status" data-autofill-phase={phase} data-execution-status={session?.status}
         className="font-semibold text-slate-900">
         {(!stopping && (generationProgress ? `${fillingTextarea ? 'Filling textarea' : 'Generating answer'} ${generationProgress}…` : workflowLabels[phase])) ||
@@ -51,7 +54,8 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
           <p>Undo clears selections added by ApplyPilot. If a file already uploaded, remove it on the website.</p>}
         {session.issue && <p role="alert" className="text-rose-800">{issueText[session.issue]}</p>}
       </>}
-      {generationBusy && !running && <progress className="block h-1.5 w-full accent-sky-800" aria-label="Local AI generation progress" />}
+      {generationBusy && !running && <progress className="block h-1.5 w-full accent-sky-800" aria-label="Local AI generation progress"
+        value={questionCount ? questionsProcessed : undefined} max={questionCount || undefined} />}
       {disabledReason && !running && !generationBusy && !recovery && <p>{disabledReason}</p>}
     </div>}
     <div className="flex flex-wrap gap-2">

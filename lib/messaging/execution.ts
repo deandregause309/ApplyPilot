@@ -165,6 +165,7 @@ export function isExecutionReply(value: unknown): value is ExecutionReply {
     (result.handler === null || handlerIds.some((handler) => handler === result.handler)) && uuid(result.sessionId) &&
     real(result.startedAt) && real(result.completedAt) && real(result.durationMs) &&
     int(result.attempts, 0, 3) && real(result.verificationMs) &&
+    (result.valueRevision === undefined || uuid(result.valueRevision)) &&
     ['verified', 'rejected', 'unavailable'].some((item) => item === result.verification) &&
     ['valid', 'invalid', 'unavailable'].some((item) => item === result.validation) &&
     (result.error === null || executionStatuses.some((status) => status === result.error)) &&

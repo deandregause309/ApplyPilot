@@ -1,3 +1,4 @@
+export const multilineControl = 'textarea,[aria-multiline="true"][role="textbox"],[contenteditable="plaintext-only"]:not([aria-multiline="false"])';
 export const rootOf = (element: Element) => element.getRootNode() as Document | ShadowRoot;
 export const parentOf = (element: Element): Element | null => element.parentElement ??
   (element.getRootNode() as ShadowRoot).host ?? element.ownerDocument.defaultView?.frameElement ?? null;

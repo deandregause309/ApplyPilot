@@ -1,5 +1,5 @@
 import type { FieldOption, ScannedField, Visibility } from '../../models/field';
-import { attr, authoredText, editableText, references } from './DOM';
+import { attr, authoredText, editableText, multilineControl, references } from './DOM';
 import type { DetectedField, FieldCandidate } from './FieldDetector';
 import type { LogicalField } from './FieldGroupDetector';
 import { containerLabel, createLabelExtractor } from './LabelExtractor';
@@ -28,7 +28,7 @@ function valuePresence(field: DetectedField, selected: boolean): boolean | null 
   if (field.type === 'radio' || field.type === 'checkbox') return selected || selection(element);
   if (element.matches('input,textarea')) return (element as HTMLInputElement | HTMLTextAreaElement).value.length > 0;
   if (element.localName === 'select' || field.type === 'listbox') return selected;
-  if (field.type === 'editable' && element.matches('[role="textbox"][aria-multiline="true"]')) {
+  if (field.type === 'editable' && element.matches(multilineControl)) {
     return Boolean(editableText(element));
   }
   if (field.type === 'editable' || element.hasAttribute('contenteditable')) return element.firstChild ? null : false;
@@ -155,7 +155,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
       const value = attr(control, name);
       if (value) constraints[name] = value;
     }
-    const multiline = type === 'textarea' || type === 'editable' && element.getAttribute('aria-multiline') === 'true';
+    const multiline = ['textarea', 'editable', 'unsupported'].includes(type) && element.matches(multilineControl);
     if (multiline) Object.assign(constraints, multilineConstraints(control, mainLabel));
     const upload = type === 'file' ? uploadStatus(control, target) : null;
     const hasValue = dropdown?.selected.length ? true : options.length ? hasSelectedValue : upload === 'confirmed' || upload === 'attached' ?
@@ -164,7 +164,7 @@ export function createMetadataExtractor({ vision, idFor, getLocators, byElement 
     const invalid = element.getAttribute('aria-invalid') === 'true' || control.getAttribute('aria-invalid') === 'true' ||
       hasValue === true && !isDisabled && (
         'validity' in control && (control as HTMLInputElement).validity?.valid === false ||
-        multiline && Boolean(validateFreeText(type === 'textarea' ? (control as HTMLTextAreaElement).value : editableText(control), constraints)) ||
+        multiline && type !== 'unsupported' && Boolean(validateFreeText(type === 'textarea' ? (control as HTMLTextAreaElement).value : editableText(control), constraints)) ||
         linkSemantic && control.matches('input,textarea') &&
           Boolean(professionalUrlWarning((control as HTMLInputElement).value.trim(), linkSemantic, control.ownerDocument.URL))
       );

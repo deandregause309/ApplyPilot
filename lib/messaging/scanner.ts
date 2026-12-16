@@ -94,7 +94,8 @@ export function isScanState(value: unknown): value is ScanState {
       typeof field.tagName === 'string' && typeof field.visible === 'boolean' &&
       (field.section === null || typeof field.section === 'string') &&
       (field.confidence === 1 || field.confidence === 0.75 || field.confidence === 0.5) &&
-      (field.multiline === undefined || (field.multiline === true && (field.type === 'textarea' || field.type === 'editable'))) &&
+      (field.multiline === undefined || field.multiline === true &&
+        (field.type === 'textarea' || field.type === 'editable' || field.type === 'unsupported')) &&
       (field.file === undefined || field.type === 'file' && object(field.file) && typeof field.file.native === 'boolean' &&
         typeof field.file.multiple === 'boolean' && (field.file.maxBytes === undefined ||
           typeof field.file.maxBytes === 'number' && Number.isSafeInteger(field.file.maxBytes) && field.file.maxBytes > 0)) &&

@@ -3,6 +3,8 @@ import { checkPageConnection } from '../../lib/messaging/page-connection';
 import { isPageConnectionRequest, isPageConnectionResponse, isPagePing } from '../../lib/messaging/protocol';
 import { executionProtocolVersion, isSecureApplicationOrigin } from '../../lib/messaging/execution';
 import { routeScan } from '../../lib/messaging/scan-routing';
+import { isScanState } from '../../lib/messaging/scanner';
+import { scanSchemaVersion } from '../../models/scanner';
 
 const scannerBrowser = vi.hoisted(() => ({
   tabs: { query: vi.fn(), sendMessage: vi.fn() },
@@ -46,6 +48,16 @@ describe('scan routing', () => {
 });
 
 describe('message protocol', () => {
+  it('accepts a scan that reports a detected but unsupported multiline editor', () => {
+    const id = crypto.randomUUID();
+    expect(isScanState({ pageId: crypto.randomUUID(), auto: true, latest: {
+      id, schemaVersion: scanSchemaVersion, scannedAt: new Date().toISOString(), durationMs: 1,
+      application: {}, platform: {}, counts: {}, frames: [], warnings: [], sections: [],
+      fields: [{ id: crypto.randomUUID(), scanId: id, tagName: 'div', type: 'unsupported', multiline: true,
+        visible: true, section: null, confidence: 1, locators: [], options: [], warnings: [], constraints: {} }],
+    } })).toBe(true);
+  });
+
   it('permits execution on HTTPS and explicit loopback origins only', () => {
     expect(isSecureApplicationOrigin('https://jobs.example.test')).toBe(true);
     expect(isSecureApplicationOrigin('http://127.0.0.1:3000')).toBe(true);
