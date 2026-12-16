@@ -44,6 +44,10 @@ export function validateFreeText(answer: string, constraints: ScannedField['cons
 }
 
 const categories = [
+  ['Sensitive or legal information', /\b(?:your (?:citizenship|visa status|work authorization|immigration status|salary expectations|disability|criminal history)|(?:require|need) (?:visa )?sponsorship|authorized to work)\b/],
+  ['General knowledge', /^(?:what (?:is|are)|how does|why is)\b(?!.*\b(?:you|your|applicant|candidate|employer|experience|qualification|eligibility)\b)/],
+  ['Hypothetical technical approach', /^(?:how would you (?:design|build|implement|test|debug|evaluate|analy[sz]e|deploy|approach)|suppose|imagine)\b/],
+  ['Personal preferences', /\b(?:your prefer(?:red|ences?)|do you prefer|what (?:hours|schedule|location) (?:do|would) you)\b/],
   ['Cover letter', /\bcover letter\b/],
   ['Additional information', /\b(additional (?:information|comments)|anything else|other information)\b/],
   ['Career objectives', /\b(career (?:goals?|objectives?|aspirations?)|next (?:career|role))\b/],
@@ -53,6 +57,7 @@ const categories = [
   ['Company-specific questions', /\b(what do you know about|our (?:company|mission|products?|values|customers)|this company)\b/],
   ['Leadership experience', /\b(leadership|led a team|manag(?:e|ed|ing) a team|mentor(?:ed|ing)?)\b/],
   ['Problem-solving experience', /\b(problem solv\w*|solv(?:e|ed|ing) a|overcame|debugg\w*|technical challenge)\b/],
+  ['Project implementation', /\b(?:develop(?:ed|ing)|optimi[sz]\w*|implement(?:ed|ing))\b.{0,120}\b(?:protocols?|pipelines?|workflows?|systems?|products?|applications?|services?)\b/],
   ['Professional achievements', /\b(achievement\w*|accomplishment\w*|most proud|professional impact)\b/],
   ['Behavioral questions', /\b(tell us about a time|describe a (?:time|situation)|give an example|how did you handle|conflict)\b/],
   ['Project experience', /\b(projects?|portfolio piece)\b/],

@@ -67,15 +67,21 @@ export function isGeneratedExecution(execution: ExecutionSession | undefined) {
 }
 
 export type GenerationQuestionStatus = 'READY' | 'PARTIAL_EVIDENCE' | 'NEEDS_INFORMATION' | 'SKIPPED' |
-  'GENERATION_ERROR' | 'VALIDATION_ERROR' | 'FILL_ERROR';
+  'GENERATION_ERROR' | 'VALIDATION_ERROR' | 'FILL_ERROR' | 'PENDING' | 'GENERATING' | 'VALIDATING' | 'REPAIRING' | 'FILLING' | 'FILLED';
 
 export function generationQuestionStatus(session: GenerationSession, questionId: string): GenerationQuestionStatus | undefined {
   const fieldId = session.request.questions.find(({ id }) => id === questionId)?.fieldId;
+  const stage = session.processing?.ids.includes(questionId) && session.processing.stage;
+  if (stage === 'generating') return 'GENERATING';
+  if (stage === 'validating') return 'VALIDATING';
+  if (stage === 'repairing') return 'REPAIRING';
+  if (stage === 'filling') return 'FILLING';
   const result = session.execution?.results.findLast((row) => row.fieldId === fieldId);
   const issues = session.issues.filter((issue) => issue.questionId === questionId || issue.questionId === undefined && session.status === 'failed');
   if (issues.some(({ code }) => code === 'execution-failed') ||
     result && (result.status !== 'FILLED' && result.status !== 'ALREADY_CORRECT' || result.verification !== 'verified')) return 'FILL_ERROR';
   const answer = session.answers.find((answer) => answer.questionId === questionId);
+  if (fieldId && session.filledValueRevisions?.[fieldId]) return 'FILLED';
   if (!result && answer?.status === 'ready' && session.status === 'failed' && session.failureStage === 'execution') return 'FILL_ERROR';
   if (answer) return answer.status === 'ready' ? 'READY' : answer.status === 'partial_evidence' ? 'PARTIAL_EVIDENCE' : 'NEEDS_INFORMATION';
   if (issues.some(({ code }) => code === 'stale-scope') || session.failureStage === 'preflight') return 'SKIPPED';
@@ -83,6 +89,7 @@ export function generationQuestionStatus(session: GenerationSession, questionId:
   if (issues.some(({ code }) => code === 'generation-failed' || code === 'invalid-response')) return 'GENERATION_ERROR';
   if (session.status === 'failed' && session.failureStage === 'validation') return 'VALIDATION_ERROR';
   if (issues.length || session.status === 'failed') return 'GENERATION_ERROR';
+  if (fieldId && generationPending(session)) return 'PENDING';
 }
 
 export function recordImport(session: GenerationSession, imported: ImportedGeneration): GenerationSession {

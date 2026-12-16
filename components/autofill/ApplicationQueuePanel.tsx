@@ -51,7 +51,7 @@ export function ApplicationQueuePanel({ rows, error }: ReturnType<typeof useAppl
   const queued = rows.filter(({ status }) => status === 'REGISTERED' || status === 'QUEUED').length;
   const complete = rows.filter(({ status }) => status === 'COMPLETED').length;
   const processing = rows.filter(({ status }) => ['PREPARING', 'GENERATING', 'VALIDATING', 'FILLING', 'VERIFYING'].includes(status)).length;
-  const attention = rows.length - complete - queued - processing;
+  const attention = rows.filter(({ status }) => ['FAILED', 'NEEDS_INFORMATION', 'PARTIALLY_COMPLETED', 'PAUSED'].includes(status)).length;
   function act(run: () => Promise<unknown>) {
     setActionError('');
     void run().catch((reason: unknown) => setActionError(reason instanceof Error ? reason.message : 'The queue action failed.'));

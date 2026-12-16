@@ -11,6 +11,7 @@ const statusLabels = {
   READY: 'Ready', PARTIAL_EVIDENCE: 'Partial evidence', NEEDS_INFORMATION: 'Needs information',
   GENERATION_ERROR: 'Generation error', VALIDATION_ERROR: 'Validation error', FILL_ERROR: 'Fill error',
   SKIPPED: 'Skipped',
+  PENDING: 'Pending', GENERATING: 'Generating', VALIDATING: 'Validating', REPAIRING: 'Repairing', FILLING: 'Filling', FILLED: 'Filled',
 };
 const yesNo = (value: boolean) => value ? 'Yes' : 'No';
 

@@ -388,7 +388,9 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const prospective = strategy ? splitProspectiveClaims(answer, strategy,
     Object.values(ollamaJobContext(request.job, request.preferences.includeJobDescription)).filter((text): text is string => Boolean(text))) : undefined;
   if (prospective && (!prospective.prospective || prospective.rejected.length)) {
-    return fail('Use a standalone prospective sentence about the advertised role or proposed approach. Keep claims about previous work in separate sentences.');
+    const message = 'Use the posting’s wording for a concrete responsibility. Put documented past work in a separate sentence and leave out unsupported claims about the employer.';
+    return { ok: false, error: { code: 'invalid-answer', questionId, message,
+      claims: prospective.rejected.map((claim) => ({ claim, reason: message })) } };
   }
   const claimText = prospective?.historical ?? answer;
   if (!claimText) return done();

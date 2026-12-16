@@ -8,6 +8,18 @@ const incidentQuestion = 'Tell us about an incident you led the review for. What
 const relatedExperience = 'I facilitated the operational debrief after service degradation. I isolated a retry loop. I capped retries and routed failed messages to a dead-letter queue.';
 
 describe('resume evidence and claim grounding', () => {
+  it('accepts first-person deployment paraphrases and keeps employers, metrics and tools scoped', () => {
+    const work = ['Software Engineer at Example Studio (2019–2025)\n' +
+      'Deployed a React and TypeScript dashboard to production for five years.\n' +
+      'Built a Go scheduling service for production.'];
+    expect(unsupportedClaims('During my time as a Software Engineer at Example Studio, I released a React and TypeScript dashboard into production for five years. I developed a Go scheduling service for production.', work, false)).toEqual([]);
+    for (const claim of ['I shipped a React and TypeScript dashboard into production for six years.',
+      'At Other Studio, I built a Go scheduling service for production.', 'I built a Go scheduling service using React.',
+      'I led the deployment of a React and TypeScript dashboard.', 'I built a Go scheduling service for five years.']) {
+      expect(groundingWarning(claim, work, false), claim).toBeTruthy();
+    }
+  });
+
   it('matches equivalent AI terminology and verb forms without borrowing tools or outcomes', () => {
     const sources = ['I built a retrieval-augmented generation service with PostgreSQL. ' +
       'I evaluated it on 8 internal support questions.', 'I built a billing service with Redis. It reduced latency by 20%.'];

@@ -6,6 +6,7 @@ export const workflowLabels = {
   QUEUED: 'Queued for Ollama',
   GENERATING_AI_ANSWERS: 'Generating AI answers locally…',
   PARSING_RESPONSE: 'Validating AI answers…',
+  REPAIRING: 'Revising an AI answer…',
   REVIEW_REQUIRED: 'Needs attention',
   FILLING_TEXTAREAS: 'Filling generated answers…',
   VERIFYING: 'Verifying fields…',

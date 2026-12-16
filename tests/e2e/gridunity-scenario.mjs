@@ -249,7 +249,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
   assert.equal(await ui(`Boolean(document.querySelector('details[aria-label="Resume Context Diagnostics"]'))`), true);
   for (const field of fields) {
     const attempts = run.draftAttempts[field.id];
-    assert.ok(attempts.length >= 1 && attempts.length <= 2);
+    assert.ok(attempts.length >= 1 && attempts.length <= 3);
     const requests = chats.filter(({ input }) => input.questions?.[0]?.questionId === field.id);
     for (const attempt of attempts.filter(({ rawResponse }) => rawResponse !== undefined)) {
       assert.ok(requests.some(({ input, output }) =>
@@ -308,7 +308,7 @@ async function runGridUnity({ root, panel, host, send, page, ui, text, click, ev
     return;
   }
   if (fixtureOllama) {
-    assert.equal(run.status, partial ? 'review-required' : 'completed');
+    assert.equal(run.status, partial ? 'review-required' : 'completed', diagnostic);
     assert.deepEqual(fields.map(({ id }) => run.questionAttempts[id].attempts), [1, 2, partial ? 2 : 1]);
     assert.equal(run.draftAttempts[fields[1].id][0].issue?.code, 'invalid-answer');
     assert.match(run.draftAttempts[fields[1].id][0].parsedAnswer, /ISO 27001/);

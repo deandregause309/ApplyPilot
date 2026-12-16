@@ -154,7 +154,7 @@ function backgroundEngine(session: GenerationSession, slot: 'execution' | 'prior
 }
 
 async function fillQuestion(session: GenerationSession, batch: GenerationRequest, answer: unknown,
-  execution: ReturnType<typeof backgroundEngine>, signal: AbortSignal) {
+  execution: ReturnType<typeof backgroundEngine>, signal: AbortSignal): Promise<GenerationError | undefined> {
   const [question] = batch.questions;
   if (!question) return;
   const { request } = session;
@@ -166,12 +166,14 @@ async function fillQuestion(session: GenerationSession, batch: GenerationRequest
     { ...batch, requestId: request.requestId }, { ...current, plan: buildAutofillPlan(inputs) });
   if (!imported.ok) return imported.error;
   const [validated] = imported.value.response.answers;
-  if (!validated || !field) return imported.value.issues[0];
+  if (!validated || !field) return imported.value.issues[0] ?? { code: 'execution-failed', questionId: question.id,
+    message: 'The textarea is no longer available in this application.' };
   const proposed = imported.value.overrides[field.id];
   if (!await update((active) => active.status === 'generating' ?
     { ...active, answers: [...active.answers.filter(({ questionId }) => questionId !== validated.questionId), validated] } : undefined)) return;
   if (validated.status === 'needs_information') return;
-  if (!proposed) return;
+  if (!proposed) return { code: 'stale-scope', questionId: question.id,
+    message: 'The textarea changed before filling. Its current value was kept.' };
   const draftKey = answerDraftPrefix + tabId + '.' + profile.id;
   return navigator.locks.request(draftKey, async (): Promise<GenerationError | undefined> => {
     if (protectsAnswer((await applicationDrafts(request))?.[field.id]?.override)) {
@@ -293,8 +295,11 @@ async function resume(candidate: GenerationSession) {
       const settle = async (issues: GenerationError[]) => {
         completed.add(id);
         if (await update((active) => active.status === 'generating' ? { ...active, completedQuestions: [...completed],
-          questionsProcessed: completed.size, processing: undefined, issues: [...active.issues, ...issues.map(({ claims, ...issue }) =>
-            active.captureDiagnostics ? { ...issue, claims } : issue)] } : undefined)) return;
+          questionsProcessed: completed.size, processing: undefined, issues: [...active.issues, ...issues.map(({ claims, ...issue }) => ({
+            ...issue, ...(active.captureDiagnostics && { claims }),
+            message: issue.code === 'invalid-answer' ? 'Local AI could not produce a supported answer. Review the question and its résumé evidence.' :
+              issue.code === 'invalid-response' ? 'Local AI returned an unreadable answer.' : issue.message,
+          }))] } : undefined)) return;
         controller.abort();
         signal.throwIfAborted();
       };
@@ -379,7 +384,7 @@ async function resume(candidate: GenerationSession) {
         },
         inspect: session.captureDiagnostics ? async (id, attempt) => {
           await update((active) => active.status === 'generating' ? { ...active,
-            draftAttempts: { ...active.draftAttempts, [id]: [...active.draftAttempts?.[id] ?? [], attempt].slice(-2) },
+            draftAttempts: { ...active.draftAttempts, [id]: [...active.draftAttempts?.[id] ?? [], attempt].slice(-maxOllamaAttempts) },
           } : undefined).catch(() => {});
         } : undefined,
         stage: async (ids, stage) => {

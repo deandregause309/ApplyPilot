@@ -6,7 +6,7 @@ import { evidenceRelevance, questionEvidenceParts } from '../documents/ResumeEvi
 export function generalKnowledgeQuestion(question: { originalQuestion: string; category: string; answerablePrompt?: string }) {
   const text = normalizeText(question.answerablePrompt ?? question.originalQuestion);
   // General definitions can be answered without sharing applicant details.
-  return question.category === 'Custom questions' && /^(?:what (?:is|are)|how does|why is)\b/.test(text) &&
+  return (question.category === 'Custom questions' || question.category === 'General knowledge') && /^(?:what (?:is|are)|how does|why is)\b/.test(text) &&
     !/\b(?:you|your|applicant|candidate|employer|experience|qualification|eligibility)\b/.test(text);
 }
 
@@ -107,7 +107,7 @@ export function relevantExperienceExcerpts(question: string, sources: readonly {
       if (text.length > 850) return [];
       const score = focus === 'incident' ?
         8 * Number(/\b(?:incident reviews?|post[- ]?mortems?|operational debriefs?|root[- ]cause)\b/i.test(text)) +
-        3 * Number(/\b(?:troubleshoot\w*|production support|outage|Datadog|CloudWatch)\b/i.test(text)) :
+        3 * Number(/\b(?:troubleshoot\w*|production (?:support|failures?)|outage|Datadog|CloudWatch)\b/i.test(text)) :
         focus === 'security' ?
           4 * (text.match(/\b(?:IAM|RBAC|segmentation|secrets management|Okta|SOC 2|policy checks?|least[- ]privilege|audit[- ]ready|encryption)\b/gi)?.length ?? 0) +
           2 * Number(/\b(?:monitoring|logging defaults?|automated tests?)\b/i.test(text)) :
@@ -123,8 +123,9 @@ export function relevantExperienceExcerpts(question: string, sources: readonly {
 export function draftFromExperienceExcerpts(question: string, excerpts: readonly { text: string }[]) {
   const incident = asksForIncidentReview(question);
   const controls = asksForGuardrails(question);
-  if (!incident && !controls && !asksForSelfService(question)) return '';
-  const action = /^(?:apply|applied|balance|build|built|chang(?:e|ed)|configure[ds]?|construct(?:ed)?|create[ds]?|develop(?:ed)?|enable[ds]?|enforce[ds]?|establish(?:ed)?|facilitat(?:e|ed)|implement(?:ed)?|investigat(?:e|ed)|isolat(?:e|ed)|lead|led|monitor(?:ed)?|operate[ds]?|provid(?:e|ed)|support(?:ed)?|troubleshoot|troubleshot)\b/i;
+  const technical = asksForTechnologyExperience(question);
+  if (!incident && !controls && !technical && !asksForSelfService(question)) return '';
+  const action = /^(?:apply|applied|balance|build|built|chang(?:e|ed)|configure[ds]?|construct(?:ed)?|create[ds]?|deploy(?:ed)?|design(?:ed)?|develop(?:ed)?|enable[ds]?|enforce[ds]?|engineer(?:ed)?|establish(?:ed)?|facilitat(?:e|ed)|implement(?:ed)?|investigat(?:e|ed)|isolat(?:e|ed)|lead|led|maintain(?:ed)?|monitor(?:ed)?|operate[ds]?|provid(?:e|ed)|release[ds]?|ship(?:ped)?|support(?:ed)?|troubleshoot|troubleshot|wrote)\b/i;
   const relevant = incident ? /\b(?:incident reviews?|operational debriefs?|root[- ]cause|outage|troubleshoot\w*|post[- ]?mortems?|Datadog|CloudWatch|logging defaults?|production failures?|retry (?:loop|limit)|dead[- ]letter|replay test)\b/i :
     controls ? /\b(?:IAM|RBAC|segmentation|secrets management|Okta|SOC 2|least[- ]privilege|policy checks?|Datadog|CloudWatch|logging defaults?|encryption)\b/i :
       /\b(?:self[- ]service|independent\w*|(?:their|its) own|reusable deployment|provision\w*)\b/i;
@@ -137,18 +138,19 @@ export function draftFromExperienceExcerpts(question: string, excerpts: readonly
         .replace(/^\s*[-•▪*]\s+/, '').replace(/\s+/g, ' ').trim();
       const lines = Array.from(segmenter.segment(normalized), ({ segment }) => segment)
         .flatMap((sentence) => sentence.split(/;\s+/)).map((statement) => statement.trim().replace(/[.!?]$/, ''));
-      const first = lines.findIndex((line) => action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) && relevant.test(line));
+      const describesRelevantAction = (line: string) => action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) &&
+        (technical ? relatesToRequestedExperience(question, line) : relevant.test(line));
+      const first = lines.findIndex(describesRelevantAction);
       if (first < 0) return [];
       const followup = incident ? /\b(?:retry|dead[- ]letter|replay test|caus\w*)\b/i :
         controls ? /\b(?:\bchecks? blocked|(?:required|enforced) encryption|deploy without manual approval)\b/i :
           /\b(?:verified|confirmed|observed|provisioning time|without (?:help|assistance)|independently)\b/i;
-      return lines.slice(first).filter((line, index) => index === 0 ||
-        action.test(line.replace(roleContext, '').replace(/^I\s+/i, '')) && relevant.test(line) || followup.test(line));
+      return lines.slice(first).filter((line, index) => index === 0 || describesRelevantAction(line) || !technical && followup.test(line));
     });
   });
   const heading = excerpts.map(({ text }) => experienceHeading(text)).find(Boolean);
-  const employer = heading?.match(/^([^|]{2,100})\|\s*[^|]+\b(?:engineer|developer|manager|architect|analyst|consultant|administrator|director|specialist)\b/i)?.[1]?.trim();
-  return [...new Set(statements)].slice(0, 6).map((statement, index) => {
+  const employer = !technical && heading?.match(/^([^|]{2,100})\|\s*[^|]+\b(?:engineer|developer|manager|architect|analyst|consultant|administrator|director|specialist)\b/i)?.[1]?.trim();
+  return [...new Set(statements)].slice(0, technical ? 3 : 6).map((statement, index) => {
     const context = roleContext.exec(statement)?.[0] ?? (index === 0 && employer ? `At ${employer}, ` : '');
     const firstPerson = statement.replace(roleContext, '').replace(action, (verb) => 'I ' + verb.toLowerCase());
     return context + firstPerson + '.';

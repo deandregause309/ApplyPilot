@@ -71,6 +71,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const { state, ready, busy, issue, dispatch, accessRequested, requestAccess, connectionTrace } = useScanner();
   const [copyMessage, setCopyMessage] = useState('');
   const [executionMessage, setExecutionMessage] = useState('');
+  const [autofillAfterScan, setAutofillAfterScan] = useState<string>();
   const [executionSettings, setExecutionSettings] = useState(defaultExecutionSettings);
   useEffect(() => {
     let revision = 0;
@@ -389,6 +390,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const insecure = Boolean(state?.pageUrl && !isSecureApplicationOrigin(new URL(state.pageUrl).origin));
   const restricted = issue === 'restricted' || issue === 'insecure-page';
   const scanButton = { run: () => void scan(), disabled: !ready || busy || restricted || executing, busy, scanned: Boolean(result) };
+  const autofillScanKey = (tabId: number, pageId: string, scan: ScanResult) => JSON.stringify([tabId, applicationId(scan, pageId), profileId]);
   return <section aria-labelledby="application-detection">
     <ApplicationStatus result={result} restricted={restricted} busy={busy} ready={ready && !executing} profileControl={profileControl}
       resumeControl={profile && resumeScope && <ApplicationResume key={resumeScope.applicationId + profile.id} scope={resumeScope} profile={profile}
@@ -430,6 +432,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
       scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId,
         browserDocumentId: state.browserDocumentId, url: state.pageUrl }}
+      autoStart={autofillAfterScan === autofillScanKey(state.tabId, state.pageId, result)}
+      clearAutoStart={() => setAutofillAfterScan(undefined)}
       profile={profile} storage={analysis} documents={documents} applicationResumes={applicationResumes}
       generation={generation} generationBusy={generationBusy} priorUndo={priorUndo}
       queueJob={queueJob} generationPreferences={preferences} authorizeAttachments={authorizeAttachments}
@@ -483,7 +487,14 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
           Scan automatically on this page
         </label>
         {copyMessage && <p className="text-xs text-slate-700" role="status">{copyMessage}</p>}
-      </>} /> : <AutofillActions session={null} blocked scan={scanButton}
+      </>} /> : <AutofillActions session={null} blocked={scanButton.disabled || !profile} scan={scanButton} aiPending={Boolean(profile)}
+      fill={() => {
+        void dispatch({ action: 'scan' }).then((next) => {
+          if (next?.latest?.application.status === 'detected') {
+            setAutofillAfterScan(autofillScanKey(next.tabId, next.pageId, next.latest));
+          }
+        });
+      }}
       disabledReason={issue ? issues[issue] : busy ? 'Waiting for the application scan.' : 'Scan an application page to begin.'} />}
   </section>;
 }

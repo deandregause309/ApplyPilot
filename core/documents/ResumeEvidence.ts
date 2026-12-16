@@ -35,7 +35,8 @@ export function questionEvidenceParts(question: string) {
 }
 
 const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd|deployment automation)\b|\b(?:React\.js|Golang)\b/gi;
-const normalizeEvidenceTerms = (text: string) => text.replace(/\bTS\b/g, 'TypeScript').replace(evidenceVocabulary, (term) => {
+const normalizeEvidenceTerms = (text: string) => text.replace(/\bTS\b/g, 'TypeScript')
+  .replace(/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/g, 'Golang').replace(evidenceVocabulary, (term) => {
   const key = normalizeText(term);
   if (/^(?:retrieval|rag)/.test(key)) return 'rag';
   if (/^(?:large|llm)/.test(key)) return 'llm';

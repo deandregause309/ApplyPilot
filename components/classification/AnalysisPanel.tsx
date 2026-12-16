@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { prepareAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
 import { aiEligible, applicationId, questionId, questionRevision, questionText, scopedOverride, textareaExclusion } from '../../core/classification/ApplicationQuestions';
 import { applicationBlocksAI, employerAIRestriction } from '../../core/classification/ApplicationAIPolicy';
@@ -60,7 +60,7 @@ function lane(entry: PlanEntry, field: ScannedField): (typeof filters)[number] {
 export function AnalysisPanel({ scan, page, profile, storage, documents, execute, executing, session, newFields, onClassified,
   highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, scanButton, generation, generationBusy, refreshScan, priorUndo,
   includeResume, textareaMode = 'ALL_TEXTAREAS', aiUnavailable, applicationResumes, undoGenerated, localExecutions, pageReadOnly,
-  queueJob, generationPreferences, authorizeAttachments }: {
+  queueJob, generationPreferences, authorizeAttachments, autoStart, clearAutoStart }: {
   scan: ScanResult;
   page: { tabId: number; windowId: number; documentId: string; browserDocumentId?: string; url?: string };
   profile: ApplicantProfile | null;
@@ -94,6 +94,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   generationPreferences?: GenerationPreferences;
   authorizeAttachments: (operations: PreparedOperation[], origin: string) => Promise<boolean | 'stale'>;
   textareaMode?: TextareaAutofillMode;
+  autoStart?: boolean;
+  clearAutoStart?: () => void;
 }) {
   const appId = applicationId(scan, page.documentId);
   const { drafts, updateMany, storageError, loaded: draftsLoaded } = useAnswerDrafts(page.tabId, JSON.stringify([appId, profile?.id]), profile?.id);
@@ -220,6 +222,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     currentGeneration?.processing?.stage === 'verifying' ? 'VERIFYING' :
     currentGeneration?.status === 'prompt-ready' || currentGeneration?.processing?.stage === 'queued' ? 'QUEUED' :
     currentGeneration?.processing?.stage === 'filling' ? 'FILLING_TEXTAREAS' :
+    currentGeneration?.processing?.stage === 'repairing' ? 'REPAIRING' :
     currentGeneration?.status === 'response-ready' || currentGeneration?.processing?.stage === 'validating' ? 'PARSING_RESPONSE' :
     generationBusy ? 'GENERATING_AI_ANSWERS' :
     currentGeneration?.status === 'completed' && !currentGeneration.execution?.status.includes('UNDONE') ? 'COMPLETED' :
@@ -619,6 +622,16 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       resumeDecision?.blocked ? 'Select a resume with readable text.' :
       aiBlocked ? employerAIRestriction : needsInformation ? 'Additional applicant information is required.' :
         unresolvedAI || incompleteTextareas || remaining ? 'Review the remaining application fields.' : 'All eligible fields are completed.' : undefined;
+
+  const startAfterScan = useEffectEvent(() => {
+    clearAutoStart?.();
+    if (selected.length || aiPending) void autofill();
+  });
+  const canStartAfterScan = Boolean(plan && profile && !storageError && !pageReadOnly && !recovery &&
+    draftsLoaded && documents.loaded && applicationResumes && generationPreferences && !executing && !starting && !generationBusy);
+  useEffect(() => {
+    if (autoStart && canStartAfterScan) startAfterScan();
+  }, [autoStart, canStartAfterScan]);
 
   return <section aria-labelledby="analysis-heading">
     <h2 id="analysis-heading" className="sr-only">Application fields</h2>

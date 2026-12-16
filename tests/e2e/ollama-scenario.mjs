@@ -232,7 +232,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.ok(reviewed.answers.some(({ status }) => status === 'needs_information'));
     assert.ok(reviewed.issues.some(({ code }) => code === 'invalid-answer'));
     const index = reviewed.request.questions.find(({ originalQuestion }) => originalQuestion === 'What is an index?');
-    assert.equal(reviewed.questionAttempts[index.id].attempts, 2);
+    assert.equal(reviewed.questionAttempts[index.id].attempts, 3);
     assert.ok(reviewed.issues.some(({ code }) => code === 'stale-scope'));
     assert.deepEqual(await page(`['#phase8-optional', '#phase8-method', '#index', '#transaction', '#phase8-existing'].map(id => document.querySelector(id).value)`),
       ['', '', '', 'Hand-written website answer', 'Entered on the website']);
@@ -294,6 +294,32 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await eventually('verified answer restored after the other questions failed', () => page('document.querySelector("#remaining-draft").value === ""'));
     assert.equal(await submitted(), '0');
 
+    await fixture('codex-background');
+    const extraQuestions = ['What is a transaction?', 'What is a database index?', 'What is a database trigger?'];
+    responses.set(extraQuestions[1], 'An index helps a database locate rows efficiently.');
+    responses.set(extraQuestions[2], 'A trigger runs automatically when a specified database event occurs.');
+    await page(`(() => {
+      const form = document.querySelector('form');
+      for (const question of ${JSON.stringify(extraQuestions)}) {
+        const label = document.createElement('label');
+        label.textContent = question;
+        label.append(document.createElement('textarea'));
+        form.append(label);
+      }
+    })()`);
+    mode = 'reply';
+    await click('Autofill application');
+    const five = await eventually('five answers verified after one click', async () => {
+      const run = await getRun();
+      return run?.status === 'completed' && run.request.questions.length === 5 && run;
+    }, 400);
+    assert.deepEqual(five.issues, []);
+    assert.equal(Object.keys(five.filledValueRevisions).length, 5);
+    assert.deepEqual(await page('[...document.querySelectorAll("textarea")].map(field => field.value)'),
+      [definition, reactQuestion, ...extraQuestions].map((question) => responses.get(question)));
+    await click('Undo Autofill');
+    await eventually('all five verified answers restored', () => page('[...document.querySelectorAll("textarea")].every(field => !field.value)'));
+
     mode = 'hold';
     await start();
     await click('Stop Autofill');
@@ -319,8 +345,8 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       await chrome.storage.local.set({ 'preferences.ai.v1': { ...settings, timeoutSeconds: 5 } });
     })()`);
     await start();
-    // Both questions can use their full five-second timeout on each of two attempts.
-    assert.match((await status('failed', panel, 325)).error, /timed out/);
+    // Both questions can use their full five-second timeout on each attempt.
+    assert.match((await status('failed', panel, 450)).error, /timed out/);
     await ui(`(async () => {
       const { 'preferences.ai.v1': settings } = await chrome.storage.local.get('preferences.ai.v1');
       await chrome.storage.local.set({ 'preferences.ai.v1': { ...settings, timeoutSeconds: 20 } });
@@ -440,7 +466,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
 
     const legacyNote = 'Legacy pipeline error';
     const staleStart = requests.length;
-    assert.ok(await ui(`(async () => {
+    assert.ok(await ui(`navigator.locks.request(${JSON.stringify('background-ai-undo:' + regenerated.request.requestId)}, async () => {
       const cache = await ${readQueueStorage};
       const key = Object.keys(cache).find(key => cache[key]?.request?.requestId === ${JSON.stringify(regenerated.request.requestId)});
       if (!key) return false;
@@ -462,7 +488,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       channel.postMessage(key);
       channel.close();
       return true;
-    })()`));
+    })`));
     await status('cancelled');
     assert.equal(requests.length, staleStart);
     await eventually('prior errors do not appear as current answers', () => ui(`!document.body.textContent.includes(${JSON.stringify(legacyNote)})`));

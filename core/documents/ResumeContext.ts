@@ -9,7 +9,7 @@ export interface ResumeContextSource { documents: ApplicantDocument[]; limit: nu
   resumeSource?: ApplicationResume['source'] | 'ACTIVE' }
 export type ResumeSection = { document: 'Resume' | 'Cover letter'; section: DocumentSection; text: string };
 export const resumeRoleHeading = /^[^\n|•]{2,100}\|[^\n|]{0,85}\b(?:engineer|developer|manager|architect|lead|analyst|consultant|administrator|director|specialist)\b/i;
-const datedRoleHeading = /^[^\n|•.!?]{2,90}\s+(?:at|@)\s+[^\n|•]{2,100}\((?:19|20)\d{2}\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{2}|present|current)\)\s*$/i;
+export const datedRoleHeading = /^[^\n|•.!?]{2,90}\s+(?:at|@)\s+[^\n|•]{2,100}\((?:19|20)\d{2}\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{2}|present|current)\)\s*$/i;
 
 export function employmentPassages(text: string) {
   // Some PDF extracts put each employer under one heading without blank lines.

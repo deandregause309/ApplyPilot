@@ -50,6 +50,7 @@ const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1' || ollamaConnection
 const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1' || argv.includes('--dev-build');
 const aiAnswerTest = env.APPLYPILOT_TEST_AI_ANSWERS === '1' || argv.includes('--ollama');
 const liveDiscern = argv.includes('--discern-scan') ? 'scan' : argv.includes('--discern') ? '1' : env.APPLYPILOT_TEST_LIVE_DISCERN;
+const discernResume = argv.find((arg) => arg.startsWith('--discern-resume='))?.slice('--discern-resume='.length);
 const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
 const rapidQueue = argv.includes('--discard-queue') ? 'discard' : argv.includes('--queue-recovery') ? 'recovery' : argv.includes('--rapid-queue');
@@ -450,7 +451,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
         'I built a test set from de-identified historical support questions and scored citation accuracy against the reference articles.',
       Discern: 'Software Engineer at Example Web Studio (2019–2025)\n' +
         'I delivered React and TypeScript software to production for five years, including an internal scheduling interface. I wrote component tests for its form workflows.\n' +
-        'I built a Go service for production that accepted scheduling updates and validated request payloads.',
+        'I built and maintained a Go service for production for four years. The Go service accepted scheduling updates and validated request payloads.',
       GridUnity: 'Platform Engineer at Example Infrastructure (2020–2025)\n' +
         'I built a self-service Terraform portal so product engineers could provision sandboxes without platform assistance. It reduced provisioning time from 40 minutes to 10 minutes.\n' +
         'I implemented automated policy checks that blocked public storage before deployment. I configured least-privilege IAM roles for deployment jobs.\n' +
@@ -564,7 +565,10 @@ async function run(verificationEndpoint = ollamaEndpoint) {
           await click('Autofill application');
           const filename = name.replace(/\s+/g, '-') + '.txt';
           await eventually(name + ' queued', () => ui(`(async () => Object.values(await ${readQueueStorage}).some(run =>
-            run?.request?.resume?.filename === ${JSON.stringify(filename)}))()`));
+            run?.request?.resume?.filename === ${JSON.stringify(filename)}))()`), 450).catch(async (error) => {
+            const queue = await ui(`chrome.runtime.sendMessage({ type: 'applypilot/application-queue', action: 'list' })`);
+            throw new Error(error.message + ' ' + JSON.stringify(queue?.map(({ status, issue }) => ({ status, issue }))));
+          });
           const application = { name, target, initialValues, readTextareas, sitePage, filename };
           if (publicConcurrent) queued.push(application);
           else await finishApplication(application);
@@ -775,8 +779,8 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     }
     console.log('%s scanner detected the required native textarea with a two-sentence limit and both optional experience questions.', target);
     if (liveDiscern === 'scan') return;
-    const resume = join(root, 'autofill-verification.txt');
-    await writeFile(resume, 'Professional Experience\n' + resumeEvidence);
+    const resume = discernResume ? resolve(discernResume) : join(root, 'autofill-verification.txt');
+    if (!discernResume) await writeFile(resume, 'Professional Experience\n' + resumeEvidence);
     const selector = 'input[aria-label="Upload Tailored Resume"]';
     await eventually('resume upload ready', () => ui(`Boolean(document.querySelector(${JSON.stringify(selector + ':enabled')}))`));
     const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
@@ -791,8 +795,9 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     const runState = () => ui(`(async () => Object.entries(await ${readQueueStorage})
       .find(([key]) => key.startsWith('application.ai-session.'))?.[1])()`);
     const collected = await eventually(target + ' collected generation questions', runState);
-    assert.ok(collected.request.applicant.documentContext?.sections.some(({ document, text }) =>
-      document === 'Resume' && text.includes(resumeEvidence)));
+    assert.ok(discernResume ? collected.request.resume?.source === 'TAILORED' && collected.request.resume.extractedCharacters > 0 :
+      collected.request.applicant.documentContext?.sections.some(({ document, text }) =>
+        document === 'Resume' && text.includes(resumeEvidence)));
     assert.equal(collected.request.questions[0].originalQuestion, question);
     assert.ok([react, go].every((prompt) => collected.request.questions.some(({ originalQuestion, required }) =>
       normalizeQuestion(originalQuestion).includes(normalizeQuestion(prompt)) && !required)));
@@ -814,10 +819,11 @@ async function run(verificationEndpoint = ollamaEndpoint) {
           result.status === 'FILLED' && result.verification === 'verified'))?.[1]?.status;
     })()`));
     assert.ok(['generating', 'applying', 'completed', 'review-required'].includes(checked), checked);
-    const state = await eventually('completed textarea fill with missing Go context', async () => {
+    const state = await eventually('completed textarea verification', async () => {
       const run = await runState();
       if (!run || !['review-required', 'completed', 'failed', 'cancelled', 'needs-information'].includes(run.status)) return false;
-      assert.equal(run.status, 'review-required', JSON.stringify({ issues: run.issues, status: run.status }));
+      assert.ok(run.status === 'review-required' || discernResume && run.status === 'completed',
+        JSON.stringify({ issues: run.issues, status: run.status }));
       return run;
     }, 3100);
     const reactQuestion = state.request.questions.find(({ originalQuestion }) => normalizeQuestion(originalQuestion).includes(normalizeQuestion(react)));
@@ -832,6 +838,17 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     assert.match(reactAnswer ?? '', /React/i, JSON.stringify(state.issues));
     assert.ok(state.execution.results.some(({ fieldId, status, verification }) =>
       fieldId === reactQuestion.fieldId && status === 'FILLED' && verification === 'verified'));
+    if (discernResume) {
+      assert.match(await fieldValue(go) ?? '', /\bGo(?:lang)?\b/i);
+      assert.ok(state.execution.results.some(({ fieldId, status, verification }) =>
+        fieldId === goQuestion.fieldId && status === 'FILLED' && verification === 'verified'));
+      await click('Undo Autofill');
+      await eventually('all Discern answers restored', async () =>
+        (await page(`(${textarea})?.value`)) === '' && await fieldValue(react) === '' && await fieldValue(go) === '');
+      console.log('Discern verified all three DOM writes and Undo with the selected résumé.',
+        state.answers.map(({ status }) => status));
+      return;
+    }
     assert.ok(state.answers.some(({ questionId, status }) => questionId === goQuestion.id && status === 'needs_information'), JSON.stringify(state.issues));
     assert.equal(await fieldValue(go), '');
     if (realOllamaBatch) {

@@ -194,14 +194,14 @@ async function queueRow(job: ApplicationJob): Promise<ApplicationQueueRow> {
       case 'needs-information': status = 'NEEDS_INFORMATION'; break;
       case 'cancelled': status = 'CANCELLED'; break;
       case 'failed': status = 'FAILED'; break;
-      default: status = current.pausedReason ? 'PAUSED' : stage === 'generating' ? 'GENERATING' :
+      default: status = current.pausedReason ? 'PAUSED' : stage === 'generating' || stage === 'repairing' ? 'GENERATING' :
         stage === 'validating' ? 'VALIDATING' : stage === 'filling' ? 'FILLING' : stage === 'verifying' ? 'VERIFYING' : 'QUEUED';
     }
   }
   return { jobId, tabId, replacementTabId: job.replacementTabId, windowId, pageId, applicationUrl, applicantProfileId, companyName, jobTitle, status,
     completed: Object.keys(current?.filledValueRevisions ?? {}).length,
     total: current?.request.questions.length ?? 0,
-    issue: current?.pausedReason ?? current?.error ?? job.issue };
+    issue: current ? current.pausedReason ?? current.error : job.issue };
 }
 
 export async function applicationQueueRows() {
@@ -241,13 +241,14 @@ export async function controlApplicationJob(tabId: number, jobId: string, action
   }
   if (matchesJobSession(job, session)) {
     const retry = new Set(session.issues.filter(({ questionId, code }) =>
-      questionId && ['generation-failed', 'invalid-response', 'execution-failed'].includes(code)).map(({ questionId }) => questionId!));
+      questionId && ['generation-failed', 'invalid-answer', 'invalid-response', 'execution-failed'].includes(code)).map(({ questionId }) => questionId!));
     if (!retry.size) return false;
     return updateGenerationSession(tabId, job.applicantProfileId, session.request.requestId, (active) => generationPending(active) ? undefined : {
       ...active, status: 'generating', processing: { stage: 'queued', ids: [] }, error: undefined, lastTurnAt: undefined,
       completedQuestions: active.completedQuestions?.filter((id) => !retry.has(id)),
       issues: active.issues.filter(({ questionId }) => !questionId || !retry.has(questionId)),
       dispatchCounts: Object.fromEntries(Object.entries(active.dispatchCounts ?? {}).filter(([id]) => !retry.has(id))),
+      transientRetries: Object.fromEntries(Object.entries(active.transientRetries ?? {}).filter(([id]) => !retry.has(id))),
       fillAttempts: Object.fromEntries(Object.entries(active.fillAttempts ?? {}).filter(([id]) => !retry.has(id))),
     });
   }

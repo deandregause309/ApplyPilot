@@ -1,4 +1,5 @@
 import { technology } from '../classification/SavedAnswerContext';
+import { datedRoleHeading, resumeRoleHeading } from '../documents/ResumeContext';
 
 export type AnswerRejection = 'MISSING_EVIDENCE' | 'UNSUPPORTED_TECHNOLOGY' | 'UNSUPPORTED_ACTION' |
   'UNSUPPORTED_MEASUREMENT' | 'UNSUPPORTED_DURATION' | 'UNSUPPORTED_CAUSAL_LINK' | 'CROSS_PROJECT_CLAIM' |
@@ -15,6 +16,7 @@ const connective = new Set(('a an the i me my we our to for of in and with on as
 const irregular = new Map(Object.entries({
   built: 'build', made: 'make', led: 'lead', ran: 'run', took: 'take', went: 'go', wrote: 'write', written: 'write',
   fell: 'fall', set: 'set', its: 'it', done: 'do', saw: 'see', gave: 'give', used: 'use', taught: 'teach',
+  found: 'find', shown: 'show', grew: 'grow', shipped: 'ship',
 }));
 
 function stem(word: string) {
@@ -42,7 +44,7 @@ const synonyms = new Map([
   ['review', 'debrief', 'postmortem'],
   ['guardrail', 'safeguard', 'control', 'protection'],
   ['defect', 'fault', 'issue', 'problem'],
-  ['deploy', 'deployment', 'release'],
+  ['deploy', 'deployment', 'release', 'ship'],
   ['environment', 'env'],
   ['independent', 'independently'],
   ['restrict', 'restriction', 'limit', 'cap'],
@@ -68,7 +70,13 @@ const synonyms = new Map([
 ].flatMap(([base, ...terms]) => [base!, ...terms].map((term) => [stem(term), stem(base!)] as const)));
 
 function canonicalText(value: string) {
-  return value.normalize('NFKC').replace(/\bTS\b/g, 'TypeScript').replace(/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/g, 'Golang').toLowerCase()
+  return value.normalize('NFKC').replace(/[‘’]/g, "'").replace(/\bTS\b/g, 'TypeScript').replace(/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/g, 'Golang').toLowerCase()
+    .replace(/\b(?:deployed|released|shipped) (.{1,100}?) (?:into|in) production\b/g, 'deployed $1 to production')
+    .replace(/\b(?:deployed|released|shipped) to (?:a |the )?production (?:environment|system)\b/g, 'deployed to production')
+    .replace(/\b(?:i|we)(?:'ve| have)\b/g, '')
+    .replace(/\b(?:development of|delivery of)\b/g, (term) => term.startsWith('development') ? 'develop' : 'deliver')
+    .replace(/\b(?:running time|run time)\b/g, 'runtime')
+    .replace(/\b(?:the )?amount of time (?:spent on|needed for|required for)\b/g, 'time for')
     .replace(/\broot[- ]cause (?:incident reviews?|post[- ]?mortems?)\b/g, 'incident review cause investigation')
     .replace(/\b(?:to|focused on|focusing on) (?:identify|investigate|find|understand|determine|pinpoint) (?:(?:the|their) )?(?:underlying |root[- ])?causes?(?: of (?:incidents?|failures?|outages?))?\b/g, 'cause investigation')
     .replace(/\b(?:reviews? of (?:production )?incidents?|(?:operational|incident) debriefs?|post[- ]?mortems?|after[- ]action reviews?)\b/g, 'incident review')
@@ -144,7 +152,7 @@ const sentenceSegmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
 const sentences = (value: string) => Array.from(sentenceSegmenter.segment(value), ({ segment }) => segment.trim()).filter(Boolean);
 const hasAll = (wanted: ReadonlySet<string>, available: ReadonlySet<string>) => [...wanted].every((word) => available.has(word));
 const technologies = (value: string) => new Set([...canonicalText(value).matchAll(technology)].map(([term]) => term));
-const identity = /^(?:at |while (?:working )?at |during my (?:time|tenure) at |(?:in my role )?as (?:an?|the) )([^,]+),\s*/i;
+const identity = /^(?:at |while (?:working )?at |during my (?:time|tenure) at |(?:(?:in my role|during my (?:time|tenure)) )?as (?:an?|the) )([^,]+),\s*/i;
 const credential = /\b(?:certified|certifications?|credentials?|licensed|compliant|audited|(?:passed|performed|conducted|completed) (?:a|an|the) .*?audit)\b/i;
 const leads = /\b(?:lead(?:s|ing)?|led|headed|oversaw|directed|chaired)\b(?!\s+(?:(?:software|cloud|platform|staff|senior|technical)\s+)?(?:engineer|developer|architect|time|analyst)\b|\s+to\b)/i;
 const ownership = /\b(?:owned|own|owns|managed|manage|manages|responsible for)\b/i;
@@ -160,7 +168,10 @@ const relatedSentence = /^(?:it |they |I (?:found|observed|discovered) that |(?:
 
 function evidenceSpans(source: string) {
   return source.trim().split(/\n\s*\n|\n(?=\s*[-•▪*]\s+)/).flatMap((block, group) => {
-    const lines = sentences(block.replaceAll('\n', ' '));
+    const [first = '', ...rest] = block.split(/\r?\n/);
+    // A PDF can wrap an action mid-sentence. Role headings supply identity, while the prose supplies the action.
+    const hasRoleHeading = datedRoleHeading.test(first) || resumeRoleHeading.test(first);
+    const lines = hasRoleHeading ? [...sentences(rest.join(' ')), first] : sentences(block.replaceAll('\n', ' '));
     return lines.flatMap((line, index) => {
       // A documented antecedent may supply the name of the mechanism in its following sentence.
       const previous = lines[index - 1];
@@ -242,7 +253,9 @@ export function unsupportedClaims(answer: string, sources: readonly string[], on
   const matched = claims.map(({ parts, context, technologies }) => evidence.flatMap((source) => {
     if (context && !claimContextSupported(context, source.full) || !hasAll(technologies, source.technologies)) return [];
     const spans = parts.map((part) => source.spans.filter(({ span }) => supportsPart(part, span)));
-    return spans.every((matches) => matches.length) ? [{ source, groups: new Set(spans.flat().map(({ group }) => group)) }] : [];
+    const groups = new Set(spans[0]?.map(({ group }) => group).filter((group) =>
+      spans.every((matches) => matches.some((match) => match.group === group))));
+    return groups.size ? [{ source, groups }] : [];
   }));
   const unsupported = claims.flatMap((claim, index): ClaimRejection[] => {
     if (matched[index]!.length) {
