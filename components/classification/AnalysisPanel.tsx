@@ -57,14 +57,15 @@ function lane(entry: PlanEntry, field: ScannedField): (typeof filters)[number] {
 
 export function AnalysisPanel({ scan, page, profile, storage, documents, execute, executing, session, newFields, onClassified,
   highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, scanButton, generation, generationBusy, refreshScan, priorUndo,
-  includeResume, aiUnavailable, applicationResumes, undoGenerated, localExecutions }: {
+  includeResume, aiUnavailable, applicationResumes, undoGenerated, localExecutions, pageReadOnly }: {
   scan: ScanResult;
   page: { tabId: number; windowId: number; documentId: string; url?: string };
   profile: ApplicantProfile | null;
   storage: AnalysisStorageState;
   documents: DocumentsState;
-  execute: (plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void) => Promise<ExecutionSession | undefined>;
+  execute: (plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void, executionScan?: ScanResult) => Promise<ExecutionSession | undefined>;
   executing: boolean;
+  pageReadOnly?: boolean;
   session: ExecutionSession | null;
   localExecutions: readonly ExecutionSession[];
   newFields: ReadonlySet<string>;
@@ -208,7 +209,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const currentGeneration = sameApplicantContext ? generation : null;
   const generationPhase: AutofillPhase = currentGeneration?.status === 'applying' ?
     (currentGeneration.execution?.completedAt ? 'VERIFYING' : 'FILLING_TEXTAREAS') :
-    currentGeneration?.status === 'response-ready' ? 'PARSING_RESPONSE' :
+    currentGeneration?.status === 'prompt-ready' || currentGeneration?.processing?.stage === 'queued' ? 'QUEUED' :
+    currentGeneration?.processing?.stage === 'filling' ? 'FILLING_TEXTAREAS' :
+    currentGeneration?.status === 'response-ready' || currentGeneration?.processing?.stage === 'validating' ? 'PARSING_RESPONSE' :
     generationBusy ? 'GENERATING_AI_ANSWERS' :
     currentGeneration?.status === 'completed' && !currentGeneration.execution?.status.includes('UNDONE') ? 'COMPLETED' :
     currentGeneration?.status === 'failed' ? (currentGeneration.failureStage === 'generation' ? 'GENERATION_FAILED' : 'FAILED') :
@@ -244,7 +247,9 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const questionNotes = new Map(unresolvedAnswers.flatMap((answer): [string, string][] =>
     answer.status === 'ready' ? [] : [[answer.questionId, answer.missingInformation.join(' ')]]));
   for (const { field } of entries) {
-    if (field.warnings.includes(incompleteQuestionWarning)) questionNotes.set(field.id, incompleteQuestionWarning);
+    if (field.hasValue === false && field.warnings.includes(incompleteQuestionWarning) && !questionNotes.has(field.id)) {
+      questionNotes.set(field.id, incompleteQuestionWarning);
+    }
   }
   for (const issue of unresolvedIssues) {
     if (issue.questionId && (issue.code === 'execution-failed' ||
@@ -259,10 +264,17 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       }
     }
   }
-  const aiResults = new Map(generation?.execution?.results.map((result) => [result.fieldId, result]));
-  const aiRestored = new Set(generation?.execution?.restorations.filter(({ status }) => status === 'RESTORED').map(({ fieldId }) => fieldId));
-  const filledAI = (id: string) => ['FILLED', 'ALREADY_CORRECT'].includes(aiResults.get(id)?.status ?? '') && aiResults.get(id)?.verification === 'verified' &&
-    !aiRestored.has(id) && fields.get(id)?.hasValue !== false;
+  const aiExecutions = [generation?.priorExecution, generation?.execution].filter(isGeneratedExecution);
+  const aiResults = new Map(aiExecutions.flatMap((run) => run?.results ?? []).map((result) => [result.fieldId, result]));
+  const aiRestored = new Set(aiExecutions.flatMap((run) => run?.restorations ?? [])
+    .filter(({ status }) => status === 'RESTORED').map(({ id }) => id));
+  const filledAI = (id: string) => {
+    const result = aiResults.get(id);
+    const field = fields.get(id);
+    const revision = generation?.filledValueRevisions?.[id];
+    return Boolean(result && ['FILLED', 'ALREADY_CORRECT'].includes(result.status) && result.verification === 'verified' &&
+      !aiRestored.has(result.id) && field?.hasValue && (!revision || revision === field.valueRevision));
+  };
   const reviewedByField = new Map(localExecutions.toReversed().flatMap((execution) => execution.results
     .filter(({ fieldId }) => generation && drafts[fieldId]?.override.proposal?.requestId === generation.request.requestId)
     .map((result) => [result.fieldId, result] as const)));
@@ -322,7 +334,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       !operation && (field.required || field.type === 'file' || entry.status === 'NEEDS_REVIEW' && entry.formatted !== null);
   });
   const attentionIds = new Set(attention.map(({ field }) => field.id));
-  const controlsBusy = executing || starting || generationBusy || Boolean(recovery) || !draftsLoaded || !documents.loaded || storageError;
+  const controlsBusy = pageReadOnly || executing || starting || generationBusy || Boolean(recovery) || !draftsLoaded || !documents.loaded || storageError;
   const retry = selected.filter(({ field }) => failed.has(field.id));
   const needle = query.trim().toLowerCase();
   const visible = entries.filter(({ entry, field, lane }) => {
@@ -370,6 +382,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   }
 
   async function autofill(regenerate = false, target?: { id: string; facts: string }) {
+    if (pageReadOnly) return;
     if (!plan || !profile || starting || generationBusy) return;
     setStarting(true);
     setGenerationError('');
@@ -382,23 +395,45 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       let priorExecution = previousExecution?.results.some(({ id, undo }) => undo && !previousExecution.restorations.some((row) => row.id === id)) ?
         previousExecution : generation?.priorExecution;
       let standardIssues = false;
+      let profileFillIssue: ExecutionSession['issue'] | undefined;
       if (regenerate && canRestoreAI) {
         const latest = await undoGenerated?.();
         if (!latest) throw new Error('Could not restore the earlier generated answers. Review the fields on the website.');
         fresh = latest;
         priorExecution = isGeneratedExecution(generation?.priorExecution) ? undefined : generation?.priorExecution;
       } else if (!regenerate && !target && selected.length) {
-        const completed = await execute(plan, selected, () => setFillPhase('VERIFYING'));
-        if (!completed || completed.issue || completed.status === 'CANCELLED') {
+        const verifying = () => setFillPhase('VERIFYING');
+        let completed = await execute(plan, selected, verifying);
+        if ((!completed || (completed.issue === 'STALE_SCAN' || completed.issue === 'STALE_PLAN') && !completed.results.length) &&
+          selected.every(({ operation }) => !operation.reviewed && !operation.overwrite && operation.kind !== 'ATTACH_FILE')) {
+          const latest = await refreshScan();
+          if (latest && applicationId(latest, page.documentId) === appId) {
+            const refreshed = prepareAutofillPlan({ scan: latest, tabId: page.tabId, documentId: page.documentId, profile,
+              settings, mappings, documents, documentRevision, jobRevision, savedResumeContext: savedResume })({ overrides: analyzed?.overrides, bindings });
+            const original = new Map(selected.map((item) => [item.field.id, item]));
+            const latestFields = new Map(latest.fields.map((field) => [field.id, field]));
+            const retry = refreshed.entries.flatMap((entry) => {
+              const field = latestFields.get(entry.fieldId);
+              const previous = original.get(entry.fieldId);
+              if (!field || !previous || reviewFieldIdentity(field) !== reviewFieldIdentity(previous.field)) return [];
+              const next = approvedOperation(entry, field, analyzed?.overrides[field.id], profile.personal.countryCallingCode);
+              return next && JSON.stringify(next.operation) === JSON.stringify(previous.operation) ? [next] : [];
+            });
+            if (retry.length) completed = await execute(refreshed, retry, verifying, latest);
+            standardIssues = retry.length !== selected.length;
+          }
+        }
+        if (completed?.status === 'CANCELLED') {
           traceAutofill('AUTOFILL_FAILED', { ...trace, reason: completed?.issue ?? completed?.status ?? 'EXECUTION_UNAVAILABLE' });
-          setFillPhase(completed?.status === 'CANCELLED' ? 'CANCELLED' : 'FAILED');
+          setFillPhase('CANCELLED');
           return;
         }
-        standardIssues = completed.status === 'COMPLETED_WITH_ERRORS';
+        standardIssues ||= !completed || Boolean(completed.issue) || completed.status !== 'COMPLETED';
+        profileFillIssue = completed?.issue;
         const latest = await refreshScan();
         if (!latest) throw new Error('The application changed during Autofill. Scan the current page and retry.');
         fresh = latest;
-        if (completed.owner && completed.results.some(({ undo }) => undo)) priorExecution = completed;
+        if (completed?.owner && completed.results.some(({ undo }) => undo)) priorExecution = completed;
       }
       const preferences = aiUnavailable ? undefined : await readGenerationPreferences();
       const documentPreferences = await readDocumentPreferences();
@@ -438,7 +473,7 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         documents: resolved.context, manualJobDescription: scopedResumes.jobDescription?.text,
         savedResumeContext: nextSavedResume, savedPreferences: savedSettings };
       const questions = autofillGenerationQuestions(next, 'ALL_TEXTAREAS', true,
-        target?.id, regenerate)
+        target?.id, regenerate, target?.facts)
         .filter(({ id, revision }) => target ? id === target.id : regenerate || !needsFacts.has(id) ||
           revision !== questionRevisions.get(id) || resolved.context?.revision !== documentRevision ||
           nextJobRevision !== jobRevision);
@@ -468,11 +503,11 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         } : undefined;
       const context = { ...trace, requestId: request.requestId, fieldIds: questions.map(({ fieldId }) => fieldId), count: questions.length };
       traceAutofill('AI_QUESTIONS_COLLECTED', context);
-      await saveGenerationSession({ ...startGeneration(request), captureDiagnostics,
-        windowId: page.windowId, pageUrl: page.url,
+      await saveGenerationSession({ ...startGeneration(request), captureDiagnostics, filledValueRevisions: generation?.filledValueRevisions,
+        windowId: page.windowId, pageUrl: page.url, pageId: page.documentId,
         resumeAssociationKey: resumeScope && resumeAssociationKey(resumeScope),
         resumeAssociationRevision: resumeScope && resumeAssociationRevision(scopedResumes.associations),
-        resumeRevision: nextSavedResume, priorExecution, priorUnresolved, profileFillFailed: standardIssues });
+        resumeRevision: nextSavedResume, priorExecution, priorUnresolved, profileFillFailed: standardIssues, profileFillIssue });
       setCaptureDiagnostics(false);
       traceAutofill('AI_REQUEST_PREPARED', context);
       void trackPreparation?.('AI_GENERATION_STARTED', `generation:${request.requestId}`, (record) => {
@@ -540,8 +575,20 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const verifiedAI = aiQuestions.filter(({ fieldId }) => filledAI(fieldId) || filledReview(fieldId)).length;
   const validatedAI = currentGeneration?.answers.filter(({ status }) => status === 'ready').length ?? 0;
   const minorOmissions = currentGeneration?.answers.filter((answer) => answer.status === 'ready' && answer.optionalOmissions?.length).length ?? 0;
-  const unresolvedAI = new Set([...aiQuestions.map(({ id }) => id), ...questionNotes.keys()]
-    .filter((id) => fields.get(id)?.hasValue === false && !filledAI(id))).size;
+  const pendingIds = new Set(generationBusy ? aiQuestions.filter(({ id }) => !currentGeneration?.completedQuestions?.includes(id)).map(({ fieldId }) => fieldId) : []);
+  const textareaStatus = entries.filter(({ field }) => isMultiline(field) && field.visible && field.interactable).map(({ entry, operation, field }) => {
+    const generated = filledAI(field.id) || filledReview(field.id);
+    const status = field.hasValue ? field.invalid || field.adapter?.invalid || generated && (partialQuestions.has(field.id) || !sameApplicantContext) ?
+      'incomplete' : generated ? 'completeAI' : 'existing' :
+      pendingIds.has(field.id) ? 'pending' : entry.status === 'SKIPPED' || !operation && (aiBlocked || manualOnly(field)) ? 'skipped' : 'empty';
+    return { status, required: field.required };
+  });
+  const countStatus = (status: string) => textareaStatus.filter((field) => field.status === status).length;
+  const completeAITextareas = countStatus('completeAI');
+  const existingTextareas = countStatus('existing');
+  const incompleteTextareas = countStatus('incomplete');
+  const unresolvedAI = countStatus('empty');
+  const needAttention = incompleteTextareas + unresolvedAI;
   const unavailable = !profile ? 'Select an applicant profile to autofill.' :
     !draftsLoaded || !documents.loaded ? 'Loading answers and documents…' :
     storageError ? 'Answer drafts could not be loaded. Reopen the panel to retry.' :
@@ -566,9 +613,17 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     {(generationError || currentGeneration?.error) && <p role="alert" className="mb-2 text-xs text-rose-800">{generationError || currentGeneration?.error}</p>}
     {plan && <fieldset disabled={executing} className="min-w-0">
       <dl aria-label="Autofill summary" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-700">
-        {Object.entries({ 'Detected textareas': entries.filter(({ field }) => isMultiline(field)).length,
-          'Filled textareas': entries.filter(({ field }) => isMultiline(field) && field.hasValue === true && !field.invalid && !field.adapter?.invalid).length,
-          'Unresolved textareas': unresolvedAI })
+        {Object.entries({ 'Detected textareas': textareaStatus.length,
+          'Filled textareas': completeAITextareas + existingTextareas + incompleteTextareas,
+          'Complete AI answers': completeAITextareas,
+          'Existing or manual answers': existingTextareas,
+          'Filled but incomplete': incompleteTextareas,
+          'Unresolved textareas': unresolvedAI,
+          'Skipped textareas': countStatus('skipped'),
+          ...(generationBusy && { 'Pending textareas': countStatus('pending') }),
+          'Questions needing attention': needAttention,
+          ...(needAttention > 0 && { 'Required questions needing attention': textareaStatus.filter(({ status, required }) =>
+            required && (status === 'empty' || status === 'incomplete')).length }) })
           .map(([label, count]) => <div key={label} className="flex items-baseline gap-1">
             <dt>{label}</dt><dd className="font-semibold tabular-nums text-slate-950">{count}</dd>
           </div>)}
@@ -577,14 +632,23 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
     </fieldset>}
     <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining}
       aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
-      phase={displayPhase === 'COMPLETED' && (remaining || aiCount) ? 'PARTIALLY_COMPLETED' : displayPhase}
+      phase={displayPhase === 'COMPLETED' && (remaining || aiCount || incompleteTextareas) ? 'PARTIALLY_COMPLETED' : displayPhase}
       disabledReason={unavailable}
       fillingTextarea={currentGeneration?.processing?.stage === 'filling'}
-      generationProgress={generationBusy && aiQuestions.length ? `${Math.min(processed + 1, aiQuestions.length)} of ${aiQuestions.length}` : undefined}
-      blocked={executing || starting || generationBusy || !profile || !plan || !draftsLoaded || !documents.loaded || storageError}
+      generationProgress={generationPhase === 'GENERATING_AI_ANSWERS' && aiQuestions.length ? `${Math.min(processed + 1, aiQuestions.length)} of ${aiQuestions.length}` : undefined}
+      blocked={pageReadOnly || executing || starting || generationBusy || !profile || !plan || !draftsLoaded || !documents.loaded || storageError}
       generationBusy={generationBusy} priorUndo={priorUndo} undoBusy={executing || starting} fill={() => void autofill()} stop={stop}
       undo={() => { setFillPhase('IDLE'); undo(); }} recovery={recovery}
       retry={plan && retry.length ? () => fillReviewed(plan, retry) : undefined} />
+    {questionNotes.size > 0 && <details className="mt-2 text-xs" aria-label="Questions needing attention">
+      <summary className="cursor-pointer font-medium">Questions needing attention</summary>
+      <ul aria-label="Missing information and field issues" className="mt-1 space-y-1">
+        {[...questionNotes].map(([id, note]) => {
+          const field = fields.get(id);
+          return field && <li key={id}><p className="font-medium">{questionText(field)}</p><p>{note}</p></li>;
+        })}
+      </ul>
+    </details>}
     <details className="mt-3 rounded-lg border border-slate-200 bg-white text-sm" aria-label="Advanced diagnostics">
       <summary className="cursor-pointer px-3 py-2 font-medium text-slate-700">Advanced Diagnostics</summary>
       <div className="space-y-3 border-t border-slate-100 px-3 py-2">
@@ -620,12 +684,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           <dt>Successfully filled</dt><dd>{verifiedAI}</dd>
           <dt>Failed questions</dt><dd>{failedAI.size}</dd>
         </dl>
-        {questionNotes.size > 0 && <ul aria-label="Missing information and field issues" className="space-y-1 text-xs">
-          {[...questionNotes].map(([id, note]) => {
-            const field = fields.get(id);
-            return field && <li key={id}><p className="font-medium">{questionText(field)}</p><p>{note}</p></li>;
-          })}
-        </ul>}
         {currentGeneration?.issues.length ? <ul aria-label="AI failure reasons" className="space-y-1 text-xs">
           {currentGeneration.issues.map(({ questionId, code, message }, index) => <li key={`${questionId ?? code}-${index}`}>
             {questionId && fields.has(questionId) ? `${questionText(fields.get(questionId)!)} — ` : ''}{message}

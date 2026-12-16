@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, ollamaPipelineRevision, writingLanguages, writingLengths, writingStyles,
   type GenerationPreferences } from '../../models/ai';
-import type { GenerationSession } from '../../core/ai/GenerationSession';
+import { generationPending, type GenerationSession } from '../../core/ai/GenerationSession';
 
 const preferencesKey = 'preferences.ai.v1';
 const sessionPrefix = 'application.ai-session.';
@@ -64,7 +64,7 @@ export async function pendingAutomaticSessions() {
     if (!key.startsWith(sessionPrefix)) return [];
     const session = value as GenerationSession;
     return session?.request?.preferences?.provider === 'OLLAMA_LOCAL' && typeof session.windowId === 'number' &&
-      ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(session.status) ? [session] : [];
+      generationPending(session) ? [session] : [];
   });
 }
 
@@ -101,19 +101,20 @@ export async function updateGenerationSession(tabId: number, profileId: string, 
 export async function saveGenerationSession(next: GenerationSession, expectedRequestId?: string) {
   const { tabId, profileId } = next.request.scope;
   const key = sessionKey(tabId, profileId);
-  await navigator.locks.request(key, async () => {
+  await navigator.locks.request(sessionPrefix + tabId, () => navigator.locks.request(key, async () => {
     const current = await readGenerationSession(tabId, profileId);
     if (expectedRequestId && current?.request.requestId !== expectedRequestId) {
       throw new Error('The active request changed. Reopen the panel before continuing.');
     }
-    if (!expectedRequestId && current?.request.requestId !== next.request.requestId &&
-      current?.request.preferences.provider === 'OLLAMA_LOCAL' &&
-      current.request.pipelineRevision === ollamaPipelineRevision &&
-      ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(current.status)) {
-      throw new Error('An AI request is already in progress. Wait for it or cancel it before retrying.');
+    if (!expectedRequestId && next.request.preferences.provider === 'OLLAMA_LOCAL') {
+      const pending = await pendingAutomaticSessions();
+      if (pending.some(({ request }) => request.scope.tabId === tabId && request.requestId !== next.request.requestId &&
+        request.pipelineRevision === ollamaPipelineRevision)) {
+        throw new Error('An AI request is already in progress for this tab. Wait for it or cancel it before retrying.');
+      }
     }
     await browser.storage.session.set({ [key]: next });
-  });
+  }));
 }
 
 export async function removeGenerationSessions(tabId: number) {

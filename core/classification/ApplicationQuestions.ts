@@ -21,13 +21,24 @@ export function questionText(field: ScannedField) {
   return [question, field.accessibleDescription, field.instructions].filter((text, index, values) => text && values.indexOf(text) === index).join('\n');
 }
 
+export function readableQuestion(field: ScannedField) {
+  const wording = field.question ?? field.label ?? field.accessibleName;
+  if (!wording || !field.warnings.includes(incompleteQuestionWarning)) return wording;
+  // A complete preceding request can be answered without reconstructing an unfinished instruction.
+  const complete = wording.replace(/(?:\.{3}|…)(?:\s*(?:read|show|see) more)?\s*$/i, '').trim();
+  let lastRequest = 0;
+  for (const match of complete.matchAll(/[?](?=\s|$)|[.!](?=\s+(?:[A-Z]|$)|$)/g)) lastRequest = match.index + 1;
+  const request = complete.slice(0, lastRequest).trim();
+  return /\?|^(?:describe|explain|tell|share|give|provide|list|walk)\b/i.test(request) ? request : null;
+}
+
 export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'original' | 'classification'>) {
   const text = normalizeText([questionText(field), field.section, field.name, field.htmlId, field.placeholder, field.autocomplete].join(' '));
   return (field.type === 'textarea' || field.type === 'editable' && field.multiline === true) && !field.dropdown &&
     field.visible && field.interactable && !field.disabled && !field.readOnly &&
     // A required field may already show a missing-value error. Execution checks validity after the write.
     field.hasValue === false && (!field.invalid || field.required) && !field.adapter?.invalid &&
-    !field.warnings.includes(incompleteQuestionWarning) && !manualOnly(field) && !questionBlocksAI(field) &&
+    Boolean(readableQuestion(field)) && !manualOnly(field) && !questionBlocksAI(field) &&
     !entry?.original.sensitive && !entry?.classification.sensitive &&
     entry?.original.category !== 'Personal' && entry?.classification.category !== 'Personal' &&
     !protectedQuestion(text) && !referenceContext.test(text) &&
@@ -38,7 +49,8 @@ export function aiEligible(field: ScannedField, entry?: Pick<PlanEntry, 'origina
 export function questionRevision(field: ScannedField) {
   return JSON.stringify([field.frameId, field.formId, field.sectionId, field.type, field.tagName, field.role,
     field.name, field.htmlId, field.label, field.question, field.accessibleName, field.accessibleDescription,
-    field.instructions, field.required, Object.entries(field.constraints).sort(([a], [b]) => a.localeCompare(b))]);
+    field.instructions, field.required, field.warnings.includes(incompleteQuestionWarning),
+    Object.entries(field.constraints).sort(([a], [b]) => a.localeCompare(b))]);
 }
 
 export interface ApplicationQuestion {
@@ -58,6 +70,7 @@ export interface ApplicationQuestion {
   aiEligible: boolean;
   hasValue: boolean;
   revision: string;
+  answerablePrompt?: string;
 }
 
 export function collectApplicationQuestions(scan: ScanResult, plan?: AutofillPlan): ApplicationQuestion[] {
@@ -79,6 +92,7 @@ export function collectApplicationQuestions(scan: ScanResult, plan?: AutofillPla
         section: field.section, status: entry?.status ?? 'unanswered',
         approvedAnswer: entry?.reviewStatus === 'approved' ? entry.formatted ?? undefined : undefined,
         aiEligible: aiEligible(field, entry), hasValue: field.hasValue, revision: questionRevision(field),
+        ...(field.warnings.includes(incompleteQuestionWarning) && { answerablePrompt: readableQuestion(field) ?? undefined }),
       }];
     } catch (error) {
       traceScan('question-collection-failed', { scanId: scan.id, frameId: field.frameId }, error);

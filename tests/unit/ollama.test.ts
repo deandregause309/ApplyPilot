@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { env } from 'node:process';
-import { checkOllama, generateOllamaBatches, ollama, ollamaChatRequest } from '../../core/ai/Ollama';
+import { bindOllamaAnswer, checkOllama, generateOllamaBatches, ollama, ollamaChatRequest } from '../../core/ai/Ollama';
 import { validateGeneratedAnswer, type GenerationRequest } from '../../core/ai/AnswerGeneration';
 import { defaultGenerationPreferences, ollamaEndpoint } from '../../models/ai';
 import { validateFreeText } from '../../core/classification/FreeText';
+import { questionCategory } from '../../core/classification/FreeText';
 
 const preferences = defaultGenerationPreferences;
 const tags = () => Response.json({ models: [{ model: preferences.model }, { name: 'qwen2.5:0.5b' },
@@ -22,6 +23,139 @@ const request: GenerationRequest = {
 const generate = (signal = new AbortController().signal) => ollama.generate(request, signal);
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('validates prospective interest without requiring historical evidence and rejects invented work', () => {
+  const originalQuestion = 'What interests you about Example Lab or this position?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
+  const context = { ...request, job: { ...request.job, description: 'Example Lab. Develop microscopy models.' }, questions: [question] };
+  const row = { questionId: question.id, status: 'ready', evidence: [], missingInformation: [] };
+  const validate = (answer: string) => validateGeneratedAnswer({ ...row, answer }, context, question);
+  expect(validate('I am interested in developing microscopy models.')).toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validate('At Example Lab, I would develop microscopy models.')).toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validate('I am interested in developing microscopy models. I led a sequencing team.')).toMatchObject({ ok: false });
+  expect(validate('I am interested in developing drug discovery tools.')).toMatchObject({ ok: false });
+  expect(ollamaChatRequest(context).messages[0]?.content).toContain('prospective expression of interest');
+});
+
+it('rejects a grounded fragment when the question asks for a production model change', () => {
+  const originalQuestion = 'Describe a production model migration. How did you decide the new model was ready and detect regressions?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const context = { ...request, questions: [question], applicant: { ...request.applicant, summary: 'I built human review loops.' } };
+  const result = validateGeneratedAnswer({ questionId: question.id, status: 'ready', answer: 'I built human review loops.', evidence: ['S2'] }, context, question);
+  expect(result).toMatchObject({ ok: false, error: { kind: 'irrelevant' } });
+  expect(JSON.parse(ollamaChatRequest(context).messages[1]!.content).requiredAnswerComponents).toHaveLength(3);
+});
+
+it('accepts documented written durations for the requested technologies', () => {
+  const originalQuestion = 'Describe your 3+ years of professional experience delivering React and TypeScript software to production.';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const documented = 'I delivered React and TypeScript software to production for five years.';
+  const context = { ...request, questions: [question], applicant: { ...request.applicant, summary: documented } };
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: ['S2'], answer: documented }, context, question))
+    .toMatchObject({ ok: true, value: { status: 'ready' } });
+});
+
+it('requires a measurement method for a multistep system and marks missing consistency checks as incomplete', () => {
+  const originalQuestion = 'Describe a multistep agentic workflow you designed. How did you measure accuracy and consistency at each step?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const method = 'I scored citation accuracy against reference articles using an internal test set.';
+  const context = { ...request, questions: [question], applicant: { ...request.applicant,
+    summary: 'I designed a retrieval workflow. ' + method } };
+  const row = { questionId: question.id, status: 'ready', evidence: ['S2'] };
+  expect(validateGeneratedAnswer({ ...row, answer: 'I designed a retrieval workflow.' }, context, question))
+    .toMatchObject({ ok: false, error: { kind: 'irrelevant' } });
+  expect(validateGeneratedAnswer({ ...row, answer: method }, context, question))
+    .toMatchObject({ ok: true, value: { status: 'partial_evidence', missingInformation: [expect.stringContaining('consistency')] } });
+});
+
+it('preserves a partial result for a supported response to the readable portion of a clipped question', () => {
+  const question = { ...request.questions[0]!, answerablePrompt: 'What is a registered agent?',
+    originalQuestion: 'What is a registered agent? In your answer also…' };
+  const context = { ...request, questions: [question] };
+  const validated = validateGeneratedAnswer({ questionId: question.id, status: 'ready',
+    answer: 'A registered agent receives legal notices on behalf of a business.' }, context, question);
+  expect(validated).toMatchObject({ ok: true, value: { status: 'partial_evidence', missingInformation: [expect.stringContaining('cut off')] } });
+  if (validated.ok) expect(validateGeneratedAnswer(validated.value, context, question)).toEqual(validated);
+  expect(JSON.parse(ollamaChatRequest(context).messages[1]!.content).questions[0]).toMatchObject({
+    question: question.originalQuestion, answerablePrompt: question.answerablePrompt,
+  });
+});
+
+it('keeps grounded experience incomplete when an optimization answer omits the method and result', () => {
+  const originalQuestion = 'Describe a time when you optimized a machine learning protocol that led to an improvement.';
+  const question = { ...request.questions[0]!, constraints: {}, originalQuestion, category: questionCategory(originalQuestion) };
+  const context: GenerationRequest = { ...request, questions: [question], applicant: { ...request.applicant,
+    additionalFacts: 'I developed predictive analytics and behavioral segmentation workflows.' } };
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: ['S2'],
+    answer: context.applicant.additionalFacts }, context, question))
+    .toMatchObject({ ok: true, value: { status: 'partial_evidence', missingInformation: [expect.stringContaining('method'), expect.stringContaining('result')] } });
+  expect(questionCategory('What is the most exciting discovery you made using computational methods?')).toBe('Research and discovery');
+});
+
+it('allows a proposed technical approach while keeping claims of prior work grounded', () => {
+  const originalQuestion = 'How would you tune an image classifier with imbalanced classes?';
+  const question = { ...request.questions[0]!, originalQuestion, constraints: {}, category: questionCategory(originalQuestion) };
+  const context = { ...request, questions: [question] };
+  const row = { questionId: question.id, status: 'ready', evidence: [], missingInformation: [] };
+  expect(validateGeneratedAnswer({ ...row, answer: 'I would compare per-class recall on a stratified validation set.' }, context, question))
+    .toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validateGeneratedAnswer({ ...row, answer: 'I trained classifiers for NASA. I would compare per-class recall.' }, context, question))
+    .toMatchObject({ ok: false });
+  expect(validateGeneratedAnswer({ ...row, answer: 'I would draw on five years of Python experience.' }, context, question))
+    .toMatchObject({ ok: false });
+});
+
+it('keeps a research method and finding together when the resume documents them in adjacent sentences', () => {
+  const originalQuestion = 'What is the most unexpected discovery you made using computational methods?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
+  const context = { ...request, questions: [question], applicant: { ...request.applicant,
+    additionalFacts: 'In an experiment on labeled microscopy volumes, I evaluated classifier errors by depth. I found that errors clustered in deeper slices with low contrast.' } };
+  const row = { questionId: question.id, status: 'ready', evidence: ['S2'],
+    answer: 'I evaluated classifier errors by depth in an experiment on labeled microscopy volumes and found that errors clustered in deeper slices with low contrast.' };
+  expect(validateGeneratedAnswer(row, context, question)).toMatchObject({ ok: true, value: { status: 'ready' } });
+});
+
+it('preserves the response for validation when a model supplies a different question ID', () => {
+  const wrongQuestion = JSON.stringify({ questionId: 'different', status: 'ready', answer: 'A definition.' });
+  expect(bindOllamaAnswer(wrongQuestion, request)).toBe(wrongQuestion);
+});
+
+it('reports missing technology experience before dispatching a question to Ollama', async () => {
+  const originalQuestion = 'Describe your 3+ years of professional experience delivering Go software to production.';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
+  const context = { ...request, questions: [question], applicant: { ...request.applicant,
+    additionalFacts: 'I released reporting applications built with React and TypeScript.' } };
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const result = await generateOllamaBatches(context, new AbortController().signal, async () => {});
+  expect(JSON.parse(result.output)).toMatchObject({
+    answers: [{ questionId: question.id, status: 'needs_information', answer: '' }],
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('rejects a grounded sentence that omits the requested technology and recovers the documented answer', async () => {
+  const originalQuestion = 'Describe your 3+ years of professional experience delivering React software to production.';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion) };
+  const documented = 'From 2019 to 2024, I spent five years delivering React software to production.';
+  const context = { ...request, questions: [question], applicant: { ...request.applicant,
+    additionalFacts: documented + ' I maintained its release pipeline.' } };
+  const unrelated = { status: 'ready', answer: 'I maintained its release pipeline.', evidence: ['S2'], missingInformation: [] };
+  expect(validateGeneratedAnswer({ ...unrelated, questionId: question.id }, context, question)).toMatchObject({ ok: false });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify(unrelated) } });
+  }));
+  const result = await generateOllamaBatches(context, new AbortController().signal, async () => {}, {
+    validate(output, batch) {
+      const row = JSON.parse(output).answers[0];
+      const validated = validateGeneratedAnswer(row, batch, question);
+      return validated.ok ? { answers: [validated.value], issues: [] } : { issues: [validated.error] };
+    },
+  });
+  expect(JSON.parse(result.output)).toMatchObject({ answers: [{ status: 'ready', answer: documented }] });
+});
 
 it('accepts loopback HTTP endpoints with configurable ports and rejects external URLs', () => {
   expect(ollamaEndpoint('http://127.0.0.1:8080/')).toBe('http://127.0.0.1:8080');

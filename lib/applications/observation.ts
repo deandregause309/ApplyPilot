@@ -1,3 +1,4 @@
+import { browserId } from '../browser-id';
 import { browser } from 'wxt/browser';
 import { createFormScanner } from '../../core/scanner/FormScanner';
 import { confirmationEvidence, isApplicationSubmit } from '../../core/applications/submission';
@@ -10,7 +11,7 @@ export function observeApplications(document: Document) {
   let closed = false;
   let suspended = false;
   let route = document.URL;
-  let pageId = crypto.randomUUID();
+  let pageId = browserId();
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +98,7 @@ export function observeApplications(document: Document) {
     if (closed || suspended || document.URL === route) return;
     stopWatching();
     route = document.URL;
-    pageId = crypto.randomUUID();
+    pageId = browserId();
     attempts = 0;
     lastReport = '';
     lastScan = undefined;

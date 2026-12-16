@@ -85,13 +85,19 @@ export function buildApplicantContext(profile: ApplicantProfile,
     });
     return [id, passages];
   }));
+  const initialResumeEvidence = Object.fromEntries(grounding.questions.map(({ id, text }) => {
+    const selected = new Set(selectResumeEvidence(index, text, grounding.job, documents.limit).map(({ id }) => id));
+    const available = resumeEvidence[id] ?? [];
+    const initial = available.filter(({ id }) => selected.has(id));
+    return [id, initial.length ? initial.map(({ id }) => id) : available.slice(0, 7).map(({ id }) => id)];
+  }));
   return { ...base, documentContext: { tailored: true as const, sections: [],
-    warning: 'The full resume exceeded the context budget. Relevant passages were included.' }, resumeEvidence };
+    warning: 'The full resume exceeded the context budget. Relevant passages were included.' }, resumeEvidence, initialResumeEvidence };
 }
 
 type BuiltApplicantContext = ReturnType<typeof buildApplicantContext>;
 export type ApplicantContext = Omit<BuiltApplicantContext, 'documentContext' | 'resumeEvidence'> &
-  Partial<Pick<BuiltApplicantContext, 'documentContext' | 'resumeEvidence'>>;
+  Partial<Pick<BuiltApplicantContext, 'documentContext' | 'resumeEvidence'>> & { initialResumeEvidence?: Record<string, string[]> };
 
 function documentEvidence(sections: readonly ResumeSection[]) {
   return sections.flatMap(({ text, section, document }) =>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import console from 'node:console';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export async function exerciseOllama({ id, panel, host, other, send, page, ui, evaluate, text, click, fixture, eventually }) {
   const model = 'qwen2.5:0.5b';
@@ -44,7 +45,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
         answers: input.questions.toReversed().map(({ question, questionId }) => responses.has(question) ?
           { questionId, status: question === partialProject ? 'partial_evidence' : 'ready', answer: responses.get(question),
             ...(question === partialProject && { missingInformation: [projectGap] }), ...((question === project || question === partialProject) && {
-            evidence: [input.applicantSources.find(({ text }) => text === projectEvidence)?.id],
+            evidence: [input.applicantSources.find(({ text }) => text === responses.get(question))?.id],
           }) } :
           { questionId, status: 'needs_information', answer: '', missingInformation: ['Provide documented applicant experience.'] }),
       }) },
@@ -64,7 +65,7 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
   const getRun = (target = panel) => evaluate(target, `(async () => Object.values(await chrome.storage.session.get(null))
     .filter(run => run?.request?.preferences.provider === 'OLLAMA_LOCAL')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0])()`);
-  const status = (expected, target = panel, polls = expected === 'failed' ? 210 : 75) => eventually(expected + ' generation', async () => {
+  const status = (expected, target = panel, polls = 250) => eventually(expected + ' generation', async () => {
     const run = await getRun(target);
     return run?.status === expected && run;
   }, polls).catch(async (error) => {
@@ -73,16 +74,17 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
       execution: run?.execution?.status, results: run?.execution?.results.map(({ status, verification }) => ({ status, verification })) }), { cause: error });
   });
   const submitted = () => page('document.querySelector("form")?.dataset.submissions');
-  const uploadProjectResume = async () => {
-    await eventually('upload control enabled', () => ui('Boolean(document.querySelector(\'input[aria-label="Upload Tailored Resume"]:enabled\'))'));
-    await ui(`(() => {
-      const input = document.querySelector('input[aria-label="Upload Tailored Resume"]');
+  const uploadProjectResume = async (evidence = projectEvidence, filename = 'project.txt') => {
+    await eventually('upload control enabled', () => ui(`(() => {
+      const input = document.querySelector('input[aria-label="Upload Tailored Resume"]:enabled');
+      if (!input) return false;
       const files = new DataTransfer();
-      files.items.add(new File([${JSON.stringify(projectEvidence)}], 'project.txt', { type: 'text/plain' }));
+      files.items.add(new File([${JSON.stringify(evidence)}], ${JSON.stringify(filename)}, { type: 'text/plain' }));
       input.files = files.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
-    await text('project.txt · Ready for AI');
+      return true;
+    })()`));
+    await text(filename + ' · Ready for AI');
   };
   try {
     const [first, second] = await ui(`(async () => {
@@ -106,6 +108,61 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     })()`));
     await text('Connected');
     await click('Autofill');
+
+    const concurrentFixtures = [[host, 'first-application', project, projectEvidence],
+      [other, 'second-application', partialProject, 'I delivered a clinical appointment scheduling dashboard.']];
+    for (const [target, name, question, evidence] of concurrentFixtures) {
+      if (target === other) await ui(`(async () => {
+        const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
+        await chrome.storage.local.set({ applicantProfiles: { ...applicantProfiles, activeProfileId: ${JSON.stringify(second)} } });
+      })()`);
+      await fixture('codex-background', target === host ? 'https://jobs.lever.co' : 'https://career.fixture.invalid', target);
+      await evaluate(target, `(() => {
+        document.querySelector('label[for="agent"]').textContent = ${JSON.stringify(question)};
+        document.querySelector('#optional').closest('label').remove();
+      })()`);
+      await click('Scan Page');
+      await uploadProjectResume(evidence, name + '.txt');
+      responses.set(question, evidence);
+      await click('Autofill application');
+      const persisted = await eventually('persisted ' + name, async () => {
+        const run = await getRun();
+        return run?.status === 'generating' && run.request.questions[0]?.originalQuestion === question && run;
+      });
+      assert.equal(await ui(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'applypilot/ai-generation', action: 'generate',
+        requestId: persisted.request.requestId, tabId: persisted.request.scope.tabId, profileId: persisted.request.scope.profileId,
+        windowId: persisted.windowId })})`), false);
+      if (target === host) await eventually('first concurrent model request', () => requests[0]);
+    }
+    await send('Page.navigate', { url: 'about:blank' }, panel);
+    await delay(1200);
+    assert.equal(requests.length, 1, 'Only one application may send a model request at a time');
+    mode = 'reply';
+    requests[0].send();
+    for (const [target, , question] of concurrentFixtures) {
+      await eventually('independent textarea write', async () =>
+        await evaluate(target, 'document.querySelector("#agent").value') === responses.get(question));
+    }
+    assert.equal(requests.length, 2);
+    for (const [index, [, , , evidence]] of concurrentFixtures.entries()) {
+      const sources = requests[index].input.applicantSources.map(({ text }) => text);
+      assert.deepEqual(sources, [evidence]);
+    }
+    await send('Page.navigate', { url: panelUrl }, panel);
+    for (const [target, , , evidence] of concurrentFixtures.toReversed()) {
+      await send('Page.bringToFront', {}, target);
+      const profileId = target === host ? first : second;
+      await ui(`(async () => {
+        const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
+        await chrome.storage.local.set({ applicantProfiles: { ...applicantProfiles, activeProfileId: ${JSON.stringify(profileId)} } });
+      })()`);
+      assert.equal(await evaluate(target, 'document.querySelector("#agent").value'), evidence);
+      await click('Undo Autofill', undefined, 240);
+      await eventually('only the active application was restored', () => evaluate(target, '!document.querySelector("#agent").value'));
+    }
+    responses.set(partialProject, projectEvidence);
+    mode = 'hold';
+    requests.length = 0;
     await fixture('textarea', 'https://jobs.lever.co');
     await eventually('React textarea', () => page('Boolean(document.getElementById("phase8-controlled"))'));
     await page(`(() => {
@@ -153,9 +210,10 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.equal(reviewed.draftAttempts, undefined);
     assert.equal(reviewed.lastPrompt, undefined);
     const questionsSent = requests.flatMap(({ input }) => input.questions.map(({ question }) => question));
-    for (const expected of [definition, reactQuestion, 'Describe a past project.', 'What is an index?', 'What is a transaction?']) {
+    for (const expected of [definition, reactQuestion, 'Describe a past project.', 'What is an index?']) {
       assert.ok(questionsSent.includes(expected), JSON.stringify(questionsSent));
     }
+    assert.ok(!questionsSent.includes('What is a transaction?'), 'A textarea populated before its turn needs no model request');
     assert.ok(reviewed.request.questions.some(({ required }) => !required));
     assert.equal(reviewed.execution.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified').length, 2);
     assert.ok(reviewed.answers.some(({ status }) => status === 'needs_information'));
@@ -230,17 +288,18 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.equal(await page('document.querySelector("#agent").value'), '');
 
     const isolated = await start();
-    await ui(`(async () => {
+    const originalProfiles = await ui(`(async () => {
       const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
-      await chrome.storage.local.set({ applicantProfiles: { ...applicantProfiles, activeProfileId: ${JSON.stringify(second)} } });
+      const now = new Date().toISOString();
+      await chrome.storage.local.set({ applicantProfiles: { ...applicantProfiles, profiles: applicantProfiles.profiles.map(profile =>
+        profile.id === ${JSON.stringify(first)} ? { ...profile, updatedAt: now, contextUpdatedAt: now,
+          professional: { summary: 'Verified profile edit during generation.' } } : profile) } });
+      return applicantProfiles;
     })()`);
     isolated.send();
     assert.match((await status('failed')).error, /applicant/);
     assert.equal(await page('document.querySelector("#agent").value'), '');
-    await ui(`(async () => {
-      const { applicantProfiles } = await chrome.storage.local.get('applicantProfiles');
-      await chrome.storage.local.set({ applicantProfiles: { ...applicantProfiles, activeProfileId: ${JSON.stringify(first)} } });
-    })()`);
+    await ui(`chrome.storage.local.set({ applicantProfiles: ${JSON.stringify(originalProfiles)} })`);
 
     await ui(`(async () => {
       const { 'preferences.ai.v1': settings } = await chrome.storage.local.get('preferences.ai.v1');
@@ -261,13 +320,24 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await send('ServiceWorker.enable', {}, other);
     await send('ServiceWorker.stopAllWorkers', {}, other);
     await eventually('service worker suspended', async () => (await serviceWorker())?.targetId !== original.targetId);
-    await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
-    assert.match((await status('failed')).error, /interrupted/);
-    assert.equal(requests.filter(({ input }) => input.requestId === interrupted.input.requestId).length, 1);
     mode = 'reply';
-    await click('Autofill application');
-    await status('completed');
+    await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
+    const restarted = await status('completed');
+    const restartedQuestion = restarted.request.questions.find(({ originalQuestion }) => originalQuestion === definition);
+    assert.equal(restarted.dispatchCounts[restartedQuestion.id], 2);
+    assert.equal(requests.filter(({ input }) => input.requestId === interrupted.input.requestId).length, 1);
     assert.equal(await page('document.querySelector("#agent").value'), responses.get(definition));
+    mode = 'hold';
+    await fixture('standard');
+    const beforeNavigation = await start();
+    await fixture('codex-background', 'https://jobs.lever.co');
+    beforeNavigation.send();
+    await eventually('navigation invalidates the pending answer', async () => {
+      const run = await getRun();
+      return run?.status === 'cancelled' || run?.status === 'failed' && /application (?:URL|document|tab) changed/i.test(run.error ?? '');
+    });
+    assert.equal(await page('document.querySelector("#agent").value'), '');
+    mode = 'reply';
     const requestsBeforeRestriction = requests.length;
     await fixture('codex-background');
     await page(`document.querySelector('label[for="agent"]').append(' (Please do not use AI for any part of your application.)')`);
@@ -301,10 +371,12 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     await click('Autofill application');
     const optionalRun = await status('review-required');
     const optionalRequests = requests.slice(beforeOptional);
-    assert.ok(optionalRequests.every(({ input }) => input.questions.length === 1));
-    for (const prompt of [project, experience]) {
-      assert.ok(optionalRequests.some(({ input }) => input.questions.length === 1 && input.questions[0].question === prompt));
-    }
+    const sentQuestions = optionalRequests.map(({ input }) => {
+      assert.equal(input.questions.length, 1);
+      return input.questions[0].question;
+    });
+    assert.ok(sentQuestions.includes(project));
+    assert.ok(!sentQuestions.includes(experience));
     assert.ok(optionalRun.request.questions.every(({ required }) => !required));
     assert.ok(optionalRun.request.questions.some(({ originalQuestion }) => originalQuestion === experience));
     assert.equal(await page('document.querySelector("#optional-definition").value'), responses.get(reactQuestion));
@@ -312,8 +384,18 @@ export async function exerciseOllama({ id, panel, host, other, send, page, ui, e
     assert.equal(await page('document.querySelector("#optional-partial").value'), projectEvidence);
     assert.equal(await page('document.querySelector("#optional-experience").value'), '');
     assert.equal(await page('document.querySelector("#agent").value'), 'Existing required answer');
-    await eventually('missing facts remain visible in diagnostics', () => ui(`
-      document.querySelector('[aria-label="Missing information and field issues"]')?.textContent.includes(${JSON.stringify(projectGap)})`));
+    await eventually('mutually exclusive textarea totals after generation', () => ui(`(() => {
+      const summary = new Map([...document.querySelectorAll('[aria-label="Autofill summary"] dt')].map(label =>
+        [label.textContent, Number(label.nextElementSibling.textContent)]));
+      return summary.get('Detected textareas') === 6 && summary.get('Filled textareas') === 5 &&
+        summary.get('Existing or manual answers') === 1 && summary.get('Complete AI answers') === 3 &&
+        summary.get('Filled but incomplete') === 1 && summary.get('Unresolved textareas') === 1 &&
+        summary.get('Questions needing attention') === 2;
+    })()`));
+    await eventually('missing facts remain visible in diagnostics', () => ui(`(() => {
+      const notes = document.querySelector('[aria-label="Missing information and field issues"]')?.textContent;
+      return notes?.includes(${JSON.stringify(projectGap)}) && notes.includes('Add verified experience using the requested technology.');
+    })()`));
     const regeneratedStart = requests.length;
     await click('Regenerate AI answers');
     await eventually('explicit regenerate starts a new request', async () => {

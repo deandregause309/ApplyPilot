@@ -38,8 +38,8 @@ export function resolveApplicationResume(
   const explicit = candidates.slice(0, 3).find(({ document }) => document);
   const available = upload ? explicit?.source === 'TAILORED' ? explicit : undefined :
     explicit ?? (waitingForAttachment ? undefined : candidates.slice(3).find(({ document }) => document));
-  const enabled = includeResume && Boolean(upload || library || master || available?.source === 'ATTACHED' || waitingForAttachment ||
-    (selected?.useForAI ?? Boolean(attached || fallback)));
+  const enabled = Boolean(upload || includeResume && (library || master || available?.source === 'ATTACHED' || waitingForAttachment ||
+    (selected?.useForAI ?? Boolean(attached || fallback))));
   const choice = enabled ? available : undefined;
   const resume = choice?.document;
   const tailored = Boolean(resume);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
-import { isScanReply, isScanUpdate, type ScanAction, type ScanIssue, type ScanRequest, type ScanState } from '../../lib/messaging/scanner';
+import { isScanReply, isScanUpdate, type ScanAction, type ScanConnection, type ScanIssue, type ScanRequest, type ScanState } from '../../lib/messaging/scanner';
 import { traceScan } from '../../lib/messaging/ScanTrace';
 import { transportError } from '../../lib/messaging/ExecutionTrace';
 
@@ -11,6 +11,8 @@ export function useScanner() {
   const [issue, setIssue] = useState<ScanIssue | null>(null);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
+  const [accessRequested, setAccessRequested] = useState(false);
+  const [connectionTrace, setConnectionTrace] = useState<(ScanConnection & Target & { issue: ScanIssue | null })>();
   const scope = useRef({ target: null as Target | null, revision: 0, request: 0, running: false, pending: false });
 
   const dispatch = useCallback(async (operation: ScanAction) => {
@@ -48,9 +50,10 @@ export function useScanner() {
         scanId: response.state?.latest?.id, fieldCount: response.state?.latest?.counts.total, code: response.issue ?? undefined,
         durationMs: performance.now() - start });
       const resolved = response.state ? { ...response.state, ...target } : null;
+      if (response.connection && (manual || !resolved)) setConnectionTrace({ ...target, ...response.connection, issue: response.issue });
       setState(resolved);
       if (manual || response.issue) setIssue(response.issue);
-      else setIssue((previous) => previous === 'permission' || previous === 'restricted' || previous === 'tab-changed' ? null : previous);
+      else if (resolved) setIssue((previous) => previous === 'permission' || previous === 'restricted' || previous === 'tab-changed' ? null : previous);
       return resolved;
     } catch (error) {
       const code = transportError(error);
@@ -72,6 +75,17 @@ export function useScanner() {
     }
   }, []);
 
+  const requestAccess = useCallback(async () => {
+    const { target, revision } = scope.current;
+    if (!target || typeof browser.permissions.addHostAccessRequest !== 'function') return;
+    try {
+      await browser.permissions.addHostAccessRequest({ tabId: target.tabId });
+      if (revision === scope.current.revision) setAccessRequested(true);
+    } catch {
+      if (revision === scope.current.revision) setAccessRequested(false);
+    }
+  }, []);
+
   useEffect(() => {
     const current = scope.current;
     let disposed = false;
@@ -84,13 +98,15 @@ export function useScanner() {
       setState(null);
       setIssue(null);
       setBusy(false);
+      setAccessRequested(false);
+      setConnectionTrace(undefined);
       setReady(target !== null);
     }
-    function select(tabId: number, tabWindow: number) {
-      reset({ tabId, windowId: tabWindow });
+    function select(tabId: number, tabWindow: number, resetTarget = true) {
+      if (resetTarget) reset({ tabId, windowId: tabWindow });
       const revision = current.revision;
       void dispatch({ action: 'latest' }).then((latest) => {
-        if (!disposed && revision === current.revision && !latest?.auto) {
+        if (!disposed && revision === current.revision && !current.running && !latest?.auto) {
           void dispatch({ action: 'automatic', enabled: true });
         }
       });
@@ -100,10 +116,10 @@ export function useScanner() {
     };
     const onUpdated: Parameters<typeof browser.tabs.onUpdated.addListener>[0] = (tabId, change, tab) => {
       if (!tab.active || tab.windowId !== windowId || tabId !== current.target?.tabId) return;
-      if (change.status === 'loading') {
+      if (change.url) select(tabId, tab.windowId);
+      else if (change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url) {
         reset({ tabId, windowId: tab.windowId });
-        setReady(false);
-      } else if (change.url || change.status === 'complete') select(tabId, tab.windowId);
+      } else if (change.status === 'complete') select(tabId, tab.windowId, false);
     };
     const onRemoved: Parameters<typeof browser.tabs.onRemoved.addListener>[0] = (tabId) => {
       if (current.target?.tabId === tabId) reset(null);
@@ -114,6 +130,9 @@ export function useScanner() {
     const onUpdate: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (message: unknown, sender) => {
       if (sender.id === browser.runtime.id && sender.frameId === 0 && sender.tab?.id === current.target?.tabId &&
         sender.tab?.windowId === windowId && isScanUpdate(message)) void dispatch({ action: 'latest' });
+    };
+    const onAccessGranted = ({ origins }: { origins?: string[] }) => {
+      if (origins?.length && current.target) void dispatch({ action: 'scan' });
     };
 
     const unsubscribe: (() => void)[] = [];
@@ -132,6 +151,8 @@ export function useScanner() {
         unsubscribe.push(() => browser.tabs.onReplaced.removeListener(onReplaced));
         browser.runtime.onMessage.addListener(onUpdate);
         unsubscribe.push(() => browser.runtime.onMessage.removeListener(onUpdate));
+        browser.permissions.onAdded.addListener(onAccessGranted);
+        unsubscribe.push(() => browser.permissions.onAdded.removeListener(onAccessGranted));
         const revision = current.revision;
         const [tab] = await browser.tabs.query({ active: true, windowId: id });
         if (!disposed && current.revision === revision && tab?.id !== undefined) select(tab.id, id);
@@ -150,5 +171,6 @@ export function useScanner() {
     };
   }, [dispatch]);
 
-  return { state, ready, busy, issue, dispatch };
+  return { state, ready, busy, issue, dispatch, accessRequested, connectionTrace,
+    requestAccess: typeof browser.permissions.addHostAccessRequest === 'function' ? requestAccess : undefined };
 }

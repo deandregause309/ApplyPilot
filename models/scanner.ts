@@ -12,6 +12,7 @@ export interface ScanFrame {
   parentId: string | null;
   access: 'accessible' | 'inaccessible';
   locator: Locator | null;
+  applicationUrl?: string;
 }
 
 export interface ScanSection { id: string; label: string | null; frameId: string }

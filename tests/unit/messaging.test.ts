@@ -1,7 +1,49 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkPageConnection } from '../../lib/messaging/page-connection';
 import { isPageConnectionRequest, isPageConnectionResponse, isPagePing } from '../../lib/messaging/protocol';
-import { isSecureApplicationOrigin } from '../../lib/messaging/execution';
+import { executionProtocolVersion, isSecureApplicationOrigin } from '../../lib/messaging/execution';
+import { routeScan } from '../../lib/messaging/scan-routing';
+
+const scannerBrowser = vi.hoisted(() => ({
+  tabs: { query: vi.fn(), sendMessage: vi.fn() },
+  scripting: { executeScript: vi.fn() },
+  storage: { local: { get: vi.fn() } },
+}));
+vi.mock('wxt/browser', () => ({ browser: scannerBrowser }));
+
+describe('scan routing', () => {
+  it('recovers a custom page with authorized injection and reuses the receiver afterward', async () => {
+    const { tabs, scripting, storage } = scannerBrowser;
+    const tab = { id: 12, windowId: 7, url: 'https://careers.example.test/job/42', status: 'loading' };
+    const request = { type: 'applypilot/scanner-request' as const, action: 'scan' as const, requestId: crypto.randomUUID(), tabId: 12, windowId: 7 };
+    const response = { type: 'applypilot/scanner-state', requestId: request.requestId, pageId: crypto.randomUUID(), issue: null,
+      auto: true, latest: null, executionProtocol: executionProtocolVersion };
+    tabs.query.mockReset().mockResolvedValue([tab]);
+    storage.local.get.mockReset().mockResolvedValue({});
+    tabs.sendMessage.mockReset().mockRejectedValueOnce(new Error('Receiving end does not exist')).mockResolvedValue(response);
+    scripting.executeScript.mockReset().mockResolvedValue([{ documentId: 'injected-document' }]);
+
+    await expect(routeScan(request)).resolves.toMatchObject({ issue: null, connection: { injectionAttempted: true, receiver: 'answered' } });
+    expect(tabs.sendMessage).toHaveBeenLastCalledWith(12, expect.anything(), { documentId: 'injected-document' });
+    await expect(routeScan(request)).resolves.toMatchObject({ issue: null, connection: { injectionAttempted: false, receiver: 'answered' } });
+    expect(scripting.executeScript).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a denied site grant and refuses a request after switching tabs', async () => {
+    const { tabs, scripting, storage } = scannerBrowser;
+    const tab = { id: 12, windowId: 7, url: 'https://careers.example.test/job/42', status: 'complete' };
+    const request = { type: 'applypilot/scanner-request' as const, action: 'scan' as const, requestId: crypto.randomUUID(), tabId: 12, windowId: 7 };
+    tabs.query.mockReset().mockResolvedValue([tab]);
+    storage.local.get.mockReset().mockResolvedValue({});
+    tabs.sendMessage.mockReset().mockRejectedValue(new Error('Receiving end does not exist'));
+    scripting.executeScript.mockReset().mockRejectedValue(new Error('Cannot access contents without permission.'));
+
+    await expect(routeScan(request)).resolves.toMatchObject({ issue: 'permission', connection: { injectionAttempted: true } });
+    tabs.query.mockResolvedValue([{ ...tab, id: 13 }]);
+    await expect(routeScan(request)).resolves.toMatchObject({ issue: 'tab-changed', connection: { injectionAttempted: false } });
+    expect(scripting.executeScript).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('message protocol', () => {
   it('permits execution on HTTPS and explicit loopback origins only', () => {

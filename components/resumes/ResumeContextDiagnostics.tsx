@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { requiredAnswerComponents } from '../../core/ai/BackgroundDraftPolicy';
 import { generationQuestionStatus, type GenerationSession } from '../../core/ai/GenerationSession';
 import type { ApplicantDocument } from '../../models/document';
 import type { ApplicationResume } from '../../models/application-resume';
@@ -27,6 +28,7 @@ export function ResumeContextDiagnostics({ document, source, selection, enabled,
   restoredReview: ReadonlySet<string>;
 }) {
   const [preview, setPreview] = useState(false);
+  const [copied, setCopied] = useState('');
   const extraction = document?.extraction;
   const resumeSource = generation?.request.resume?.source ?? source ?? selection?.source;
   const prompt = generation?.captureDiagnostics ? generation.lastPrompt : undefined;
@@ -44,6 +46,36 @@ export function ResumeContextDiagnostics({ document, source, selection, enabled,
       'Ollama model': generation.request.preferences.model,
     }),
   };
+  async function copyReport(session: GenerationSession) {
+    const { request } = session;
+    const report = {
+      requestId: request.requestId, tabId: request.scope.tabId, documentId: session.pageId,
+      pipeline: request.pipelineRevision, model: request.preferences.model,
+      status: session.status, resume: request.resume && { id: request.resume.id, fingerprint: request.resume.fingerprint,
+        source: request.resume.source, characters: request.resume.extractedCharacters },
+      questions: request.questions.map(({ id, category, answerablePrompt, originalQuestion, fieldId, frameId, required }) => {
+        const result = session.execution?.results.find((item) => item.fieldId === fieldId);
+        const info = session.requestEvidence?.[id];
+        const answer = session.answers.find((item) => item.questionId === id);
+        return { id, frameId, category, required, questionCharacters: originalQuestion.length, clipped: Boolean(answerablePrompt),
+          queueWaitMs: session.queueWaitMs?.[id], generation: session.questionAttempts?.[id],
+          context: info && { resumeIncluded: info.resumeIncluded, passages: info.resumePassages, sourceIds: info.sourceIds,
+            jobDescription: info.jobDescriptionIncluded, windowTokens: info.contextTokens, promptTokens: info.promptTokens },
+          validation: generationQuestionStatus(session, id), evidence: answer && 'evidence' in answer ? answer.evidence?.map((id) =>
+            /^saved-/.test(id) ? 'saved-answer' : id) : undefined,
+          missingComponents: answer && 'missingInformation' in answer ? answer.missingInformation.length : 0,
+          issues: session.issues.filter(({ questionId }) => questionId === id).map(({ code, kind, message }) =>
+            ({ code, kind, ...(code === 'invalid-answer' && { reason: message }) })),
+          execution: result?.status, verification: result?.verification };
+      }),
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+      setCopied('Redacted diagnostics copied.');
+    } catch {
+      setCopied('Could not copy diagnostics.');
+    }
+  }
   return <details className="text-xs" aria-label="Resume Context Diagnostics">
     <summary className="cursor-pointer font-medium">Resume Context Diagnostics</summary>
     <label className="mt-2 flex items-center gap-2">
@@ -51,6 +83,8 @@ export function ResumeContextDiagnostics({ document, source, selection, enabled,
       Capture detailed Ollama diagnostics
     </label>
     <p className="mt-1 text-slate-600">Keeps the résumé and job context sent to Ollama, along with its responses, for the next run in this browser session.</p>
+    {generation && <button className="mt-1 underline" type="button" onClick={() => void copyReport(generation)}>Copy redacted AI diagnostics</button>}
+    {copied && <p role="status">{copied}</p>}
     <dl className="mt-2 grid grid-cols-[1fr_minmax(4rem,1fr)] gap-x-2 gap-y-1">
       {Object.entries(rows).map(([label, value]) => <div key={label} className="contents"><dt>{label}</dt><dd className="wrap-anywhere">{value}</dd></div>)}
     </dl>
@@ -66,7 +100,7 @@ export function ResumeContextDiagnostics({ document, source, selection, enabled,
   </details>;
 }
 
-function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helperText, instructions }, generation, reviewed, restoredReview }: {
+function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helperText, instructions, category, answerablePrompt }, generation, reviewed, restoredReview }: {
   question: GenerationSession['request']['questions'][number];
   generation: GenerationSession;
   reviewed?: OperationResult;
@@ -88,6 +122,9 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
     'Question ID': id,
     'Field detected': 'Yes',
     'Question extracted': originalQuestion,
+    'Question category': category,
+    'Required answer components': requiredAnswerComponents(answerablePrompt ?? originalQuestion).join(' ') || originalQuestion,
+    'Employer question cut off': yesNo(Boolean(answerablePrompt)),
     'Request sent to Ollama': yesNo(attempt?.sent === true),
     'Response received': yesNo(attempt?.received ?? request?.responseReceived ?? request?.promptTokens !== undefined),
     'Resume passages sent': request?.resumePassages ?? '—',
@@ -99,6 +136,7 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
     'Ollama context window': request?.contextTokens ?? '—',
     'Ollama prompt tokens': request?.promptTokens ?? '—',
     'Ollama response status': request?.responseStatus ?? 'No response',
+    'Ollama queue wait': generation.queueWaitMs?.[id] === undefined ? '—' : `${generation.queueWaitMs[id]} ms`,
     'Answer resolution': resolution ? statusLabels[resolution] : issue?.code === 'stale-scope' ? 'Skipped' :
       generation.status === 'cancelled' ? 'Cancelled' : 'Pending',
     'Recovery': attempt?.recovery === 'validated' ? 'Validated answer' : attempt?.recovery === 'partial' ? 'Supported partial draft' :

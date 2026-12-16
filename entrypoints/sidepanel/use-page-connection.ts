@@ -43,7 +43,7 @@ export function usePageConnection() {
     const onUpdated: Parameters<typeof browser.tabs.onUpdated.addListener>[0] = (_id, change, tab) => {
       if (!tab.active || tab.windowId !== windowId) return;
 
-      if (change.status === 'loading') {
+      if (change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url && !change.url) {
         generation++;
         setStatus('checking');
       } else if (change.status === 'complete' || change.url) {

@@ -104,7 +104,7 @@ The production manifest requests `sidePanel`, `storage`, `activeTab`, `scripting
 
 Kula can publish questions that end mid-sentence. ApplyPilot flags these fields for manual review. The legal work status and sponsorship question can use a written statement from the applicant profile after review.
 
-For other HTTP or HTTPS pages, use Chrome 116 or later, click the ApplyPilot toolbar icon on the current tab. The toolbar action grants temporary access through [activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) and opens the side panel. ApplyPilot uses the grant to install its scanner on demand. Chrome restricts access to internal pages, cross-origin frames, and closed shadow roots. WXT adds development-only permissions for hot reloading.
+For other HTTP or HTTPS pages, click the ApplyPilot toolbar icon on the current tab to grant temporary access and open the panel. On Chrome 133 or later, **Grant Page Access** in the panel requests access to the current site. Accept the request from Chrome’s Extensions menu. ApplyPilot can scan HTTP forms, and autofill writes require HTTPS or a local development origin. If Chrome isolates an embedded application, open its hosted form in its own tab where ApplyPilot can request access. [Chrome activeTab permission](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab) · [Chrome site-access requests](https://developer.chrome.com/docs/extensions/reference/api/permissions#method-addHostAccessRequest)
 
 ## Scan application forms
 

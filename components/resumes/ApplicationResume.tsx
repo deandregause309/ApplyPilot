@@ -82,8 +82,7 @@ export function ApplicationResume({ profile, scope, documents, resumes: loadedRe
     const file = files[0]!;
     void run(async () => {
       setUploadPhase('Validating resume…');
-      const ready = await uploadTailoredResume(scope, file, documents.preferences.maxMiB, () => setUploadPhase('Extracting resume text…'));
-      if (ready && includeResume === false) await saveGenerationPreferences({ includeResume: true });
+      await uploadTailoredResume(scope, file, documents.preferences.maxMiB, () => setUploadPhase('Extracting resume text…'));
     });
   }
   function setFallback(value: Resume | undefined) {
@@ -97,7 +96,6 @@ export function ApplicationResume({ profile, scope, documents, resumes: loadedRe
       onDrop={(event) => { event.preventDefault(); upload(event.dataTransfer.files); }}>
       <span className="block font-semibold">{tailored ? 'Replace tailored resume' : 'Upload Tailored Resume'}</span>
       <span className="block text-slate-600">Browse or drop a PDF, DOCX, or TXT file up to {documents.preferences.maxMiB} MB.</span>
-      {includeResume === false && <span className="block text-slate-600">Uploading enables resume context in Local AI settings.</span>}
       <input aria-label={tailored ? 'Replace tailored resume' : 'Upload Tailored Resume'} className="sr-only" type="file"
         accept=".pdf,.docx,.txt" disabled={!canUpload} onChange={(event) => { upload(event.currentTarget.files); event.currentTarget.value = ''; }} />
     </label> : <p>Scan the application to upload a tailored resume.</p>}
@@ -154,7 +152,7 @@ export function ApplicationResume({ profile, scope, documents, resumes: loadedRe
         {fallback && <button className="underline" type="button" onClick={() => void run(() => setFallback(undefined))}>
           Remove previous session resume selection
         </button>}
-        <label className="flex items-center gap-2">
+        {!tailored && <label className="flex items-center gap-2">
           <input type="checkbox" checked={includeResume === true} onChange={(event) => {
             const resumeContext = event.currentTarget.checked;
             void run(async () => {
@@ -163,7 +161,7 @@ export function ApplicationResume({ profile, scope, documents, resumes: loadedRe
               if (resumeContext) rescan();
             });
           }} /> Use resume text for AI
-        </label>
+        </label>}
         <p role="status">Job description {jobDescription ? 'available' : resumes.jobDescription ? 'added manually' : 'unavailable'}. {
           (jobDescription || resumes.jobDescription) && (includeJob ? 'Enabled for AI.' : 'Job description sharing is off.')}</p>
         {!jobDescription && <details>

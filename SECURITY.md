@@ -18,6 +18,7 @@
 | `storage` | Local settings, profiles and bounded session state. Persistent profile storage is restricted to trusted extension contexts. |
 | `sidePanel` | Opens ApplyPilot alongside the application. |
 | `activeTab` | Temporary access to the active tab after a toolbar gesture. This avoids blanket hosts for generic scanning. |
+| Optional site access | Chrome can grant access to the current site after the user accepts the panel’s **Grant Page Access** request in Chrome. |
 | `scripting` | Injects or reconnects the scanner on a permitted page. The registered match patterns cover the declared ATS pages. |
 | `alarms` | Restores and checks local follow-up and retention tasks. |
 | `notifications` | Displays scheduled follow-ups on the user’s device. |

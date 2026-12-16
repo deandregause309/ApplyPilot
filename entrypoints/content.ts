@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isPagePing, type PagePong } from '../lib/messaging/protocol';
 import { isScanCommand, type ScanUpdate } from '../lib/messaging/scanner';
-import { executionEnvelope, executionReply, isExecutionCommand } from '../lib/messaging/execution';
+import { executionEnvelope, executionReply, isExecutionCommand, isSecureApplicationOrigin } from '../lib/messaging/execution';
 import { executionStages, type ExecutionStage } from '../models/execution';
 import { createScanSession } from '../core/scanner/ScanSession';
 import { traceExecution } from '../lib/messaging/ExecutionTrace';
@@ -33,7 +33,7 @@ export default defineContentScript({
       void browser.runtime.sendMessage(update).catch(() => { /* The side panel may be closed. */ });
     }, tracking.report);
     world.applyPilotScanner = session;
-    const resumes = observeResume(document, session.resumeSnapshot);
+    const resumes = isSecureApplicationOrigin(location.origin) ? observeResume(document, session.resumeSnapshot) : undefined;
     const postingContext = createPostingContext(document);
     const onMessage: Parameters<typeof browser.runtime.onMessage.addListener>[0] = (
       message: unknown,
@@ -56,7 +56,7 @@ export default defineContentScript({
         const refresh = !response.issue && (message.action === 'scan' || message.action === 'automatic' && message.enabled);
         const snapshot = refresh ? session.resumeSnapshot(false) : null;
         const latest = response.latest;
-        void Promise.all([snapshot && resumes.scan(snapshot).catch(() => {}), latest && postingContext(latest, refresh)])
+        void Promise.all([snapshot && resumes?.scan(snapshot).catch(() => {}), latest && postingContext(latest, refresh)])
           .then(([, enriched]) => sendResponse({ ...response, latest: enriched ?? latest, pageUrl }),
             () => sendResponse({ ...response, pageUrl }));
         return true;
@@ -92,7 +92,7 @@ export default defineContentScript({
         if (browser.runtime.id) browser.runtime.onMessage.removeListener(onMessage);
       } finally {
         tracking.dispose();
-        resumes.dispose();
+        resumes?.dispose();
         session.dispose();
         if (world.applyPilotScanner === session) delete world.applyPilotScanner;
       }

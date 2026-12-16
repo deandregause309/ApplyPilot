@@ -9,6 +9,8 @@ const concepts = {
   reliability: /\b(?:incidents?|outages?|post[- ]?mortems?|root cause|rca|troubleshoot\w*|(?:service|production) degradation|production (?:failures?|support|issues?)|downtime|on[- ]call|reliability|monitoring|alerting|(?:failure|defect) investigation|corrective actions?|preventive (?:changes?|improvements?)|operational debrief|after[- ]action review)\b/i,
   leadership: /\b(?:led|lead\w*|coordinat\w*|owned|mentored|managed|facilitat\w*|oversaw)\b/i,
   certifications: /\b(?:certif\w*|credentials?|licenses?)\b/i,
+  modeling: /\b(?:machine learning|predictive (?:analytics|model\w*)|statistical model\w*|train(?:ed|ing) (?:models?|classifiers?)|model evaluation|cross[- ]validation)\b/i,
+  research: /\b(?:research|computational|experiments?|discov\w+|findings?|observed that|revealed that|identified (?:a |an )?(?:pattern|association|signal))\b/i,
   results: /\b(?:reduc\w*|improv\w*|adoption|outcomes?|results?|verified|measur\w*|succeed\w*)\b/i,
 };
 type Concept = keyof typeof concepts;
@@ -32,12 +34,15 @@ export function questionEvidenceParts(question: string) {
     .map((part) => part.trim()).filter(Boolean);
 }
 
-const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd)\b/gi;
-const normalizeEvidenceTerms = (text: string) => text.replace(evidenceVocabulary, (term) => {
+const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd|deployment automation)\b|\b(?:React\.js|Golang)\b/gi;
+const normalizeEvidenceTerms = (text: string) => text.replace(/\bTS\b/g, 'TypeScript').replace(evidenceVocabulary, (term) => {
   const key = normalizeText(term);
   if (/^(?:retrieval|rag)/.test(key)) return 'rag';
   if (/^(?:large|llm)/.test(key)) return 'llm';
-  return /^eval/.test(key) ? 'evaluation' : 'continuous integration';
+  if (/^eval/.test(key)) return 'evaluation';
+  if (key === 'golang') return 'go programming';
+  if (key === 'react js') return 'react';
+  return 'continuous integration';
 });
 
 export function evidenceRelevance(text: string, question: string) {
@@ -122,6 +127,11 @@ export function selectResumeEvidence(index: readonly ResumePassage[], question: 
     const best = weighted.map(({ passage }) => ({ passage, score: evidenceRelevance(passage.text, part) }))
       .filter(({ score, passage }) => score > 0 && passage.text.length <= remaining).sort((a, b) => b.score - a.score)[0];
     if (best) take(best.passage);
+  }
+  const employment = bestOverall?.passage.employment?.description;
+  if (employment && sought.some((name) => name === 'modeling' || name === 'research')) {
+    for (const { passage } of weighted.filter(({ passage }) => passage.employment?.description === employment &&
+      passage.concepts.some((name) => name === 'modeling' || name === 'research' || name === 'results')).slice(0, 4)) take(passage);
   }
   for (const { passage, relevance } of weighted) {
     if (selected.length === maximum || remaining <= 0) break;

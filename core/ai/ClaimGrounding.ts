@@ -50,10 +50,16 @@ const synonyms = new Map([
   ['evaluation', 'assessment'],
   ['collaborate', 'partner'],
   ['compare', 'contrast'],
+  ['optimize', 'optimise', 'tune'],
+  ['accelerate', 'speed'],
+  ['predict', 'forecast'],
+  ['classification', 'classifier'],
+  ['cluster', 'concentrate'],
+  ['observe', 'notice'],
 ].flatMap(([base, ...terms]) => [base!, ...terms].map((term) => [stem(term), stem(base!)] as const)));
 
 function canonicalText(value: string) {
-  return value.normalize('NFKC').toLowerCase()
+  return value.normalize('NFKC').replace(/\bTS\b/g, 'TypeScript').replace(/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/g, 'Golang').toLowerCase()
     .replace(/\broot[- ]cause (?:incident reviews?|post[- ]?mortems?)\b/g, 'incident review cause investigation')
     .replace(/\b(?:to|focused on|focusing on) (?:identify|investigate|find|understand|determine|pinpoint) (?:(?:the|their) )?(?:underlying |root[- ])?causes?(?: of (?:incidents?|failures?|outages?))?\b/g, 'cause investigation')
     .replace(/\b(?:reviews? of (?:production )?incidents?|(?:operational|incident) debriefs?|post[- ]?mortems?|after[- ]action reviews?)\b/g, 'incident review')
@@ -77,7 +83,12 @@ function canonicalText(value: string) {
     .replace(/\b(?:control access|access controls?)\b/g, 'access control')
     .replace(/\b(?:aligned (?:with|to)|in line with|consistent with)\b/g, 'aligned with')
     .replace(/\bnode(?:\.|\s)?js\b/g, 'node.js')
+    .replace(/\breact\.js\b/g, 'react')
+    .replace(/\b(?:large language models?|llms?)\b/g, 'llm')
     .replace(/\b(?:retrieval[- ]augmented generation|rag)\b/g, 'rag')
+    .replace(/\b(?:machine learning|ml)\b/g, 'machinelearning')
+    .replace(/\b(?:the development of|developing)\b/g, 'develop')
+    .replace(/^\s*(?:this|that) (?:change|optimization|improvement)\s+(?=(?:reduced|cut|decreased|lowered|improved|increased|saved)\b)/, '')
     .replace(/\b(?:large language models?|llms?)\b/g, 'llm')
     .replace(/\b(?:postgresql|postgres)\b/g, 'postgresql')
     .replace(/\b(?:kubernetes|k8s)\b/g, 'kubernetes')
@@ -133,7 +144,7 @@ const prospective = /\b(?:plan(?:ned|s)?|intend(?:ed|s)?|propos(?:e|ed|es)) to\b
 const outsideActor = /^\s*(?:[-•▪*]\s+)?(?:(?:the|a|an|our) (?:(?:platform|product|security|operations) )?(?:vendor|client|customer|manager|team|department))\s+/i;
 const mechanism = /\b(?:via|using|through|by (?!\d)|to (?:enable|prevent|block|require|enforce))\b/i;
 const boundary = /;\s+(?!\s*(?:therefore|so|thus|as a result)\b)|\s+and\s+(?=(?:I|we)\s|(?:develop|build|implement|creat|establish|deploy|monitor|lead|led|facilitat|manag|troubleshoot|investigat|configur|automat|enforc|requir|own|support)(?:s|ed|d|ing)?\b)/i;
-const relatedSentence = /^(?:it |they |(?:the|those|this|these|that) (?:checks?|portal|pipeline|tool|workflow|automation|team|change|control|test|project|approach|work|systems?|service|agent|evaluations?|retriever)|(?:this|that) (?:allow|enable|result|lead|led|reduce|improv)|as a result)/i;
+const relatedSentence = /^(?:it |they |I (?:found|observed|discovered) that |(?:the|those|this|these|that) (?:checks?|portal|pipeline|tool|workflow|automation|team|change|optimization|control|test|project|approach|work|systems?|service|agent|evaluations?|retriever)|(?:this|that) (?:allow|enable|result|lead|led|reduce|improv)|as a result)/i;
 
 function evidenceSpans(source: string) {
   return source.trim().split(/\n\s*\n|\n(?=\s*[-•▪*]\s+)/).flatMap((block, group) => {
@@ -249,4 +260,34 @@ export function unsupportedClaims(answer: string, sources: readonly string[], on
 
 export function groundingWarning(answer: string, sources: readonly string[], oneExperience: boolean, singleIncident = false) {
   return unsupportedClaims(answer, sources, oneExperience, singleIncident)[0]?.reason;
+}
+
+const interestFrame = /^(?:I(?: am|'m) (?:particularly )?(?:interested in|drawn to|excited (?:about|to))|I(?: would|'d) (?:welcome the opportunity to|like to|be (?:interested in|excited to))|I look forward to|What interests me (?:about [^.!?,]{1,90} )?is)\s+/i;
+const prospectiveFrame = /^(?:I(?: would|'d) (?:start by |first |then |also )?|My approach would be to )/i;
+
+export function splitProspectiveClaims(answer: string, strategy: 'motivation' | 'approach', jobSources: readonly string[]) {
+  const historical: string[] = [];
+  const rejected: string[] = [];
+  let prospective = false;
+  for (const sentence of sentences(answer)) {
+    const workplace = /^At ([^,.!?]{2,90}),\s+/i.exec(sentence);
+    const postedWorkplace = strategy === 'motivation' && workplace && jobSources.some((source) =>
+      ` ${canonicalText(source).replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${canonicalText(workplace[1]!).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
+    const body = postedWorkplace && workplace ? sentence.slice(workplace[0].length) : sentence;
+    const frame = strategy === 'motivation' && interestFrame.test(body) ? interestFrame : prospectiveFrame;
+    if (!frame.test(body)) {
+      historical.push(sentence);
+      continue;
+    }
+    const subject = body.replace(frame, '');
+    // Keep the hypothetical or expression of interest confined to this sentence's main clause.
+    const factual = /\b(?:because|since|having|whose|which|where|previously|already|I have|I've|I had|I (?:led|built|used|developed|achieved|trained|worked|designed|implemented)|my (?:experience|background|work|expertise|track record)|(?:prior|extensive|professional) experience|years of (?:[\w/-]+ ){0,5}experience|(?:is|are|was|were|has|have) (?:known|recognized|certified|leading|won|been))\b/i;
+    const topic = words(subject.replace(/^(?:the (?:opportunity|chance) to|this (?:role|position)|(?:working|contributing) (?:on|to)|(?:help(?:ing)?|support(?:ing)?|contribut(?:e|ing)) (?:to )?)\s*/i, ''));
+    const matchesPosting = /^(?:this|the) (?:role|position)[.!]?$/i.test(subject) || topic.size > 0 &&
+      jobSources.some((source) => hasAll(topic, words(source)));
+    if (factual.test(subject) || /^https?:|\bhttps?:\/\//i.test(subject) ||
+      strategy === 'motivation' && (!matchesPosting || measures(subject).length > 0)) rejected.push(sentence);
+    else prospective = true;
+  }
+  return { historical: historical.join(' '), rejected, prospective };
 }

@@ -9,20 +9,25 @@ export interface GenerationSession {
   status: 'prompt-ready' | 'generating' | 'response-ready' | 'applying' | 'completed' | 'failed' | 'review-required' | 'needs-information' | 'cancelled';
   windowId?: number;
   pageUrl?: string;
+  pageId?: string;
   resumeRevision?: string;
   resumeAssociationKey?: string;
   resumeAssociationRevision?: string;
-  apiDispatched?: boolean;
+  completedQuestions?: string[];
+  dispatchCounts?: Record<string, number>;
+  queueWaitMs?: Record<string, number>;
+  filledValueRevisions?: Record<string, string>;
   questionsProcessed?: number;
   questionAttempts?: Record<string, QuestionAttempt>;
   requestEvidence?: Record<string, Omit<OllamaRequestEvidence, 'messages' | 'rawResponse' | 'resumeContext' | 'jobContext'>>;
   captureDiagnostics?: boolean;
   draftAttempts?: Record<string, OllamaDraftAttempt[]>;
   lastPrompt?: OllamaRequestEvidence['messages'];
-  processing?: { ids: string[]; stage: OllamaStage | 'filling' };
+  processing?: { ids: string[]; stage: OllamaStage | 'queued' | 'filling' };
   batchIssues?: GenerationError[];
   failureStage?: 'preflight' | 'generation' | 'validation' | 'execution';
   profileFillFailed?: boolean;
+  profileFillIssue?: ExecutionSession['issue'];
   execution?: ExecutionSession;
   priorExecution?: ExecutionSession;
   priorUnresolved?: {
@@ -36,6 +41,9 @@ export interface GenerationSession {
   answers: GeneratedAnswer[];
   issues: GenerationError[];
 }
+
+export const generationPending = ({ status }: Pick<GenerationSession, 'status'>) =>
+  status === 'prompt-ready' || status === 'generating' || status === 'response-ready' || status === 'applying';
 
 export function startGeneration(request: GenerationRequest): GenerationSession {
   return { version: 1, request, createdAt: new Date().toISOString(), status: 'prompt-ready', answers: [], issues: [] };

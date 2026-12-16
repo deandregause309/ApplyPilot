@@ -40,6 +40,7 @@ export default defineConfig({
     minimum_chrome_version: '116',
     permissions: ['storage', 'activeTab', 'scripting', 'alarms', 'notifications', 'offscreen'],
     host_permissions: ollamaOrigins,
+    optional_host_permissions: ['https://*/*', 'http://*/*'],
     action: { default_title: 'Open ApplyPilot' },
   },
   vite: () => ({ plugins: [tailwindcss()] }),

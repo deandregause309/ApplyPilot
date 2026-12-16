@@ -8,24 +8,25 @@ import { applicationId, collectApplicationQuestions, type ApplicationQuestion } 
 import { applicationBlocksAI, employerAIRestriction } from '../classification/ApplicationAIPolicy';
 import { normalizeMultiline, validateFreeText } from '../classification/FreeText';
 import { buildApplicantContext, relevantApplicantEvidence, type ApplicantContext } from './ApplicantContext';
-import { asksAboutCurrentDecisions, asksForGuardrails, asksForIncidentReview, asksForTechnologyExperience, describesCurrentDecisions,
-  generalKnowledgeQuestion, hasRelevantExperience, incidentAccounts, incidentEvidence, isDocumentedExperience, missingExperienceDetails, relatesToRequestedExperience, supportsRequestedExperience,
+import { asksAboutCurrentDecisions, asksForIncidentReview, asksForTechnologyExperience, describesCurrentDecisions,
+  generalKnowledgeQuestion, hasRelevantExperience, incidentAccounts, incidentEvidence, isDocumentedExperience, missingExperienceDetails, prospectiveQuestion, relatesToRequestedExperience, supportsRequestedExperience,
   unsupportedEmployer, usesApplicantVoice } from './BackgroundDraftPolicy';
-import { unsupportedClaims } from './ClaimGrounding';
+import { splitProspectiveClaims, unsupportedClaims } from './ClaimGrounding';
 import type { ResumeContextSource } from '../documents/ResumeContext';
 import type { DocumentSection } from '../documents/Text';
 import { fingerprint, savedContextWarning } from '../classification/SavedAnswerContext';
 import { defaultSavedAnswerPreferences, type SavedAnswerPreferences, type SavedAnswerReference } from '../../models/saved-answer';
 
 type GenerationQuestion = Pick<ApplicationQuestion, 'id' | 'fieldId' | 'originalQuestion' | 'helperText' | 'instructions' |
-  'category' | 'constraints' | 'required' | 'section' | 'hasValue' | 'revision'> & { applicationId: string };
+  'category' | 'constraints' | 'required' | 'section' | 'hasValue' | 'revision' | 'answerablePrompt'> & { applicationId: string; frameId?: string };
 export interface GenerationRequest {
   schemaVersion: 1;
   requestId: string;
   pipelineRevision?: number;
   scope: { tabId: number; applicationId: string; profileId: string; profileRevision: string; documentRevision?: string; jobRevision?: string };
   applicant: ApplicantContext;
-  resume?: { filename: string; extractedCharacters: number; source?: ResumeContextSource['resumeSource']; extractionLimited?: boolean };
+  resume?: { filename: string; extractedCharacters: number; id?: string; fingerprint?: string;
+    source?: ResumeContextSource['resumeSource']; extractionLimited?: boolean };
   job: JobContext;
   questions: GenerationQuestion[];
   regenerate?: string[];
@@ -39,7 +40,7 @@ export type GeneratedAnswer =
 export interface GenerationResponse { schemaVersion: 1; requestId: string; answers: GeneratedAnswer[] }
 export interface GenerationError {
   code: 'generation-failed' | 'invalid-response' | 'stale-scope' | 'invalid-answer' | 'execution-failed';
-  kind?: 'timeout' | 'unsupported-claim';
+  kind?: 'timeout' | 'unsupported-claim' | 'irrelevant';
   message: string;
   questionId?: string;
   claims?: { claim: string; reason: string }[];
@@ -64,8 +65,8 @@ export interface AnswerProvider {
 export interface CurrentApplication { tabId: number; scan: ScanResult; pageId: string; profile: ApplicantProfile; plan?: AutofillPlan;
   documents?: ResumeContextSource; manualJobDescription?: string; savedResumeContext?: string; savedPreferences?: SavedAnswerPreferences }
 function forProvider(question: ApplicationQuestion, applicationId: string): GenerationQuestion {
-  const { id, fieldId, originalQuestion, helperText, instructions, category, constraints, required, section, hasValue, revision } = question;
-  return { id, fieldId, originalQuestion, helperText, instructions, category, constraints, required, section, hasValue, revision, applicationId };
+  const { id, fieldId, frameId, originalQuestion, helperText, instructions, category, constraints, required, section, hasValue, revision, answerablePrompt } = question;
+  return { id, fieldId, frameId, originalQuestion, helperText, instructions, category, constraints, required, section, hasValue, revision, answerablePrompt, applicationId };
 }
 
 export function generationQuestions({ scan, tabId, pageId, profile, plan, manualJobDescription }: CurrentApplication, regenerate: readonly string[] = []) {
@@ -90,14 +91,18 @@ export function generationJobRevision(scan: ScanResult, description?: string) {
   return fingerprint(buildJobContext(scan, description));
 }
 
-function resumeAllowsQuestion(documents: ResumeContextSource | undefined, question: ApplicationQuestion) {
-  if (!documents || generalKnowledgeQuestion(question)) return true;
+function resumeAllowsQuestion({ documents, profile }: CurrentApplication, question: ApplicationQuestion, additionalFacts = '') {
+  if (!documents || generalKnowledgeQuestion(question) || prospectiveQuestion(question)) return true;
+  if (additionalFacts.trim()) return true;
   if (documents.blocked) return false;
-  return !documents.requiresResume || !/^(?:project|technical|professional|behavioral)/i.test(question.category);
+  const documentedWork = profile.professional.summary.trim() || profile.workExperience.some(({ description, responsibilities }) =>
+    description.trim() || responsibilities.trim());
+  return Boolean(documentedWork) || !documents.requiresResume ||
+    !/^(?:project|technical|professional|behavioral|research|incident)/i.test(question.category);
 }
 
 export function autofillGenerationQuestions(current: CurrentApplication, mode: TextareaAutofillMode, refreshDrafts = false, targetId?: string,
-  regenerate = false) {
+  regenerate = false, additionalFacts = '') {
   const jobRevision = generationJobRevision(current.scan, current.manualJobDescription);
   const existing = new Set(current.plan?.entries.filter(({ source, proposal, reviewStatus }) => {
     if (source !== 'ai-generated') return source === 'saved-answer';
@@ -106,7 +111,7 @@ export function autofillGenerationQuestions(current: CurrentApplication, mode: T
       !canRefreshOllamaDraft(proposal, refreshDrafts, jobRevision, requested);
   }).map(({ fieldId }) => fieldId));
   return generationQuestions(current, targetId ? [targetId] : regenerate ? current.scan.fields.map(({ id }) => id) : [])
-    .filter((question) => resumeAllowsQuestion(current.documents, question))
+    .filter((question) => resumeAllowsQuestion(current, question, additionalFacts))
     .filter(({ required, fieldId }) => (required || mode === 'ALL_TEXTAREAS') && !existing.has(fieldId))
     .sort((first, second) => Number(second.required) - Number(first.required));
 }
@@ -159,10 +164,10 @@ export function prepareGeneration(current: CurrentApplication, selectedIds: read
   const questions = generationQuestions(current, regenerate).filter(({ id }) => ids.has(id))
     .sort((first, second) => Number(second.required) - Number(first.required));
   if (questions.length !== ids.size) return null;
-  if (questions.some((question) => !resumeAllowsQuestion(current.documents, question))) return null;
+  if (questions.some((question) => !resumeAllowsQuestion(current, question, applicantNotes))) return null;
   const job = buildJobContext(current.scan, current.manualJobDescription);
   const jobPayload = ollamaJobContext(job, settings.includeJobDescription);
-  const documents = settings.includeResume ? current.documents : undefined;
+  const documents = settings.includeResume || current.documents?.resumeSource === 'TAILORED' ? current.documents : undefined;
   if (documents?.documents.some(({ profileId }) => profileId !== current.profile.id)) return null;
   const resume = documents?.documents.find(({ category }) => category === 'RESUME');
   const scope = { ...generationScope(current), jobRevision: fingerprint(job) };
@@ -181,11 +186,11 @@ export function prepareGeneration(current: CurrentApplication, selectedIds: read
     schemaVersion: 1, requestId: crypto.randomUUID(), scope,
     ...(settings.provider === 'OLLAMA_LOCAL' && { pipelineRevision: ollamaPipelineRevision }),
     applicant: buildApplicantContext(current.profile, settings, applicantNotes, documents, excludedSections, references,
-      questions.map(({ text }) => text).join('\n'), { questions: questions.filter(({ category, originalQuestion }) =>
-        !generalKnowledgeQuestion({ category, originalQuestion })),
+      questions.map(({ text }) => text).join('\n'), { questions: questions.filter((question) => !generalKnowledgeQuestion(question)),
         job: Object.values(jobPayload).filter(Boolean).join(' '), jobPayload }),
     job, questions: questions.map((question) => forProvider(question, scope.applicationId)), preferences: settings,
-    ...(resume && { resume: { filename: resume.filename,
+    ...(resume && { resume: { filename: resume.filename, id: resume.id,
+      fingerprint: fingerprint(resume.extraction.correctedText ?? resume.extraction.originalText),
       extractedCharacters: (resume.extraction.correctedText ?? resume.extraction.originalText).length, source: documents?.resumeSource,
       extractionLimited: resume.extraction.correctedText === undefined &&
         resume.extraction.warnings.some((warning) => /size limit|first \d+ pages/i.test(warning)) } }),
@@ -196,7 +201,7 @@ export function prepareGeneration(current: CurrentApplication, selectedIds: read
 
 export function batchPromptParts(request: GenerationRequest, includeJobIdentity = true, omitContext = false) {
   const { requestId, job, preferences } = request;
-  const applicant = Object.fromEntries(Object.entries(request.applicant).filter(([key]) => key !== 'resumeEvidence'));
+  const applicant = Object.fromEntries(Object.entries(request.applicant).filter(([key]) => key !== 'resumeEvidence' && key !== 'initialResumeEvidence'));
   const sharedJob = preferences.includeJobDescription === false ? {
     title: job.title, company: job.company, location: job.location, platform: job.platform,
   } : job;
@@ -327,9 +332,11 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const accept = (value: GeneratedAnswer): GenerationResult<GeneratedAnswer> => ({ ok: true, value });
   if (item.questionId !== questionId) return fail('The answer belongs to a different question.', 'invalid-response');
   const general = generalKnowledgeQuestion(question);
+  const strategy = local && prospectiveQuestion(question);
   const facts = local && !general ? relevantApplicantEvidence(request.applicant, questionId) : [];
   const source = facts.map(({ text }) => text);
-  const prompt = question.originalQuestion;
+  const prompt = question.answerablePrompt ?? question.originalQuestion;
+  const clippedGap = question.answerablePrompt ? ['The employer’s prompt is cut off after the portion answered here. Check the remaining wording on the application page.'] : [];
   const incident = local && asksForIncidentReview(prompt);
   const incidentGaps = incident ? missingExperienceDetails(prompt, '', source) : [];
   const missing = Array.isArray(item.missingInformation) && item.missingInformation.length > 0 && item.missingInformation.length <= 30 &&
@@ -337,13 +344,14 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     ? item.missingInformation as string[] : undefined;
   const unresolved = (missingInformation: string[]) => accept({ questionId, answer: '', status: 'needs_information', missingInformation });
   if (item.status === 'needs_information' && item.answer === '' && missing && (!local || !general)) {
+    if (strategy) return fail('Draft a prospective response using the information available for this question.');
     if (local && source.some((text) => isDocumentedExperience(prompt, text))) {
       return fail('The supplied evidence documents relevant experience. Draft from that evidence and list any missing specifics separately.');
     }
     return unresolved(incidentGaps.length ? incidentGaps : local && asksForTechnologyExperience(prompt) ?
       ['Add verified experience using the requested technology.'] : missing);
   }
-  const partial = local && !general && (item.status === 'partial_evidence' ||
+  const partial = local && (!general || Boolean(question.answerablePrompt)) && (item.status === 'partial_evidence' ||
     Boolean(missing) && (item.status === 'ready' || item.status === 'needs_information' && typeof item.answer === 'string' && Boolean(item.answer.trim())));
   if (typeof item.answer !== 'string' || !partial && (item.status !== 'ready' ||
     item.missingInformation !== undefined && !(local && Array.isArray(item.missingInformation) && !item.missingInformation.length))) {
@@ -358,22 +366,38 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const constraints = local && !general ? { ...question.constraints, minlength: undefined } : question.constraints;
   const warning = validateFreeText(answer, constraints);
   if (warning) return fail(warning);
-  if (!local || general) {
-    if (local && usesApplicantVoice(answer)) return fail('A general-knowledge answer must be a neutral explanation.');
-    return accept({ questionId, answer, status: 'ready' });
-  }
-  if (!facts.length) return unresolved(['Add relevant applicant details or enable resume text for AI.']);
-  if (!Array.isArray(item.evidence) || !item.evidence.length ||
-    !item.evidence.every((id: unknown) => facts.some((fact) => fact.id === id))) {
-    return fail('Cite the IDs of the applicant sources that support the answer.');
-  }
-  const citedIds = new Set(item.evidence);
   if (/\[(?:R|S|D)\d+\b|\b(?:R|S|D)\d+:\s|["'](?:questionId|schemaVersion|missingInformation)["']/m.test(answer)) {
     return fail('Keep evidence IDs and JSON metadata out of the answer text.');
   }
   if (/\[(?:insert|describe|add|enter|specify|specific|root cause|incident|metric)\b[^\]]*\]|\b(?:TBD|TODO|your (?:name|company) here)\b/i.test(answer)) {
     return fail('Remove unfinished placeholders and list the missing facts separately.');
   }
+  const done = (evidence?: string[]) => clippedGap.length ?
+    accept({ questionId, answer, evidence, status: 'partial_evidence', missingInformation: clippedGap }) :
+    accept({ questionId, answer, evidence, status: 'ready' });
+  if (!local || general) {
+    if (local && usesApplicantVoice(answer)) return fail('A general-knowledge answer must be a neutral explanation.');
+    return done();
+  }
+  const prospective = strategy ? splitProspectiveClaims(answer, strategy,
+    Object.values(ollamaJobContext(request.job, request.preferences.includeJobDescription)).filter((text): text is string => Boolean(text))) : undefined;
+  if (prospective && (!prospective.prospective || prospective.rejected.length)) {
+    return fail('Use a standalone prospective sentence about the advertised role or proposed approach. Keep claims about previous work in separate sentences.');
+  }
+  const claimText = prospective?.historical ?? answer;
+  if (!claimText) return done();
+  if (!facts.length) return strategy ? fail('Remove claims about past work unless supported by applicant evidence.') :
+    unresolved(['Add relevant applicant details or enable resume text for AI.']);
+  if (!strategy && !hasRelevantExperience(prompt, answer)) {
+    const [component] = missingExperienceDetails(prompt, answer, facts.map(({ text }) => text));
+    return { ok: false, error: { questionId, code: 'invalid-answer', kind: 'irrelevant',
+      message: component ?? 'Describe specific, documented work that addresses this question.' } };
+  }
+  if (!Array.isArray(item.evidence) || !item.evidence.length ||
+    !item.evidence.every((id: unknown) => facts.some((fact) => fact.id === id))) {
+    return fail('Cite the IDs of the applicant sources that support the answer.');
+  }
+  const citedIds = new Set(item.evidence);
   if (/\b(?:the (?:provided |attached )?resume (?:documents?|shows?|states?|lists?|does not)|the (?:provided |cited )?sources? (?:show|states?|provide)|(?:the|this) applicant)\b/i.test(answer)) {
     return fail('Write a first-person draft about the documented work. Put evidence commentary and missing details outside the answer.');
   }
@@ -383,11 +407,15 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const claimIssue = (evidence: readonly { text: string }[]): GenerationError | undefined => {
     const sourceText = evidence.map(({ text }) => text);
     const issue = (message: string): GenerationError => ({ code: 'invalid-answer', kind: 'unsupported-claim', questionId, message });
-    if (unsupportedEmployer(answer, sourceText)) return issue('The answer names an employer absent from the cited applicant evidence.');
+    const employer = unsupportedEmployer(claimText, sourceText);
+    if (employer) {
+      const rejected = issue('The answer names an employer absent from the cited applicant evidence.');
+      return { ...rejected, claims: [{ claim: employer, reason: rejected.message }] };
+    }
     const accounts = incident ? incidentAccounts(sourceText) : sourceText;
     const claimSources = completeIncident ? accounts.filter((text) => !incidentEvidence(prompt, text).missing.length) : accounts;
     if (completeIncident && !claimSources.length) return issue('Keep the review, diagnosed cause and systemic fix tied to one documented incident.');
-    const claims = unsupportedClaims(answer, claimSources, Boolean(incidentDetails?.specificEvent), incident);
+    const claims = unsupportedClaims(claimText, claimSources, Boolean(incidentDetails?.specificEvent), incident);
     if (claims.length) return { ...issue(claims[0]!.reason), claims };
     if (links.some((link) => !sourceText.some((text) => text.includes(link.replace(/[.,;!?)]*$/, ''))))) {
       return issue('The answer includes a link absent from the cited evidence.');
@@ -411,12 +439,9 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     cited = expanded;
   }
   const evidence = cited.map(({ id }) => id);
+  if (strategy) return done(evidence);
   const sourceText = cited.map(({ text }) => text);
   const requiredDetails = missingExperienceDetails(prompt, answer, sourceText);
-  if (!hasRelevantExperience(prompt, answer)) {
-    return fail(asksForGuardrails(prompt) && requiredDetails.length ? requiredDetails[0]! :
-      'Describe specific, documented work that addresses this question.');
-  }
   // Only explicitly ancillary quantitative detail can be dropped from model-reported gaps.
   // The evidence-based checks above still require the documented outcome if the question asks for it.
   const metricRequested = /\b(?:quantify|how (?:many|much|long)|what (?:number|percentage|metric)|(?:include|provide|give|list|specify) (?:a |the |any |specific |exact )?(?:metric|number|percentage|measurement|quantitative|numerical)|(?:specific|exact|quantitative|numerical) (?:metrics?|results?|figures?|measurements?))\b/i.test(prompt);
@@ -424,11 +449,15 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     item.optionalOmissions.filter((part): part is string => typeof part === 'string' && part.length <= 1000).slice(0, 30) : [];
   const optionalOmissions = metricRequested ? [] : reported.filter((part) =>
     /^(?:(?:add|include|provide|missing|no)\s+)?(?:(?:an?|the|any|available|optional|exact|specific|numerical|quantitative|measurable|documented)\s+)*(?:metrics?|measurements?|numbers?|figures?|percentages?)(?:\s+(?:for|on|about|of)\s+(?:the\s+)?(?:result|impact|outcome|improvement|success))?(?:\s+(?:would help|are (?:unavailable|not documented)|if (?:available|documented)))?[.!]?$/i.test(part.trim()));
-  const gaps = requiredDetails.length ? requiredDetails : partial ? reported.filter((part) => !optionalOmissions.includes(part)) : [];
+  const gaps = [...clippedGap, ...requiredDetails, ...reported.filter((part) => partial && !optionalOmissions.includes(part))];
   const minimum = validateFreeText(answer, question.constraints);
   if (minimum) gaps.push(minimum);
-  if (!supportsRequestedExperience(prompt, sourceText)) {
-    if (!relatesToRequestedExperience(prompt, answer)) return unresolved(['Add verified experience using the requested technology.']);
+  if (!relatesToRequestedExperience(prompt, answer)) {
+    return sourceText.some((text) => relatesToRequestedExperience(prompt, text)) ?
+      fail('Name the requested technology and describe its documented use.') :
+      unresolved(['Add verified experience using the requested technology.']);
+  }
+  if (!supportsRequestedExperience(prompt, sourceText) || !supportsRequestedExperience(prompt, [answer])) {
     gaps.push('Add where you used the requested technology and for how long.');
   }
   if (partial && !gaps.length && !optionalOmissions.length) return fail('List the specific missing information or mark a complete answer ready.', 'invalid-response');

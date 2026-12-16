@@ -7,6 +7,17 @@ import type { createLocatorGenerator } from './SelectorGenerator';
 import { enrichJobMetadata } from '../ats/JobContext';
 import { traceScan } from '../../lib/messaging/ScanTrace';
 
+function embeddedApplicationUrl(frame: HTMLIFrameElement) {
+  const src = frame.getAttribute('src');
+  if (!src || frame.hidden || frame.getAttribute('aria-hidden') === 'true') return;
+  try {
+    const url = new URL(src, frame.ownerDocument.URL);
+    if (url.protocol !== 'https:' || url.username || url.password || url.href.length > 2000) return;
+    if (/\b(?:job |employment )?application\b/i.test(frame.title) ||
+      /\/(?:apply|application|embed\/job_app)(?:\/|$)/i.test(url.pathname)) return url.href;
+  } catch { /* Invalid URLs cannot identify an application. */ }
+}
+
 export function normalizeScanResult({ document, scanId, start, fields, sections, dom, candidateLimitReached, skippedFields = 0, getLocators, integration }: {
   document: Document;
   scanId: string;
@@ -39,7 +50,26 @@ export function normalizeScanResult({ document, scanId, start, fields, sections,
   if (dom.truncated || fields.length === maxFields || candidateLimitReached) warnings.push('The scan reached its traversal or field limit.');
   if (dom.frames.some((frame) => !frame.accessible)) warnings.push('Some embedded frames were inaccessible and were skipped.');
   const requiredCount = fields.filter((field) => field.required).length;
-  const application = detectApplication(document, fields, platform);
+  const application = detectApplication(document, fields.filter(({ frameId }) => frameId === 'main'), platform);
+  if (application.status !== 'detected') {
+    const frameFields = new Map<string, ScannedField[]>();
+    for (const field of fields) {
+      if (field.frameId === 'main') continue;
+      const list = frameFields.get(field.frameId) ?? [];
+      list.push(field);
+      frameFields.set(field.frameId, list);
+    }
+    const embedded = dom.roots.flatMap(({ root, frameId }) => root.nodeType === 9 && frameFields.has(frameId) ?
+      [detectApplication(root as Document, frameFields.get(frameId)!, platform)] : [])
+      .find(({ status }) => status === 'detected');
+    if (embedded) {
+      application.status = embedded.status;
+      application.confidence = embedded.confidence;
+      application.title ??= embedded.title;
+      application.company ??= embedded.company;
+      application.location ??= embedded.location;
+    }
+  }
   if (adapterJob && platform.id !== 'greenhouse') {
     application.title = job?.title?.value ?? null;
     application.company = job?.company?.value ?? null;
@@ -61,6 +91,7 @@ export function normalizeScanResult({ document, scanId, start, fields, sections,
     frames: [{ id: 'main', parentId: null, access: 'accessible', locator: null }, ...dom.frames.map(({ frame, parent, id, accessible }) => ({
       id, parentId: parent.frameId, access: accessible ? 'accessible' as const : 'inaccessible' as const,
       locator: getLocators(frame, parent.shadowPath, null, null)[0] ?? null,
+      ...(!accessible && { applicationUrl: embeddedApplicationUrl(frame) }),
     }))],
     counts: { total: fields.length, required: requiredCount, optional: fields.length - requiredCount,
       files: fields.filter((field) => field.type === 'file').length, unsupported: fields.filter((field) => field.type === 'unsupported').length },

@@ -65,7 +65,7 @@ export function enrichJobMetadata(document: Document, platform: Platform, adapte
   set(jobContext, 'preferredQualifications', htmlText(structured.preferredQualifications), 'structured-data');
   set(jobContext, 'companyDescription', htmlText(object(structured.hiringOrganization).description), 'structured-data');
   const selector = platform === 'greenhouse' ? '#content:not(form),[data-job-description],.job__description' :
-    platform === 'lever' ? '.posting-page .section.page-centered,[data-job-description]' :
+    platform === 'lever' ? '[data-job-description],.posting-page .section.page-centered:not(.posting-header,.last-section-apply)' :
       platform === 'ashby' ? '[data-job-description],[itemprop="description"],[class*="job-posting-description"]' :
         '[data-job-description],[itemprop="description"]';
   const candidates = [...document.querySelectorAll(selector)].filter((node) => !node.parentElement?.closest(selector) &&
@@ -75,9 +75,12 @@ export function enrichJobMetadata(document: Document, platform: Platform, adapte
     return /^(?:job (?:description|details|overview)|about the role)$/i.test(region.getAttribute('aria-label') ?? labels.filter(Boolean).join(' ')) &&
       !region.closest('form') && !region.querySelector('form,textarea,input[type="email"]');
   });
-  const description = candidates.length === 1 ? candidates[0]! : jobDetails.length === 1 ? jobDetails[0]! : null;
-  set(jobContext, 'description', authoredText(description, jobTextLimit), 'page-markup');
-  for (const [content, source] of [[structuredDescription, 'structured-data'], [description, 'page-markup']] as const) {
+  const descriptions = platform === 'lever' && candidates.length ? candidates :
+    candidates.length === 1 ? candidates : jobDetails.length === 1 ? jobDetails : [];
+  set(jobContext, 'description', descriptions.map((node) => authoredText(node, jobTextLimit)).filter(Boolean)
+    .join('\n\n').slice(0, jobTextLimit) || null, 'page-markup');
+  const sections = [...descriptions.map((node) => [node, 'page-markup'] as const), [structuredDescription, 'structured-data'] as const];
+  for (const [content, source] of sections.toReversed()) {
     if (!content) continue;
     for (const heading of content.querySelectorAll('h2,h3,h4,h5,strong,b')) {
       const title = authoredText(heading, 100)?.replace(/[:.]$/, '').toLowerCase();

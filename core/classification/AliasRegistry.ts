@@ -2,14 +2,14 @@ import type { SemanticField } from './SemanticFieldRegistry';
 import { normalizeText } from './TextNormalizer';
 
 export const aliases: Partial<Record<SemanticField, readonly string[]>> = {
-  FIRST_NAME: ['given name', 'forename', 'applicant first name'],
+  FIRST_NAME: ['given name', 'forename', 'applicant first name', 'enter first name', 'enter your first name'],
   LEGAL_FIRST_NAME: ['legal given name', 'first name as shown on id', 'official first name'],
   MIDDLE_NAME: ['additional name', 'middle initial', 'applicant middle name'],
-  LAST_NAME: ['surname', 'family name', 'applicant last name'],
+  LAST_NAME: ['surname', 'family name', 'applicant last name', 'enter last name', 'enter your last name'],
   LEGAL_LAST_NAME: ['legal family name', 'legal surname', 'official last name'],
   PREFERRED_NAME: ['preferred first name', 'nickname', 'name you go by', 'chosen name'],
   FULL_NAME: ['your name', 'applicant name', 'applicant full name', 'your full name', 'legal name', 'legal full name', 'full legal name', 'candidate name'],
-  EMAIL: ['email address', 'contact email', 'personal email', 'applicant email', 'primary email'],
+  EMAIL: ['email address', 'contact email', 'personal email', 'applicant email', 'primary email', 'enter email', 'enter your email'],
   PHONE: ['phone number', 'mobile number', 'telephone', 'telephone number', 'cell phone', 'contact number', 'mobile phone', 'international phone number'],
   PHONE_COUNTRY_CODE: ['dialing code', 'dialling code', 'calling code', 'country calling code', 'international dial code', 'phone prefix'],
   ADDRESS_LINE_1: ['street address', 'address 1', 'street and number', 'primary address', 'mailing address line 1'],

@@ -65,7 +65,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   documents: DocumentsState; confirm: Confirm; openHistory: (id?: string) => void;
   openAISettings: () => void;
 }) {
-  const { state, ready, busy, issue, dispatch } = useScanner();
+  const { state, ready, busy, issue, dispatch, accessRequested, requestAccess, connectionTrace } = useScanner();
   const [copyMessage, setCopyMessage] = useState('');
   const [executionMessage, setExecutionMessage] = useState('');
   const [executionSettings, setExecutionSettings] = useState(defaultExecutionSettings);
@@ -82,6 +82,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const track = useMemo(() => job && profileId ? preparationTracker(job, profileId) : undefined, [job, profileId]);
   const [background, setBackground] = useState<GenerationSession | null>(null);
   const targetTab = state?.tabId;
+  const targetPage = state?.pageId;
+  const targetUrl = state?.pageUrl;
   const appIdentity = result && state ? applicationId(result, state.pageId) : undefined;
   const resumeIdentity = result && trackingUrl ? applicationResumeIdentity(result, trackingUrl) : undefined;
   const resumeKey = resumeIdentity?.key;
@@ -100,7 +102,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       const attempt = ++revision;
       void readGenerationSession(targetTab!, profileId!).then((active) => {
         if (!mounted || attempt !== revision) return;
-        setBackground(active && active.request.preferences.provider === 'OLLAMA_LOCAL' && active.request.scope.applicationId === appIdentity ? active : null);
+        setBackground(active?.request.preferences.provider === 'OLLAMA_LOCAL' ? active : null);
         const completion = active?.execution?.completedAt;
         if (completion && completion !== previouslyCompleted) void dispatch({ action: 'latest' });
         previouslyCompleted = completion;
@@ -111,8 +113,8 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     return () => { mounted = false; unsubscribe(); };
   }, [targetTab, profileId, appIdentity, dispatch]);
   const localSession = session && session.profileId === profileId && session.tabId === state?.tabId && session.scope.pageId === state.pageId ? session : null;
-  const generation = background?.request.scope.applicationId === appIdentity && background?.request.scope.profileId === profileId &&
-    background?.request.scope.tabId === targetTab ? background : null;
+  const generation = background && background.request.scope.profileId === profileId && background.request.scope.tabId === targetTab &&
+    (background.pageId ? background.pageId === targetPage && background.pageUrl === targetUrl : background.request.scope.applicationId === appIdentity) ? background : null;
   const generationBusy = Boolean(generation && ['prompt-ready', 'generating', 'response-ready', 'applying'].includes(generation.status));
   const backgroundExecution = generation?.execution;
   const priorExecution = generation?.priorExecution;
@@ -176,7 +178,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   async function copy() {
     if (!result) return;
     try {
-      await navigator.clipboard.writeText(sanitizedScanJson(result));
+      await navigator.clipboard.writeText(JSON.stringify({ ...JSON.parse(sanitizedScanJson(result)), connection: connectionTrace }, null, 2));
       setCopyMessage('Sanitized scan JSON copied.');
     } catch {
       setCopyMessage('Could not copy scan JSON. Try again.');
@@ -191,10 +193,10 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   const highlight = (fieldId: string) => {
     if (result) void dispatch({ action: 'highlight', scanId: result.id, fieldId, scroll: true });
   };
-  async function execute(plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void) {
+  async function execute(plan: AutofillPlan, operations: PreparedOperation[], verifying?: () => void, executionScan = result) {
     setExecutionMessage('');
-    if (!state || !result || !profile || engine.busy || recoveryRequired) return;
-    const origin = preflight(plan, result, state.tabId, state.pageId, profile);
+    if (!state || !executionScan || !profile || engine.busy || recoveryRequired) return;
+    const origin = preflight(plan, executionScan, state.tabId, state.pageId, profile);
     if (!origin) {
       await dispatch({ action: 'scan' });
       setExecutionMessage(issueText.STALE_SCAN);
@@ -222,9 +224,9 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
     catch { setExecutionMessage('Could not load autofill preferences. Try again.'); return; }
     if (engine.busy) return;
     setExecutionSettings(settings);
-    const scope = { sessionId: crypto.randomUUID(), planId: plan.id, pageId: state.pageId, scanId: result.id, origin };
-    const visible = new Map(result.fields.filter((field) => field.visible).map(({ id, required }) => [id, required]));
-    const byField = new Map(result.fields.map((field) => [field.id, field]));
+    const scope = { sessionId: crypto.randomUUID(), planId: plan.id, pageId: state.pageId, scanId: executionScan.id, origin };
+    const visible = new Map(executionScan.fields.filter((field) => field.visible).map(({ id, required }) => [id, required]));
+    const byField = new Map(executionScan.fields.map((field) => [field.id, field]));
     const deferred = plan.entries.flatMap(({ status, fieldId }): DeferredField[] => {
       if (!['NEEDS_REVIEW', 'AMBIGUOUS', 'UNSUPPORTED_FIELD'].includes(status)) return [];
       return [{ id: fieldId, label: byField.get(fieldId)?.label ?? 'Unlabelled field',
@@ -300,7 +302,6 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
           setExecutionMessage(typeof undone?.error === 'string' ? undone.error : 'Could not undo the generated answers. Review the application.');
           return;
         }
-        setBackground(await readGenerationSession(state.tabId, profileId));
       } else if (localUndo) {
         const undone = await engine.undo(localUndo);
         if (undone) setLocalHistory((previous) => previous.map((item) => item.scope.sessionId === undone.scope.sessionId ? undone : item));
@@ -321,6 +322,13 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
   }
 
   const readiness = result ? assessReadiness(result, currentSession, newFields) : null;
+  const embeds = [...new Set(result?.frames.flatMap(({ applicationUrl }) => {
+    try {
+      const url = new URL(applicationUrl ?? '');
+      return url.protocol === 'https:' && !url.username && !url.password ? [url.href] : [];
+    } catch { return []; }
+  }))];
+  const insecure = Boolean(state?.pageUrl && !isSecureApplicationOrigin(new URL(state.pageUrl).origin));
   const restricted = issue === 'restricted' || issue === 'insecure-page';
   const scanButton = { run: () => void scan(), disabled: !ready || busy || restricted || executing, busy, scanned: Boolean(result) };
   return <section aria-labelledby="application-detection">
@@ -343,9 +351,22 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       </div>
     </details>
     {preferencesError && <p role="alert" className="mb-2 text-xs text-rose-800">{preferencesError}</p>}
-    {issue && <p role="alert" className="mb-2 text-xs text-amber-950">{issues[issue]}</p>}
+    {issue && <div className="mb-2 space-y-1 text-xs text-amber-950">
+      <p role="alert">{accessRequested && issue === 'permission' ?
+        'Allow ApplyPilot access from Chrome’s Extensions menu to scan this site.' : issues[issue]}</p>
+      {issue === 'permission' && requestAccess && !accessRequested &&
+        <button type="button" className={secondaryButton} onClick={() => void requestAccess()}>Grant Page Access</button>}
+      {connectionTrace && !result && <details>
+        <summary className="cursor-pointer">Page connection details</summary>
+        <p>Tab {connectionTrace.tabId} · Receiver {connectionTrace.receiver} · Injection {connectionTrace.injectionAttempted ? 'attempted' : 'pending'}</p>
+      </details>}
+    </div>}
     {result?.warnings.map((warning) => <p key={warning} className="mb-2 text-xs text-amber-950">{warning}</p>)}
+    {embeds.map((url) => <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="block text-xs underline">
+      Open embedded application ({new URL(url).hostname})
+    </a>)}
     {executionMessage && <p role="alert" className="mb-2 text-xs text-rose-800">{executionMessage}</p>}
+    {insecure && <p role="status" className="mb-2 text-xs text-amber-950">{issueText.INSECURE_PAGE}</p>}
     {newFields.size > 0 && <p className="mb-2 text-xs font-medium text-sky-800">{newFields.size} new fields detected or newly required.</p>}
     {result && state ? <AnalysisPanel key={JSON.stringify([state.tabId, applicationId(result, state.pageId), profile?.id, result.adapter?.id])}
       scan={result} page={{ tabId: state.tabId, windowId: state.windowId, documentId: state.pageId, url: state.pageUrl }}
@@ -359,6 +380,7 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
         return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;
       }}
       execute={execute} executing={executing || busy}
+      pageReadOnly={insecure}
       recovery={recoveryRequired ? {
         label: recovery === 'reopen-panel' ? 'Reload panel' : 'Recheck form',
         run: recovery === 'reopen-panel' ? () => window.location.reload() : () => void scan(),

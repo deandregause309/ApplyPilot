@@ -1,3 +1,4 @@
+import { browserId } from '../../lib/browser-id';
 import { selectedGreenhouseValue } from '../ats/GreenhouseFields';
 import { leverLocationWidget } from '../ats/LeverLocation';
 import type { ScannedField } from '../../models/field';
@@ -8,7 +9,7 @@ import { optionLabel, optionSignature } from './OptionIdentity';
 const fileIds = new WeakMap<File, string>();
 export function fileState(input: HTMLInputElement) {
   return JSON.stringify(Array.from(input.files ?? [], (file) => {
-    const id = fileIds.get(file) ?? crypto.randomUUID();
+    const id = fileIds.get(file) ?? browserId();
     fileIds.set(file, id);
     return id;
   }));

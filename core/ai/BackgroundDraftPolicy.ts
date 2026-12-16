@@ -3,12 +3,35 @@ import { technology } from '../classification/SavedAnswerContext';
 import { resumeRelevance } from '../documents/ResumeContext';
 import { evidenceRelevance, questionEvidenceParts } from '../documents/ResumeEvidence';
 
-export function generalKnowledgeQuestion(question: { originalQuestion: string; category: string }) {
-  const text = normalizeText(question.originalQuestion);
+export function generalKnowledgeQuestion(question: { originalQuestion: string; category: string; answerablePrompt?: string }) {
+  const text = normalizeText(question.answerablePrompt ?? question.originalQuestion);
   // General definitions can be answered without sharing applicant details.
   return question.category === 'Custom questions' && /^(?:what (?:is|are)|how does|why is)\b/.test(text) &&
     !/\b(?:you|your|applicant|candidate|employer|experience|qualification|eligibility)\b/.test(text);
 }
+
+export function prospectiveQuestion(question: { originalQuestion: string; category: string; answerablePrompt?: string }) {
+  const text = normalizeText(question.answerablePrompt ?? question.originalQuestion);
+  if (/^(?:how would you (?!describe\b|rate\b|characterize\b|summari[sz]e\b|quantify\b)|what would you (?:do|try)\b|suppose\b|imagine (?:that |you\b))/.test(text) &&
+    !/\b(?:years?|certif\w*|salary|compensation|visa|sponsor\w*|relocat\w*|your (?:past|previous|current))\b/.test(text)) return 'approach';
+  if (question.category === 'Motivation and interest' &&
+    /^(?:what (?:interests|excites|draws|attracts) you|why (?:this|our|are you interested|do you want to (?:join|work|apply)|did you apply)|what (?:about|makes))\b/.test(text)) return 'motivation';
+}
+
+export function researchFindingQuestion(question: string) {
+  return /\b(?:discover(?:y|ies)|unexpected (?:finding|result)s?|research findings?)\b/i.test(question) &&
+    /\b(?:computational|research|experiments?|methods?|data|analysis)\b/i.test(question);
+}
+
+export function asksForImplementationOutcome(question: string) {
+  return /\b(?:develop(?:ed|ing)|optimi[sz]\w*|implement(?:ed|ing))\b/i.test(question) &&
+    /\b(?:improv\w*|outcomes?|results?|impact)\b/i.test(question) &&
+    /\b(?:describe|example|tell us|walk us through)\b/i.test(question);
+}
+
+const finding = /\b(?:found that|discovered that|observed that|revealed that|showed that|identified (?:an? |the )?(?:pattern|association|correlation|relationship|finding|signal))\b/i;
+const outcome = /\b(?:reduc(?:ed|tion)|improv(?:ed|ement)|increas(?:ed|e)|saved|cut|shortened|enabled|accelerated|from \d+.{1,30}to \d+)\b/i;
+const implementation = /\b(?:using|by|via|with|trained|evaluated|benchmarked|partitioned|parallelized|vectorized|batched|profiled|fine[- ]tuned)\b/i;
 
 export function usesApplicantVoice(answer: string) {
   return /\b(?:I|my|me|mine|we|our|us|you|your|applicant|candidate)\b/i.test(answer) || /https?:\/\/|\bwww\./i.test(answer);
@@ -27,11 +50,11 @@ export function describesCurrentDecisions(source: string) {
 export function unsupportedEmployer(answer: string, sources: readonly string[]) {
   const cited = sources.map(normalizeText);
   const employer = /\b(?:[Aa]t|[Ee]mployed by|[Ww]orked for|[Ww]orking for|[Rr]ole with) ([A-Z][\p{L}\d&'-]*(?:\s+(?!(?:I|My|We|Our)\b)[A-Z][\p{L}\d&'-]*){0,4})\b/gu;
-  return [...answer.matchAll(employer)].some(([, name]) => {
+  return [...answer.matchAll(employer)].find(([, name]) => {
     if (!name) return false;
     const normalized = normalizeText(name);
     return !cited.some((text) => ` ${text} `.includes(` ${normalized} `));
-  });
+  })?.[0];
 }
 
 export function asksForIncidentReview(question: string) {
@@ -73,10 +96,10 @@ export function relevantExperienceExcerpts(question: string, sources: readonly {
     const work = sources.filter(({ id, section }) => /^R\d+$/.test(id) &&
       (!section || /work experience|projects|achievements|summary/i.test(section)));
     return [...new Map(questionEvidenceParts(question).slice(0, 5).flatMap((part) => work.flatMap(({ id, text }) =>
-      implementationEvidence(text).filter((passage) => passage.length <= 1000).map((passage) => ({ id, text: passage,
+      implementationEvidence(text).filter((passage) => passage.length <= 1600).map((passage) => ({ id, text: passage,
         score: evidenceRelevance(passage, part), job: evidenceRelevance(passage, job) })))
-      .filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || b.job - a.job).slice(0, 1))
-      .map(({ id, text }) => [text, { id, text }])).values()].slice(0, 3);
+      .filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || b.job - a.job).slice(0, 3))
+      .map(({ id, text }) => [text, { id, text }])).values()].slice(0, 6);
   }
   const ranked = sources.flatMap((source) => {
     if (source.section && !/work experience|projects/i.test(source.section)) return [];
@@ -222,10 +245,12 @@ function selfServiceDetails(question: string, answer: string, source: readonly s
 }
 
 export function hasRelevantExperience(question: string, answer: string) {
+  const components = systemQuestionComponents(question);
+  if (components.length) return components[0]!.matches(answer);
   if (asksForGuardrails(question)) return !missingGuardrailDetails(question, answer);
   if (asksForIncidentReview(question)) {
-    return incidentEvidence(question, answer).confirmed > 0 ||
-      /\b(?:troubleshoot\w*|incident response|monitoring|alerting|reliability|failure investigation|corrective actions?)\b/i.test(answer);
+    return incidentEvidence(question, answer).specificEvent ||
+      /\b(?:troubleshoot\w*|monitor\w*|alert\w*|investigat\w*|corrective actions?)\b.{5,110}\b(?:with|using|in|for|of|by|production|service|failures?|defects?|errors?)\b/i.test(answer);
   }
   if (asksForSelfService(question)) {
     return /\b(?:automat\w*|self[- ]service|reusable modules?|provision\w*|infrastructure as code|deployment pipelines?)\b/i.test(answer) &&
@@ -243,6 +268,8 @@ function hasSpecificDetail(question: string, answer: string) {
 }
 
 export function missingExperienceDetails(question: string, answer: string, sources: readonly string[]) {
+  const components = systemQuestionComponents(question);
+  if (components.length) return components.filter(({ matches }) => !matches(answer)).map(({ prompt }) => prompt);
   if (asksForIncidentReview(question)) {
     const best = incidentAccounts(sources).map((source) => incidentEvidence(question, source))
       .sort((a, b) => a.missing.length - b.missing.length)[0] ?? incidentEvidence(question, '');
@@ -250,19 +277,71 @@ export function missingExperienceDetails(question: string, answer: string, sourc
     return [...gaps];
   }
   if (asksForSelfService(question)) return selfServiceDetails(question, answer, sources.map((source) => implementationEvidence(source).join(' ')));
+  if (researchFindingQuestion(question) && (!finding.test(answer) ||
+    !/\b(?:experiments?|analy[sz]\w*|evaluat\w*|test\w*|compar\w*|measur\w*|computational)\b/i.test(answer))) {
+    return ['Describe the documented finding and the analysis or experiment that produced it.'];
+  }
+  if (asksForImplementationOutcome(question)) {
+    return [
+      ...(!implementation.test(answer) ? ['Describe the documented method or optimization you used.'] : []),
+      ...(!outcome.test(answer) ? ['State the documented result for that same work.'] : []),
+    ];
+  }
   const missing = missingGuardrailDetails(question, answer);
   return missing ? [missing] : [];
 }
 
+function systemQuestionComponents(question: string) {
+  const model = /\b(?:models?|llms?|large language models?)\b/i;
+  const change = /\b(?:switch\w*|chang\w*|migrat\w*|replac\w*|upgrad\w*|transitio\w*|swapp?\w*)\b/i;
+  const evaluation = /\b(?:measur\w*|evaluat\w*|test\w*|scor\w*|assess\w*|verif\w*|benchmark\w*|compar\w*)\b/i;
+  const criteria = /\b(?:readiness|criteria|acceptance|pass(?:ed|ing)?|thresholds?|release gates?|baselines?)\b/i;
+  if (model.test(question) && change.test(question) && /\b(?:production|regressions?|readiness|migrat\w*)\b/i.test(question)) return [
+    { prompt: 'Describe the documented model change and its production context.', matches: (text: string) => model.test(text) && change.test(text) },
+    ...(/\b(?:readiness|criteria|decid\w*|ready)\b/i.test(question) ? [
+      { prompt: 'State the documented criteria used to decide whether the replacement was ready.', matches: (text: string) => criteria.test(text) && evaluation.test(text) },
+    ] : []),
+    ...(/\bregressions?\b/i.test(question) ? [
+      { prompt: 'Explain how regressions were verified or handled.', matches: (text: string) => /\b(?:regress\w*|rollback|comparison|compared|degrad\w*)\b/i.test(text) && evaluation.test(text) },
+    ] : []),
+  ];
+  const metrics = /\b(?:accurac\w*|consisten\w*|quality|correctness|agreement|precision|recall|pass rate)\b/i;
+  const method = /\b(?:reference|ground truth|held[- ]out|test (?:set|cases?|suite)|datasets?|rubric|baselines?|repeated runs?|scored|scoring|judg\w*|labels?|human review)\b/i;
+  if (evaluation.test(question) && /\b(?:dataset|test set)\b/i.test(question) && /\b(?:score|metric|measure)\b/i.test(question)) return [
+    { prompt: 'Explain what the documented evaluation measured and how it scored responses.', matches: (text: string) =>
+      evaluation.test(text) && (metrics.test(text) || /\b(?:scored|rubric|reference answers?|criteria)\b/i.test(text)) },
+    { prompt: 'State the documented origin of the evaluation data.', matches: (text: string) =>
+      /\b(?:dataset|test set|test suite|examples?|questions?)\b.{0,90}\b(?:from|sampled|collected|sourced|historical|de[- ]identified|labeled|internal)\b/i.test(text) },
+  ];
+  if (evaluation.test(question) && metrics.test(question) && /\b(?:agents?|agentic|multi[- ]step|pipelines?|workflows?|systems?|llms?|models?)\b/i.test(question)) return [
+    { prompt: 'Explain the documented evaluation method and what it measured.', matches: (text: string) => evaluation.test(text) && method.test(text) },
+    ...(/\b(?:consistency|repeatability|multi[- ]step|each step|across steps)\b/i.test(question) ? [
+      { prompt: 'Describe the documented consistency check across steps or repeated runs.', matches: (text: string) =>
+        /\b(?:each step|per[- ]step|across steps|multi[- ]step|repeated runs?|agreement|variance|consistency|repeatability)\b/i.test(text) && evaluation.test(text) },
+    ] : []),
+  ];
+  return [];
+}
+
+export function requiredAnswerComponents(question: string) {
+  const system = systemQuestionComponents(question);
+  if (system.length) return system.map(({ prompt }) => prompt);
+  if (asksForIncidentReview(question) || asksForSelfService(question) || asksForImplementationOutcome(question) || researchFindingQuestion(question)) {
+    return missingExperienceDetails(question, '', []);
+  }
+  return questionEvidenceParts(question).slice(1, 8);
+}
+
 function requestedTechnologies(question: string) {
-  const requested = new Set([...question.toLowerCase().matchAll(technology)].map(([name]) => name === 'golang' ? 'go' : name));
+  const requested = new Set([...question.replace(/\bTS\b/g, 'TypeScript').toLowerCase().matchAll(technology)]
+    .map(([name]) => name === 'golang' ? 'go' : name));
   if (/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/.test(question)) requested.add('go');
   return [...requested];
 }
 
 const namesTechnology = (value: string, name: string) => name === 'go' ?
   /\bGolang\b/i.test(value) || /\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/.test(value) :
-  [...value.toLowerCase().matchAll(technology)].some(([term]) => term === name);
+  [...value.replace(/\bTS\b/g, 'TypeScript').toLowerCase().matchAll(technology)].some(([term]) => term === name);
 
 export function relatesToRequestedExperience(question: string, answer: string) {
   const requested = requestedTechnologies(question);
@@ -281,11 +360,15 @@ export function supportsRequestedExperience(question: string, sources: readonly 
   const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
   const passages = sources.flatMap((source) => source.split('\n').flatMap((line) =>
     Array.from(segmenter.segment(line), ({ segment }) => segment)));
+  const yearWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  const yearCount = new RegExp(`\\b(\\d{1,2}|${yearWords.join('|')})\\s*\\+?[- ]\\s*years?\\b`, 'gi');
   const supports = (name: string) => passages.some((passage) => {
     if (!namesTechnology(passage, name)) return false;
     if (/\bproduction\b/i.test(question) && !/\b(?:production|live service|shipped|deployed)\b/i.test(passage)) return false;
-    const duration = [...passage.matchAll(/\b(\d{1,2})\s*\+?\s+years?\b/gi)].some((match) => Number(match[1]) >= years);
-    const range = [...passage.matchAll(/(?:\b(?:from|during|since)\s+|^\s*[-•*]?\s*)(\b(?:19|20)\d{2})\s*(?:[-–—]|to)\s*((?:19|20)\d{2})\b/gi)]
+    const duration = [...passage.matchAll(yearCount)].some(([, count]) =>
+      (Number(count) || yearWords.indexOf(count!.toLowerCase())) >= years);
+    const employmentDates = /\b(?:I (?:worked|served|was employed|held a role) (?:as|at|with|for)|my (?:employment|tenure))\b/i.test(passage);
+    const range = !employmentDates && [...passage.matchAll(/(?:\b(?:from|during|since)\s+|^\s*[-•*]?\s*)(\b(?:19|20)\d{2})\s*(?:[-–—]|to)\s*((?:19|20)\d{2})\b/gi)]
       .some((match) => Number(match[2]) - Number(match[1]) >= years);
     return duration || range;
   });

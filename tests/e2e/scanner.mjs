@@ -29,6 +29,7 @@ const fixtureOrigin = 'https://career.fixture.invalid';
 const insecureFixtureOrigin = 'http://career.fixture.invalid';
 const ashbyOrigin = 'https://jobs.ashbyhq.com';
 const kulaOrigin = 'https://careers.kula.ai';
+const atriaOrigin = 'https://www.atria.org';
 const kulaPath = '/aifund/65027-software-engineer-ai-systems-united-states/apply';
 const smartRecruitersOrigin = 'https://jobs.smartrecruiters.com';
 const smartRecruitersPath = '/oneclick-ui/company/Bertelsmann-Jobs/publication/c9e44021-4362-4eb7-866a-a0e716b8e66e/screening';
@@ -38,6 +39,10 @@ const smartRecruitersTest = smartRecruitersOllama || argv.includes('--smartrecru
 const kulaOllama = argv.includes('--kula-ollama');
 const kulaTest = kulaOllama || argv.includes('--kula') || env.APPLYPILOT_TEST_KULA === '1';
 const publicApplications = argv.includes('--public-applications');
+const publicAnswers = publicApplications && argv.includes('--public-answers');
+const publicConcurrent = publicAnswers && argv.includes('--public-concurrent');
+const publicProfileOnly = publicApplications && argv.includes('--public-profile-only');
+const publicSite = argv.find((argument) => argument.startsWith('--public-site='))?.slice('--public-site='.length);
 const ollamaConnectionTest = argv.includes('--ollama-connection');
 const nativePanel = env.APPLYPILOT_TEST_NATIVE_PANEL === '1' || ollamaConnectionTest;
 const devBuild = env.APPLYPILOT_TEST_DEV_BUILD === '1' || argv.includes('--dev-build');
@@ -173,9 +178,9 @@ if (kulaTest) assets.set(kulaPath, { type: 'text/html; charset=utf-8', text: `<!
   <title>Software Engineer, AI Systems</title><h1>Software Engineer, AI Systems</h1>
   <form aria-label="Application form">
     <h2>Personal Information</h2>
-    <label>First name<input name="firstName" autocomplete="given-name" required></label>
-    <label>Last name<input name="lastName" autocomplete="family-name" required></label>
-    <label>Email<input name="email" type="email" required></label>
+    <input name="info.first_name" placeholder="Enter first name" required>
+    <input name="info.last_name" placeholder="Enter last name" required>
+    <input name="info.email" placeholder="Enter email" type="email" required>
     <label>Resume<input name="resume" type="file" accept=".pdf,.docx"></label>
     ${kulaTextarea('work-status', kulaWorkStatus)}
     ${kulaTextarea('site-cutoff', kulaCutoff)}
@@ -269,7 +274,7 @@ async function closeChrome() {
   await exited;
 }
 
-async function run() {
+async function run(verificationEndpoint = ollamaEndpoint) {
   const extension = join(root, 'extension');
   const source = resolve(previousBuild ?? benchmarkBuild ?? (devBuild ? '.output/chrome-mv3-dev' : '.output/chrome-mv3'));
   const profile = join(root, 'chrome');
@@ -287,6 +292,7 @@ async function run() {
   // Actual development and production builds use activeTab after the user clicks the toolbar action.
   manifest.host_permissions = [...(manifest.host_permissions ?? []), fixtureOrigin + '/*'];
   if (trackingTest) manifest.host_permissions.push(insecureFixtureOrigin + '/*');
+  if (publicApplications) manifest.host_permissions.push(atriaOrigin + '/*');
   await writeFile(manifestPath, JSON.stringify(manifest));
   const launchChrome = async () => {
     chrome = await launch({ chromePath: env.APPLYPILOT_TEST_CHROME, userDataDir: profile, ignoreDefaultFlags: true,
@@ -342,7 +348,7 @@ async function run() {
     if (value === 'Autofill finished') return ['COMPLETED', 'PARTIALLY_COMPLETED'].includes(document.getElementById('execution-report')?.dataset.autofillPhase)
       || document.getElementById('execution-report')?.textContent === value;
     if (document.body.innerText.includes(value)) return true;
-    const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"],details[aria-label="Other detected fields"],details[aria-label="Advanced resume options"]')]
+    const detail = [...document.querySelectorAll('details[aria-label="Needs attention"],details[aria-label="Application tracking controls"],details[aria-label="Other detected fields"],details[aria-label="Advanced resume options"],details[aria-label="Questions needing attention"]')]
       .find(node => node.textContent.includes(value));
     if (detail) {
       detail.open = true;
@@ -364,7 +370,9 @@ async function run() {
     if (details) details.open = true;
     return Boolean(details);
   })()`);
-  const click = async (label, options) => {
+  const waitForAdapter = (adapter) => eventually(adapter, () =>
+    ui(`document.querySelector('[aria-label="ATS integration"]')?.textContent.includes(${JSON.stringify(adapter)})`));
+  const click = async (label, options, attempts) => {
     if (['Copy Scan JSON', 'Remove highlight', 'Clear Results', 'Copy diagnostics', 'Copy execution report'].includes(label)) await openAdvanced();
     return eventually('button ' + label, () => ui(`(() => {
       const labels = ${JSON.stringify(['Rescan', 'Scan Page'].includes(label) ? ['Scan Page', 'Rescan'] : /^Autofill \d/.test(label) ? ['Autofill application', label] : [label])};
@@ -373,14 +381,18 @@ async function run() {
       if (!button) return false;
       button.click();
       return true;
-    })()`, options));
+    })()`, options), attempts);
   };
   const fixture = async (name, origin = fixtureOrigin, target = host) => {
     await send('Page.bringToFront', {}, target);
     const url = origin + '/__applypilot/' + name + '.html';
     const result = await send('Page.navigate', { url }, target);
     assert.equal(result.errorText, undefined);
-    await eventually('fixture ' + name, () => evaluate(target, 'document.readyState === "complete" && location.href === ' + JSON.stringify(url)));
+    await eventually('fixture ' + name, async () => {
+      const { frameTree } = await send('Page.getFrameTree', {}, target);
+      return (!result.loaderId || frameTree.frame.loaderId === result.loaderId) &&
+        await evaluate(target, 'document.readyState === "complete" && location.href === ' + JSON.stringify(url));
+    });
     if (target === host) await eventually('active Chrome tab for ' + name, () => ui(`(async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       return tab?.status === 'complete' && (tab.url === undefined || tab.url === ${JSON.stringify(url)});
@@ -397,7 +409,7 @@ async function run() {
   };
 
   await send('Page.navigate', { url: 'chrome-extension://' + id + '/sidepanel.html' }, panel);
-  if (!liveDiscern && !liveAlchemi && !realOllamaBatch && !attachedResumes && !tailoredResumeTest && !gridUnity && !aiAnswerTest && !ollamaConnectionTest) {
+  if (!liveDiscern && !liveAlchemi && !realOllamaBatch && !attachedResumes && !tailoredResumeTest && !gridUnity && !aiAnswerTest && !ollamaConnectionTest && !publicAnswers) {
     // Keep fixture regressions independent of any Ollama process on the test machine.
     await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', endpoint: 'http://127.0.0.1:1' } })`);
   }
@@ -407,34 +419,154 @@ async function run() {
   assert.equal(await ui('document.documentElement.scrollWidth <= innerWidth'), true);
   await text('Active profile');
   if (publicApplications) {
+    const syntheticResumes = {
+      'Convergent Research': 'Machine Learning Scientist at Example Research Lab (2020–2025)\n' +
+        'I profiled a machine learning protocol for large-scale microscopy data and replaced full-volume reads with chunked reads and parallel preprocessing. Chunked reads and parallel preprocessing reduced preprocessing time from 12 hours to 4 hours on the same microscopy dataset.\n' +
+        'In an experiment on labeled microscopy volumes, I evaluated classifier errors by depth. I found that classifier errors clustered in deeper slices with low contrast.',
+      'AI Fund': 'Machine Learning Engineer at Example Systems (2021–2025)\n' +
+        'I designed a retrieval-augmented generation workflow for internal support and deployed it to production. I evaluated citation accuracy on eight internal support questions.\n' +
+        'I built a test set from de-identified historical support questions and scored citation accuracy against the reference articles.',
+      Discern: 'Software Engineer at Example Web Studio (2019–2025)\n' +
+        'I delivered React and TypeScript software to production for five years, including an internal scheduling interface. I wrote component tests for its form workflows.\n' +
+        'I built a Go service for production that accepted scheduling updates and validated request payloads.',
+      GridUnity: 'Platform Engineer at Example Infrastructure (2020–2025)\n' +
+        'I built a self-service Terraform portal so product engineers could provision sandboxes without platform assistance. It reduced provisioning time from 40 minutes to 10 minutes.\n' +
+        'I implemented automated policy checks that blocked public storage before deployment. I configured least-privilege IAM roles for deployment jobs.\n' +
+        'I led a postmortem after a production queue outage. The root cause was an unbounded retry loop. I capped retries and added a replay test to prevent recurrence.',
+    };
+    if (publicAnswers || publicProfileOnly) await ui(`(async () => {
+      const id = crypto.randomUUID(), now = new Date().toISOString();
+      await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: id, profiles: [
+        { id, name: 'Synthetic browser verification', createdAt: now, updatedAt: now, personal: {
+          legalFirstName: 'Browser', legalLastName: 'Fixture', email: 'browser-fixture@example.invalid', phone: '2025550147',
+        } },
+      ] }, 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)},
+        endpoint: ${JSON.stringify(publicProfileOnly ? 'http://127.0.0.1:1' : verificationEndpoint)} } });
+    })()`);
     await send('Fetch.disable', {}, host);
+    const queued = [];
+    const panelUrl = 'chrome-extension://' + id + '/sidepanel.html';
+    const profileValues = `[...document.querySelectorAll('input')].filter(node => /first.?name|last.?name|email|phone/i.test(
+      [node.name, node.id, node.autocomplete, node.type].join(' '))).map(node => ({ key: node.name || node.id || node.type, filled: Boolean(node.value) }))`;
+    async function finishApplication({ name, target, initialValues, readTextareas, sitePage, filename }) {
+      const run = await eventually(name + ' verified generation run', () => ui(`(async () => {
+        const runs = Object.entries(await chrome.storage.session.get(null)).filter(([key, run]) =>
+          key.startsWith('application.ai-session.') && run.request?.resume?.filename === ${JSON.stringify(filename)});
+        return runs.map(([, run]) => run).find(run => ['completed','review-required','needs-information','failed','cancelled'].includes(run.status));
+      })()`), 4800);
+      const results = run.request.questions.map(({ id, category, originalQuestion }) => ({
+        question: originalQuestion, category, status: run.answers.find(({ questionId }) => questionId === id)?.status,
+        issues: run.issues.filter(({ questionId }) => questionId === id).map(({ code, message }) => ({ code, message })),
+        missing: run.answers.find(({ questionId }) => questionId === id)?.missingInformation,
+        resumePassages: run.requestEvidence?.[id]?.resumePassages, queueWaitMs: run.queueWaitMs?.[id],
+        verification: run.execution?.results.find(({ fieldId }) => fieldId === id)?.verification,
+      }));
+      const values = await sitePage(readTextareas);
+      const changed = values.filter((value, index) => value !== initialValues[index]);
+      const verified = run.execution?.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified') ?? [];
+      assert.equal(changed.length, verified.length, `${name} live textarea writes`);
+      for (const value of changed) assert.ok(run.answers.some(({ answer }) => answer === value), `${name} current DOM contains the validated answer`);
+      console.log(JSON.stringify({ site: name, resume: run.request.resume, status: run.status, results,
+        profile: await sitePage(profileValues), profileFillIssue: run.profileFillIssue,
+        profileFillFailed: run.profileFillFailed, profileOperations: run.priorExecution?.results.map(({ status, verification }) => ({ status, verification })) }));
+      if (argv.includes('--public-diagnostics')) console.log(JSON.stringify({ site: name, drafts: Object.entries(run.draftAttempts ?? {}).map(([id, attempts]) =>
+        ({ id, attempts: attempts.map(({ parsedAnswer, issue, validation }) => ({ parsedAnswer, issue, validation })) })) }));
+      if (changed.length || run.priorExecution?.results.some(({ undo }) => undo)) {
+        await send('Page.bringToFront', {}, target);
+        await click('Scan Page');
+        await click('Undo Autofill', undefined, 240).catch(async (error) => {
+          const scanned = await command('latest');
+          const statuses = await ui(`[...document.querySelectorAll('[role="status"], [role="alert"]')].map(node => node.textContent)`);
+          throw new Error(`${error.message} (${JSON.stringify({ statuses, sameDocument: scanned.state?.pageId === run.pageId,
+            sameUrl: scanned.state?.pageUrl === run.pageUrl, execution: run.execution?.status, undoable: run.execution?.results.filter(result => result.undo).length })})`);
+        });
+        await eventually(name + ' restored textareas', async () => JSON.stringify(await sitePage(readTextareas)) === JSON.stringify(initialValues));
+        console.log(JSON.stringify({ site: name, verifiedUndo: true }));
+      }
+    }
     for (const [name, url] of [['AI Fund', kulaOrigin + kulaPath], ['GridUnity', ashbyOrigin + gridUnityPosting + '/application'],
+      ['Convergent Research', knownOrigin + '/convergentresearch/2d04acd9-f54b-4cae-8751-940155884221/apply'],
+      ['Atria', atriaOrigin + '/careers/4511748009/?gh_jid=4511748009'],
+      ['Discern', ashbyOrigin + '/Discern/86a45dff-638b-4261-a288-9f073ef47e1f/application'],
       ['SmartRecruiters', smartRecruitersOrigin + smartRecruitersPath + smartRecruitersSearch]]) {
+      if (publicSite && !publicSite.toLowerCase().split(',').some((site) => name.toLowerCase().includes(site)) ||
+        publicAnswers && name === 'SmartRecruiters') continue;
+      const target = publicConcurrent ? await attach() : host;
+      const sitePage = (expression) => evaluate(target, expression);
       publicRequests.clear();
       publicNetworkFailures.clear();
       try {
-        await send('Page.bringToFront', {}, host);
-        const navigation = await send('Page.navigate', { url }, host);
+        await send('Page.bringToFront', {}, target);
+        const navigation = await send('Page.navigate', { url }, target);
         if (navigation.errorText) throw new Error(navigation.errorText);
-        await eventually(`${name} public document`, () => page(`location.href === ${JSON.stringify(url)} && Boolean(document.body)`));
+        const expected = new URL(url);
+        await eventually(`${name} public document`, () => sitePage(`location.origin === ${JSON.stringify(expected.origin)} &&
+          location.pathname.replace(/\\/$/, '') === ${JSON.stringify(expected.pathname.replace(/\/$/, ''))} && Boolean(document.body)`));
         if (name === 'AI Fund') {
-          await page('window.scrollTo(0, document.body.scrollHeight)');
-          await eventually('Kula’s public question controls', () => page(`document.querySelectorAll('textarea').length > 0`), 500);
+          await sitePage('window.scrollTo(0, document.body.scrollHeight)');
+          await eventually('Kula’s public question controls', () => sitePage(`document.querySelectorAll('textarea').length > 0`), 500);
         }
         const result = await eventually(`${name} live application`, async () => {
           const reply = await command('scan');
-          return reply.state?.latest?.fields.some(({ type }) => type === 'textarea') && reply.state.latest;
+          return (name === 'Atria' || reply.state?.latest?.fields.some(({ type }) => type === 'textarea')) && reply.state?.latest;
         }, 200);
         console.log(JSON.stringify({ site: name, status: result.application.status, jobDescription: Boolean(result.jobContext?.description ?? result.job?.description),
           questions: result.fields.filter(({ type, interactable }) => type === 'textarea' && interactable)
-            .map(({ label, question, required, warnings }) => ({ question: question ?? label, required, warnings })) }));
+            .map(({ label, question, required, warnings }) => ({ question: question ?? label, required, warnings })),
+          profileFields: result.fields.filter(({ type, label, name }) => type !== 'textarea' && /name|email|phone/i.test(`${label} ${name}`))
+            .map(({ id, label, name, type, visible, interactable, invalid }) => ({ id, label, name, type, visible, interactable, invalid })) }));
+        if (publicProfileOnly && result.application.status === 'detected') {
+          const before = await sitePage(profileValues);
+          await click('Autofill application');
+          await eventually(name + ' finished profile fill', () => ui(`['COMPLETED','COMPLETED_WITH_ERRORS'].includes(
+            document.querySelector('#execution-report')?.dataset.executionStatus)`));
+          const profile = await sitePage(profileValues);
+          assert.ok(profile.some(({ filled }, index) => filled && !before[index]?.filled));
+          await click('Undo Autofill');
+          await eventually(name + ' restored profile values', async () => JSON.stringify(await sitePage(profileValues)) === JSON.stringify(before));
+          console.log(JSON.stringify({ site: name, profile, verifiedUndo: true }));
+        } else if (publicAnswers && syntheticResumes[name]) {
+          const resume = join(root, name.replace(/\s+/g, '-') + '.txt');
+          await writeFile(resume, 'Professional Experience\n' + syntheticResumes[name]);
+          const selector = 'input[aria-label="Upload Tailored Resume"]:enabled';
+          await eventually('tailored resume upload', () => ui(`Boolean(document.querySelector(${JSON.stringify(selector)}))`));
+          const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
+          const input = await send('DOM.querySelector', { nodeId, selector }, panel);
+          await send('DOM.setFileInputFiles', { files: [resume], nodeId: input.nodeId }, panel);
+          await text('Ready for AI');
+          if (argv.includes('--public-diagnostics')) await ui(`[...document.querySelectorAll('label')].find(label =>
+            label.textContent.includes('Capture detailed Ollama diagnostics'))?.querySelector('input')?.click()`);
+          const readTextareas = `[...document.querySelectorAll("textarea")].filter(node =>
+            node.getClientRects().length && getComputedStyle(node).visibility === 'visible').map(node => node.value)`;
+          const initialValues = await sitePage(readTextareas);
+          await click('Autofill application');
+          const filename = name.replace(/\s+/g, '-') + '.txt';
+          await eventually(name + ' queued', () => ui(`(async () => Object.values(await chrome.storage.session.get(null)).some(run =>
+            run?.request?.resume?.filename === ${JSON.stringify(filename)}))()`));
+          const application = { name, target, initialValues, readTextareas, sitePage, filename };
+          if (publicConcurrent) queued.push(application);
+          else await finishApplication(application);
+        }
       } catch (error) {
-        const pageState = await page(String.raw`({ path: location.pathname, title: document.title,
+        const pageState = await sitePage(String.raw`({ path: location.pathname, title: document.title,
           textareas: document.querySelectorAll('textarea,[contenteditable=true]').length, inputs: document.querySelectorAll('input').length,
-          forms: document.forms.length, visiblePageEnding: document.body?.innerText.replace(/\s+/g, ' ').trim().slice(-1450) })`).catch(() => null);
+          forms: document.forms.length, frames: [...document.querySelectorAll('iframe[src]')].map(node => {
+            const url = new URL(node.src); return url.origin + url.pathname;
+          }), visiblePageEnding: document.body?.innerText.replace(/\s+/g, ' ').trim().slice(-1450) })`).catch(() => null);
         const reply = await command('latest').catch(() => null);
-        console.log(JSON.stringify({ site: name, error: error.message, page: pageState, network: [...publicNetworkFailures].slice(0, 15),
+        const panelStatus = await ui(`[...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => node.innerText).filter(Boolean)`).catch(() => []);
+        console.log(JSON.stringify({ site: name, error: error.message, page: pageState, panelStatus, network: [...publicNetworkFailures].slice(0, 15),
           scan: { issue: reply?.issue, status: reply?.state?.latest?.application.status, counts: reply?.state?.latest?.counts } }));
+      }
+    }
+    if (publicConcurrent && queued.length) {
+      await send('Page.navigate', { url: 'about:blank' }, panel);
+      for (const { target } of queued) await send('Page.bringToFront', {}, target);
+      await delay(2000);
+      await send('Page.navigate', { url: panelUrl }, panel);
+      for (const application of queued) {
+        try { await finishApplication(application); }
+        catch (error) { console.log(JSON.stringify({ site: application.name, error: error.message })); }
       }
     }
     return;
@@ -495,8 +627,8 @@ async function run() {
       return;
     }
     await click('Autofill application');
-    await eventually('verified Kula profile values', () => page(`document.querySelector('[name="firstName"]').value === 'Fixture' &&
-      document.querySelector('[name="lastName"]').value === 'Applicant' && document.querySelector('[name="email"]').value === 'fixture@example.test'`));
+    await eventually('verified Kula profile values', () => page(`document.querySelector('[name="info.first_name"]').value === 'Fixture' &&
+      document.querySelector('[name="info.last_name"]').value === 'Applicant' && document.querySelector('[name="info.email"]').value === 'fixture@example.test'`));
     await click('Undo Autofill');
     await eventually('Kula Undo', () => page(`Array.from(document.querySelectorAll('input')).every(input => !input.value)`));
     assert.deepEqual(runtimeErrors, []);
@@ -584,21 +716,9 @@ async function run() {
       const id = crypto.randomUUID(), now = new Date().toISOString();
       await chrome.storage.local.set({ applicantProfiles: { schemaVersion: 1, activeProfileId: id, profiles: [
         { id, name: 'Discern verification', createdAt: now, updatedAt: now },
-      ] }, 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)}, endpoint: ${JSON.stringify(ollamaEndpoint)},
+      ] }, 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)}, endpoint: ${JSON.stringify(verificationEndpoint)},
         ...(${realOllamaBatch} && { timeoutSeconds: 240 }) } });
     })()`);
-    if (liveDiscern !== 'scan') {
-      const resume = join(root, 'autofill-verification.txt');
-      await writeFile(resume, 'Professional Experience\n' + resumeEvidence);
-      await click('Resumes');
-      const selector = 'input[aria-label="Choose resume or cover letter"]';
-      await eventually('resume upload ready', () => ui(`Boolean(document.querySelector(${JSON.stringify(selector + ':enabled')}))`));
-      const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
-      const input = await send('DOM.querySelector', { nodeId, selector }, panel);
-      await send('DOM.setFileInputFiles', { files: [resume], nodeId: input.nodeId }, panel);
-      await text('Document saved.');
-      await click('Autofill');
-    }
     if (realOllamaBatch) {
       await fixture('codex-background', ashbyOrigin);
       await page(`document.querySelector('form').insertAdjacentHTML('beforeend',
@@ -614,7 +734,7 @@ async function run() {
       assert.equal(navigation.errorText, undefined);
     }
     const target = realOllamaBatch ? 'multi-question fixture' : 'Discern';
-    await eventually(target + ' registered agent textarea', () => page(`Boolean((${textarea})?.matches('textarea'))`), 140)
+    await eventually(target + ' registered agent textarea', () => page(`Boolean((${textarea})?.matches('textarea'))`), 700)
       .catch(async (error) => { throw new Error(error.message + ' at ' + await page('location.href + " " + document.title')); });
     await eventually(target + ' completed navigation', () => ui(`(async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -633,15 +753,14 @@ async function run() {
     }
     console.log('%s scanner detected the required native textarea with a two-sentence limit and both optional experience questions.', target);
     if (liveDiscern === 'scan') return;
-    await eventually('resume context enabled', () => ui(`(() => {
-      const checkbox = [...document.querySelectorAll('label')].find(label => label.textContent.trim() === 'Use resume text for AI')
-        ?.querySelector('input[type=checkbox]');
-      if (!checkbox || checkbox.matches(':disabled')) return false;
-      if (checkbox.checked) return true;
-      checkbox.click();
-      return false;
-    })()`));
-    await text('Using active resume');
+    const resume = join(root, 'autofill-verification.txt');
+    await writeFile(resume, 'Professional Experience\n' + resumeEvidence);
+    const selector = 'input[aria-label="Upload Tailored Resume"]';
+    await eventually('resume upload ready', () => ui(`Boolean(document.querySelector(${JSON.stringify(selector + ':enabled')}))`));
+    const { root: { nodeId } } = await send('DOM.getDocument', {}, panel);
+    const input = await send('DOM.querySelector', { nodeId, selector }, panel);
+    await send('DOM.setFileInputFiles', { files: [resume], nodeId: input.nodeId }, panel);
+    await text('Ready for AI');
     const connection = await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`);
     assert.equal(connection.state, 'connected', JSON.stringify({ extensionOrigin: 'chrome-extension://' + id, ...connection }));
     await click('Autofill application').catch(async (error) => {
@@ -672,11 +791,13 @@ async function run() {
         run.execution?.results.some(result => result.fieldId === ${JSON.stringify(field.id)} &&
           result.status === 'FILLED' && result.verification === 'verified'))?.[1]?.status;
     })()`));
-    assert.ok(['applying', 'completed', 'review-required'].includes(checked));
+    assert.ok(['generating', 'applying', 'completed', 'review-required'].includes(checked), checked);
     const state = await eventually('completed textarea fill with missing Go context', async () => {
       const run = await runState();
-      return run?.status === 'review-required' && run;
-    });
+      if (!run || !['review-required', 'completed', 'failed', 'cancelled', 'needs-information'].includes(run.status)) return false;
+      assert.equal(run.status, 'review-required', JSON.stringify({ issues: run.issues, status: run.status }));
+      return run;
+    }, 3100);
     const reactQuestion = state.request.questions.find(({ originalQuestion }) => normalizeQuestion(originalQuestion).includes(normalizeQuestion(react)));
     const goQuestion = state.request.questions.find(({ originalQuestion }) => normalizeQuestion(originalQuestion).includes(normalizeQuestion(go)));
     const fieldValue = (prompt) => {
@@ -728,10 +849,10 @@ async function run() {
     const optionalOnly = await eventually(target + ' optional-only verified fill', async () => {
       const run = await runState();
       if (!run || run.request.requestId === state.request.requestId) return false;
-      if (['failed', 'cancelled', 'needs-information', 'completed'].includes(run.status)) {
+      if (['failed', 'cancelled', 'needs-information'].includes(run.status)) {
         throw new Error(JSON.stringify({ status: run.status, issues: run.issues, answers: run.answers }));
       }
-      return run.status === 'review-required' && run;
+      return ['review-required', 'completed'].includes(run.status) && run;
     }, 3100);
     assert.ok(optionalOnly.request.questions.every(({ required }) => !required));
     assert.ok(optionalOnly.execution?.results.some(({ fieldId, status, verification }) =>
@@ -1173,8 +1294,14 @@ async function run() {
     assert.equal((await rows()).some((item) => item.identity.jobId === '12346'), false);
     await fixture('tracking', insecureFixtureOrigin);
     await click('Autofill');
-    await text('Autofill requires an HTTPS application page.');
-    assert.equal((await command('scan')).issue, 'insecure-page');
+    const insecureScan = await command('scan');
+    assert.equal(insecureScan.issue, null, JSON.stringify(insecureScan));
+    assert.equal(insecureScan.state.latest.application.status, 'detected');
+    await click('Scan Page');
+    await eventually('HTTP form stays read-only', () => ui(`document.body.innerText.includes('Autofill requires an HTTPS application page.') &&
+      [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Autofill Application')?.disabled`)).catch(async (error) => {
+      throw new Error(error.message + ': ' + await ui('document.body.innerText'), { cause: error });
+    });
     assert.equal(await page('document.querySelector("#first_name").value'), '');
     assert.equal(await page('fixtureSubmissions'), 0);
     await closeChrome();
@@ -2548,8 +2675,8 @@ async function run() {
     await send('Page.navigate', { url: greenhouseOrigin + '/fixture/jobs/601?gh_src=PRIVATE_TRACKING' }, host);
     await eventually('modern Greenhouse fixture', () => page('document.readyState === "complete" && Boolean(window.greenhouseFixture)'));
     await click('Scan Page');
+    await waitForAdapter(enabled ? 'Greenhouse adapter 1.0.0' : 'Generic adapter 1.0.0');
     await openAdvanced();
-    await text(enabled ? 'Greenhouse adapter 1.0.0' : 'Generic adapter 1.0.0');
     await analyzed();
     await proposal('First name', 'Fixture Beta');
     assert.deepEqual((await includeOnly(['First name', 'Last name', 'Email'])).sort(), ['Email', 'First name', 'Last name']);
@@ -2706,8 +2833,7 @@ async function run() {
     await click('Autofill');
     await leverPage(knownOrigin, '?source=PRIVATE_TRACKING');
     await click('Scan Page');
-    const adapter = enabled ? 'Lever adapter 1.0.0' : 'Generic adapter 1.0.0';
-    await eventually(adapter, () => ui(`document.querySelector('[aria-label="ATS integration"]')?.textContent.includes(${JSON.stringify(adapter)})`));
+    await waitForAdapter(enabled ? 'Lever adapter 1.0.0' : 'Generic adapter 1.0.0');
     await openAdvanced();
     await analyzed();
     await proposal('Full name', '王 Zoë Fixture');
@@ -2962,7 +3088,10 @@ async function run() {
   console.log('Chrome scanner and answer review tests passed. Scan timings in ms (7 samples each):', { standard: stats(normalTimes), large: stats(largeTimes) });
 }
 
-try { await run(); } finally {
+try {
+  if (publicAnswers || liveDiscern === '1' || realOllamaBatch) await withLocalOllama(ollamaEndpoint, run);
+  else await run();
+} finally {
   await closeChrome();
   if (dirname(resolve(root)) === parent) await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

@@ -3,6 +3,7 @@ export const workflowLabels = {
   SCANNING: 'Scanning application…',
   FILLING_PROFILE_FIELDS: 'Filling profile fields…',
   PREPARING_PROMPT: 'Preparing AI request…',
+  QUEUED: 'Queued for Ollama',
   GENERATING_AI_ANSWERS: 'Generating AI answers locally…',
   PARSING_RESPONSE: 'Validating AI answers…',
   REVIEW_REQUIRED: 'Needs attention',

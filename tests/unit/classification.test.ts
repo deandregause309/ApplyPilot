@@ -67,6 +67,15 @@ function applicant(): ApplicantProfile {
 const build = (fields: ScannedField[], extra: Partial<Parameters<typeof buildAutofillPlan>[0]> = {}) =>
   buildAutofillPlan({ scan: scan(fields), tabId: 2, documentId: 'document', profile: applicant(), settings: defaultAnalysisSettings, mappings: [], ...extra });
 
+it('builds contact fills from imperative accessible names and namespaced input names', () => {
+  const contact = [field('Enter first name', 'text', null, { labelSource: 'placeholder', name: 'info.first_name' }),
+    field('Enter last name', 'text', null, { labelSource: 'placeholder', name: 'info.last_name' }),
+    field('Enter email', 'email', null, { labelSource: 'placeholder', name: 'info.email' })];
+  expect(build(contact).entries.map(({ semantic, status }) => [semantic, status])).toEqual([
+    ['FIRST_NAME', 'READY'], ['LAST_NAME', 'READY'], ['EMAIL', 'READY'],
+  ]);
+});
+
 it('uses only an explicit profile statement for a combined legal work status and sponsorship question', () => {
   const question = field('Please indicate your legal work status and Include any sponsorship requirement.', 'textarea');
   expect(entry(build([question]))).toMatchObject({ semantic: 'WORK_AUTHORIZATION_DETAILS', status: 'MISSING_PROFILE_DATA' });

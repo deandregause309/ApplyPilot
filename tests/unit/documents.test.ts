@@ -68,6 +68,9 @@ describe('application resume context', () => {
       resolveApplicationResume({ attachment: attached, associations: choices }, stored, 'alice', settings);
 
     expect(resolve(associations).choice?.source).toBe('TAILORED');
+    expect(resolveApplicationResume({ associations }, stored, 'alice', settings, false)).toMatchObject({
+      enabled: true, choice: { source: 'TAILORED' }, context: { documents: [{ id: tailored.id }] },
+    });
     expect(resolve({ library: associations.library, master: associations.master }).choice?.source).toBe('LIBRARY');
     expect(resolve({ master: associations.master }).choice?.source).toBe('MASTER');
     for (const status of ['extracting', 'failed'] as const) {

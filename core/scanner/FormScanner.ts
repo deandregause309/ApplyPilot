@@ -1,3 +1,4 @@
+import { browserId } from '../../lib/browser-id';
 import type { ScannedField } from '../../models/field';
 import { maxFields, type ScanSection } from '../../models/scanner';
 import { createElementRegistry } from './ElementRegistry';
@@ -27,7 +28,7 @@ export function createFormScanner() {
 
   function scan(document: Document, preferences?: AdapterPreferences) {
     const start = performance.now();
-    const scanId = crypto.randomUUID();
+    const scanId = browserId();
     const vision = createVisibilityDetector();
     const getLocators = createLocatorGenerator();
     const { candidates, byElement, dom, candidateLimitReached } = discoverFields(document, idFor, vision);
@@ -76,7 +77,7 @@ export function createFormScanner() {
       const valueState = field.hasValue && field.interactable && (!manualOnly(field) || field.file?.native) ? readControlState(metadata) : null;
       if (valueState !== null) {
         const previous = valueRevisions.get(metadata.element);
-        const revision = previous?.state === valueState ? previous.revision : crypto.randomUUID();
+        const revision = previous?.state === valueState ? previous.revision : browserId();
         valueRevisions.set(metadata.element, { state: valueState, revision });
         field.valueRevision = revision;
       } else valueRevisions.delete(metadata.element);

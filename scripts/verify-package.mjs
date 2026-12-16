@@ -20,7 +20,7 @@ assert.equal(manifest.name, 'ApplyPilot');
 assert.ok(manifest.description.length > 0 && manifest.description.length <= 132);
 assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'alarms', 'notifications', 'offscreen', 'scripting', 'sidePanel', 'storage']);
 assert.deepEqual([...manifest.host_permissions].sort(), ['http://127.0.0.1/*', 'http://localhost/*']);
-assert.equal(manifest.optional_host_permissions, undefined);
+assert.deepEqual([...manifest.optional_host_permissions].sort(), ['http://*/*', 'https://*/*']);
 assert.equal(manifest.externally_connectable, undefined);
 assert.equal(manifest.web_accessible_resources, undefined);
 assert.ok(!/https?:|unsafe-eval/i.test(manifest.content_security_policy?.extension_pages ?? ''));

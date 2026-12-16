@@ -9,11 +9,12 @@ export interface ResumeContextSource { documents: ApplicantDocument[]; limit: nu
   resumeSource?: ApplicationResume['source'] | 'ACTIVE' }
 export type ResumeSection = { document: 'Resume' | 'Cover letter'; section: DocumentSection; text: string };
 export const resumeRoleHeading = /^[^\n|•]{2,100}\|[^\n|]{0,85}\b(?:engineer|developer|manager|architect|lead|analyst|consultant|administrator|director|specialist)\b/i;
+const datedRoleHeading = /^[^\n|•.!?]{2,90}\s+(?:at|@)\s+[^\n|•]{2,100}\((?:19|20)\d{2}\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{2}|present|current)\)\s*$/i;
 
 export function employmentPassages(text: string) {
   // Some PDF extracts put each employer under one heading without blank lines.
   const lines = text.split('\n');
-  const starts = lines.flatMap((line, index) => index > 0 && resumeRoleHeading.test(line) ? [index] : []);
+  const starts = lines.flatMap((line, index) => index > 0 && (resumeRoleHeading.test(line) || datedRoleHeading.test(line)) ? [index] : []);
   return starts.length ? [0, ...starts].map((start, index) => lines.slice(start, starts[index]).join('\n')) : text.split(/\n\s*\n/);
 }
 

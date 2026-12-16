@@ -34,12 +34,13 @@ describe('automatic local AI drafts', () => {
     expect(supportsRequestedExperience(question, ['React Engineer (2019–2024)\n\n2025–2026: Go migration'])).toBe(false);
     expect(supportsRequestedExperience(question, ['Delivered a React dashboard from 2019 to 2024.\n\nGo prototype'])).toBe(false);
     expect(supportsRequestedExperience(question, ['Backend Engineer (2019–2024)\n\nDelivered a production Go service.'])).toBe(false);
+    expect(supportsRequestedExperience(question, ['From 2019 to 2024 I worked at Example Corp, where I delivered a production Go service.'])).toBe(false);
     expect(supportsRequestedExperience(question, ['From 2019 to 2024 I maintained a production Go service.'])).toBe(true);
   });
 
   it('rejects an employer absent from the cited evidence', () => {
-    expect(unsupportedEmployer('At Example Technologies, I led a review.', ['At Harborline Systems I led a review.'])).toBe(true);
-    expect(unsupportedEmployer('At Harborline Systems I led a review.', ['At Harborline Systems I led a review.'])).toBe(false);
+    expect(unsupportedEmployer('At Example Technologies, I led a review.', ['At Harborline Systems I led a review.'])).toBe('At Example Technologies');
+    expect(unsupportedEmployer('At Harborline Systems I led a review.', ['At Harborline Systems I led a review.'])).toBeUndefined();
   });
 
   it('asks for a documented incident, cause and fix instead of extrapolating from generic experience', () => {

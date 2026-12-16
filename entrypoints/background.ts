@@ -54,8 +54,8 @@ export default defineBackground({
       void removeObservation(tabId).catch(() => {});
       void removeApplicationResumes(tabId).catch(() => {});
     });
-    browser.tabs.onUpdated.addListener((tabId, change) => {
-      if (change.status === 'loading' || change.url) stopGenerationForTab(tabId);
+    browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+      if (change.url || change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url) stopGenerationForTab(tabId);
       const pageUrl = normalizeApplicationUrl(change.url);
       if (pageUrl) void removeOtherPageResumes(tabId, pageUrl).catch(() => {});
     });

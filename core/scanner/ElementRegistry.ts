@@ -1,3 +1,4 @@
+import { browserId } from '../../lib/browser-id';
 export function createElementRegistry() {
   const ids = new WeakMap<Element, string>();
   const groupIds = new WeakMap<Element, Map<string, string>>();
@@ -6,7 +7,7 @@ export function createElementRegistry() {
   function idFor(element: Element) {
     let id = ids.get(element);
     if (!id) {
-      id = crypto.randomUUID();
+      id = browserId();
       ids.set(element, id);
     }
     return id;
@@ -20,7 +21,7 @@ export function createElementRegistry() {
     }
     let id = keys.get(key);
     if (!id) {
-      id = crypto.randomUUID();
+      id = browserId();
       keys.set(key, id);
     }
     return id;

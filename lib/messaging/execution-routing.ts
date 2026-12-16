@@ -44,8 +44,8 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     if ((action === 'begin' || action === 'step') && !isSecureApplicationOrigin(scope.origin)) return reply('INSECURE_PAGE');
     if (!cleanup) {
       const tab = backgroundText ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, windowId }))[0];
-      // Background textarea commands carry the original content page and scan IDs, including when a subframe is loading.
-      if (tab?.id !== tabId || tab.windowId !== windowId || tab.status === 'loading' && (!backgroundText || tab.pendingUrl)) return reply('TAB_CHANGED');
+      // A loading subframe does not change the document. The content script also verifies the page and scan IDs.
+      if (tab?.id !== tabId || tab.windowId !== windowId || tab.pendingUrl && tab.pendingUrl !== tab.url) return reply('TAB_CHANGED');
       if (restrictedPage(tab.url)) return reply('NO_ACCESS');
       if (tab.url && new URL(tab.url).origin !== request.scope.origin) return reply('DOCUMENT_CHANGED');
       pageUrl = normalizeApplicationUrl(tab.url);
@@ -53,7 +53,7 @@ export async function routeExecution(request: ExecutionRequest, owner: string, b
     if (action === 'begin' || action === 'step') {
       const profiles = await profileRepository.read();
       const profile = profiles.profiles.find((item) => item.id === profileId && item.updatedAt === profileUpdatedAt);
-      if (profiles.activeProfileId !== profileId || !profile) return reply('PROFILE_CHANGED');
+      if (!profile || !backgroundText && profiles.activeProfileId !== profileId) return reply('PROFILE_CHANGED');
       if (action === 'step' && request.operation.value.type === 'text' && request.operation.value.expectedCallingCode !== undefined &&
         request.operation.value.expectedCallingCode !== callingCode(profile.personal.countryCallingCode)) return reply('PROFILE_CHANGED');
       const textValue = action === 'step' && request.operation.value.type === 'text' ? request.operation.value : undefined;

@@ -29,7 +29,7 @@ export function createPostingContext(document: Document) {
 
   async function read(url: string, platform: ScanResult['platform']['id']) {
     try {
-      const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(2400) });
+      const response = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6500) });
       if (!response.ok || !response.body || !/^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return;
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -56,7 +56,11 @@ export function createPostingContext(document: Document) {
       if (!fetchOverview) return scan;
       const overview = postingOverviewUrl(document, scan);
       if (!overview) return scan;
-      cached = { page, pending: read(overview, scan.platform.id) };
+      const pending = read(overview, scan.platform.id);
+      cached = { page, pending };
+      void pending.then((result) => {
+        if (!result?.jobContext.description && cached?.pending === pending) cached = undefined;
+      });
     }
     const overview = await cached.pending;
     if (!overview?.jobContext.description || normalizeApplicationUrl(document.URL) !== page) return scan;

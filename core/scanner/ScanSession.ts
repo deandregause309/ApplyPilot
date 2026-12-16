@@ -1,6 +1,7 @@
+import { browserId } from '../../lib/browser-id';
 import type { ScanCommand, ScanCommandReply, ScanIssue } from '../../lib/messaging/scanner';
 import { executionProtocolVersion, executionReply, type ExecutionCommand } from '../../lib/messaging/execution';
-import type { ExecutionStage } from '../../models/execution';
+import type { ExecutionStage, OperationRef } from '../../models/execution';
 import { createExecutionSession } from '../execution/ExecutionSession';
 import type { ScanSnapshot } from '../execution/ElementResolver';
 import { createFieldHighlighter } from '../highlighting/FieldHighlighter';
@@ -8,7 +9,7 @@ import type { ScanResult } from '../../models/scanner';
 import { createMutationMonitor } from '../monitoring/MutationMonitor';
 import { createFormScanner } from './FormScanner';
 import { defaultAdapterPreferences } from '../../models/ats';
-import { equivalentScan } from './ScanRevision';
+import { equivalentExecutionFields, equivalentScan } from './ScanRevision';
 import { traceScan } from '../../lib/messaging/ScanTrace';
 
 export function createScanSession(document: Document, notify: (pageId: string) => void, observed?: (scan: ScanResult, pageId: string) => void) {
@@ -17,7 +18,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   const scanner = createFormScanner();
   const resumeScanner = createFormScanner();
   const highlighter = createFieldHighlighter();
-  let pageId = crypto.randomUUID();
+  let pageId = browserId();
   let route = document.URL;
   let latest: ScanResult | null = null;
   let snapshot: ScanSnapshot | null = null;
@@ -50,12 +51,12 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   function checkRoute() {
     if (route === document.URL) return false;
     route = document.URL;
-    pageId = crypto.randomUUID();
+    pageId = browserId();
     execution.dispose();
     clear();
     return true;
   }
-  function run(keepEquivalent = false, requestId?: string) {
+  function run(keepEquivalent = false, requestId?: string, approved?: readonly OperationRef[]) {
     checkRoute();
     if (suspended) return false;
     const start = performance.now();
@@ -65,7 +66,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
       traceScan('scanner-complete', { requestId, pageId, frameId: 0, scanId: scan.result.id,
         fieldCount: scan.result.counts.total, durationMs: performance.now() - start });
       if (auto) monitor.observe(scan.roots, scan.frames);
-      if (keepEquivalent && snapshot && equivalentScan(snapshot, scan)) return true;
+      if (keepEquivalent && snapshot && (approved ? equivalentExecutionFields(snapshot, scan, approved) : equivalentScan(snapshot, scan))) return true;
       snapshot = scan;
       latest = scan.result;
       observed?.(latest, pageId);
@@ -113,7 +114,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
         snapshot?.result.id === command.scope.scanId) {
         const before = latest;
         // Check the live form even if a mutation was queued inside the debounce window.
-        run(true);
+        run(true, command.requestId, command.approved);
         if (before !== latest) notify(pageId);
       }
       const reply = await execution.handle(command, mark);

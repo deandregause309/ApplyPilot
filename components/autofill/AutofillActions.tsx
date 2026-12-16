@@ -34,12 +34,13 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
   const files = session?.results.filter(({ status, id }) => ['FILE_SELECTED', 'UPLOAD_PENDING', 'UPLOAD_CONFIRMED'].includes(status) && !restoredIds.has(id)).length ?? 0;
   const undone = session?.status === 'UNDONE' || session?.status === 'PARTIALLY_UNDONE';
   const stopping = session?.status === 'CANCELLING' || session?.status === 'UNDOING' || session?.status === 'CANCELLED';
+  const actionable = !blocked && (count > 0 || aiPending);
   return <footer aria-label="Autofill actions" className="sticky bottom-0 z-10 -mx-3 mt-3 border-t border-slate-200 bg-white px-3 py-2.5 shadow-[0_-6px_20px_-12px_#64748b] min-[480px]:-mx-4 min-[480px]:px-4">
     {(session || phase !== 'IDLE' || scan?.scanned) && <div className="mb-2 space-y-1 text-xs text-slate-700">
       <p id="execution-report" role="status" data-autofill-phase={phase} data-execution-status={session?.status}
         className="font-semibold text-slate-900">
         {(!stopping && (generationProgress ? `${fillingTextarea ? 'Filling textarea' : 'Generating answer'} ${generationProgress}…` : workflowLabels[phase])) ||
-          (session ? sessionLabels[session.status] : 'Ready to autofill')}
+          (session ? sessionLabels[session.status] : actionable ? 'Ready to autofill' : 'No fields ready to autofill')}
       </p>
       {session && <>
         {undone && phase !== 'IDLE' && <p>{sessionLabels[session.status]}</p>}
@@ -62,8 +63,8 @@ export function AutofillActions({ session, count = 0, remaining = 0, aiPending =
         recovery ? <button type="button" className={`${primaryButton} flex-1`}
           disabled={blocked} onClick={recovery.run}>{recovery.label}</button> :
         <button type="button" aria-label="Autofill application" className={`${primaryButton} flex-1`}
-          disabled={blocked || (!count && !aiPending)} onClick={fill}>Autofill Application</button>}
-      <button type="button" className={secondaryButton} disabled={running || undoBusy || generationBusy || Boolean(recovery) || !canUndo}
+          disabled={!actionable} onClick={fill}>Autofill Application</button>}
+      <button type="button" className={secondaryButton} disabled={running || undoBusy || generationBusy || !canUndo}
         onClick={undo}>Undo Autofill</button>
       {!running && !generationBusy && !recovery && retry && <button type="button" className={secondaryButton} disabled={blocked} onClick={retry}>Retry failed fields</button>}
     </div>

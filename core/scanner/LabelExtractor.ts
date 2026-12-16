@@ -143,10 +143,21 @@ export function createLabelExtractor() {
       node !== rowLabel && node !== element && !descriptionRefs.includes(node) && !node.querySelector(controlSelector) &&
       !node.matches('[hidden],[aria-hidden="true"],[role="alert"],[aria-live]') && (isHelp(node) || Boolean((nearbyLabel || container.heading) && node.matches('p,small'))),
     ).map((node) => authoredText(node, Infinity)).filter(Boolean).join(' '), Infinity) : null;
-    const multilineQuestion = [question, native, meaningful(referenced), meaningful(aria), label].reduce<string | null>(
+    let multilineQuestion = [question, native, meaningful(referenced), meaningful(aria), label].reduce<string | null>(
       (longest, candidate) => candidate && candidate.length > (longest?.length ?? 0) ? candidate : longest, null);
-    const kulaCutoff = repeatedPrompt && kulaQuestionCutOff(element, element.getAttribute('placeholder'), multilineQuestion);
-    if (multiline && (kulaCutoff || /(?:\.{3}|…)(?:\s*(?:read|show|see) more)?\s*$/i.test(word(multilineQuestion) ?? ''))) warnings.push(incompleteQuestionWarning);
+    const clipped = /(?:\.{3}|…)(?:\s*(?:read|show|see) more)?\s*$/i;
+    let truncated = multiline && (repeatedPrompt && kulaQuestionCutOff(element, element.getAttribute('placeholder'), multilineQuestion) ||
+      clipped.test(word(multilineQuestion) ?? ''));
+    if (truncated && multilineQuestion) {
+      const prefix = multilineQuestion.replace(clipped, '').trim().toLowerCase();
+      const expanded = [title, placeholder?.replace(/^enter\s+/i, ''), accessibleDescription].find((candidate) =>
+        candidate && candidate.length > prefix.length && !clipped.test(candidate) && candidate.toLowerCase().startsWith(prefix));
+      if (expanded) {
+        multilineQuestion = expanded;
+        truncated = false;
+      }
+    }
+    if (truncated) warnings.push(incompleteQuestionWarning);
     return { label: word(label ?? null), labelSource, requiredByLabel,
       question: multiline ? word(multilineQuestion) : question ?? (label?.endsWith('?') ? word(label) : null),
       accessibleName, accessibleDescription, ...(instructions ? { instructions } : {}), warnings };

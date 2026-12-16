@@ -12,12 +12,17 @@ export type ScanCommand = ScanAction & { type: 'applypilot/scanner-command'; req
 const issues = ['restricted', 'insecure-page', 'permission', 'tab-changed', 'timeout', 'stale', 'not-visible', 'failed', 'reconnect',
   'invalid-response', 'scan-execution', 'content-unavailable'] as const;
 export type ScanIssue = (typeof issues)[number];
+export interface ScanConnection {
+  injectionAttempted: boolean;
+  receiver: 'answered' | 'unavailable' | 'incompatible' | 'unverified';
+}
 export interface ScanReply {
   type: 'applypilot/scanner-reply';
   requestId: string;
   tabId: number;
   state: ScanState | null;
   issue: ScanIssue | null;
+  connection?: ScanConnection;
 }
 export interface ScanState { pageId: string; auto: boolean; latest: ScanResult | null; pageUrl?: string }
 export interface ScanCommandReply extends ScanState {
@@ -110,5 +115,7 @@ export function isScanCommandReply(value: unknown): value is ScanCommandReply {
 }
 export function isScanReply(value: unknown): value is ScanReply {
   return object(value) && value.type === 'applypilot/scanner-reply' && isId(value.requestId) &&
-    browserId(value.tabId) && issue(value.issue) && (value.state === null || isScanState(value.state));
+    browserId(value.tabId) && issue(value.issue) && (value.state === null || isScanState(value.state)) &&
+    (value.connection === undefined || object(value.connection) && typeof value.connection.injectionAttempted === 'boolean' &&
+      ['answered', 'unavailable', 'incompatible', 'unverified'].some((state) => object(value.connection) && state === value.connection.receiver));
 }

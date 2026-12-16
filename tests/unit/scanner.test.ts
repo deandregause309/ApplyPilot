@@ -31,7 +31,9 @@ describe('DOM form scanner', () => {
     expect(result.fields.map(({ question }) => question)).toEqual(prompts.map((prompt) => prompt.trim()));
     expect(result.fields.every(({ required }) => required)).toBe(true);
     expect(result.fields.map(({ warnings }) => warnings.includes(incompleteQuestionWarning))).toEqual([true, true, false]);
-    expect(collectApplicationQuestions(result).filter(({ aiEligible }) => aiEligible).map(({ originalQuestion }) => originalQuestion)).toEqual([complete]);
+    const questions = collectApplicationQuestions(result).filter(({ aiEligible }) => aiEligible);
+    expect(questions.map(({ originalQuestion }) => originalQuestion)).toEqual([trailingComma, complete]);
+    expect(questions[0]?.answerablePrompt).toMatch(/its results\.$/);
   });
 
   it('recognizes a SmartRecruiters screening step without a submit-application button', () => {
@@ -62,6 +64,16 @@ describe('DOM form scanner', () => {
     const eligible = collectApplicationQuestions(result).filter(({ aiEligible }) => aiEligible);
     expect(eligible.map(({ originalQuestion }) => originalQuestion)).toEqual([parts.join(' ')]);
     expect(result.fields.find(({ name }) => name === 'truncated')?.warnings).toContain(incompleteQuestionWarning);
+  });
+
+  it('recovers clipped accessible labels from the control title', () => {
+    const full = 'Describe the research workflow and explain how you evaluated the results.';
+    const { document } = parseHTML(`<form><label for="analysis">Describe the research workflow…</label>
+      <textarea id="analysis" required title="${full}" placeholder="Type here"></textarea></form>`);
+    Object.defineProperty(document, 'URL', { value: 'https://example.test/jobs/42/apply' });
+    const [question] = collectApplicationQuestions(createFormScanner().scan(document).result);
+    expect(question).toMatchObject({ originalQuestion: full, required: true, aiEligible: true });
+    expect(question?.answerablePrompt).toBeUndefined();
   });
 
   it('recovers a location label and textarea instructions from bounded field containers', () => {
