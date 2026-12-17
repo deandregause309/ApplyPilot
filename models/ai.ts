@@ -9,7 +9,9 @@ export const writingLanguages = ['American English', 'British English', 'French'
 export const writingStyles = ['direct', 'conversational', 'formal'] as const;
 export const writingLengths = ['brief', 'moderate', 'detailed'] as const;
 export const defaultOllamaEndpoint = 'http://localhost:11434';
-export const defaultOllamaModel = 'qwen2.5:7b';
+const previousOllamaModel = 'qwen2.5:7b';
+export const defaultOllamaModel = 'qwen3.5:9b';
+export const ollamaGenerationDefaults = { temperature: 0.3, num_ctx: 8192, num_predict: 1024, keep_alive: '10m' } as const;
 // Independently version automatically generated drafts when the local pipeline changes.
 export const ollamaPipelineRevision = 9;
 export const textareaAutofillModes = { REQUIRED_ONLY: 'Required only', ALL_TEXTAREAS: 'All textareas' } as const;
@@ -39,6 +41,7 @@ export interface ContextPreferences {
 export interface GenerationPreferences extends ContextPreferences {
   provider: GenerationProvider;
   model: string;
+  ollamaModelMigrated?: true;
   endpoint: string;
   timeoutSeconds: number;
   autoFillDrafts: boolean;
@@ -50,8 +53,20 @@ export interface GenerationPreferences extends ContextPreferences {
   length: (typeof writingLengths)[number];
 }
 
+// Mark new selections so an explicit choice of the former model survives later reloads.
+export function migrateOllamaModel<T extends Partial<GenerationPreferences>>(preferences: T) {
+  if (preferences.provider !== 'OLLAMA_LOCAL' || preferences.model !== previousOllamaModel || preferences.ollamaModelMigrated === true) {
+    return preferences;
+  }
+  const migrated: Omit<T, 'model' | 'ollamaModelMigrated'> & { model: string; ollamaModelMigrated: true } = {
+    ...preferences, model: defaultOllamaModel, ollamaModelMigrated: true,
+  };
+  return migrated;
+}
+
 export const defaultGenerationPreferences: GenerationPreferences = {
   provider: 'OLLAMA_LOCAL', model: defaultOllamaModel, endpoint: defaultOllamaEndpoint, timeoutSeconds: 120,
+  ollamaModelMigrated: true,
   autoFillDrafts: true, textareaMode: 'ALL_TEXTAREAS', includeResume: true, includeJobDescription: true,
   language: 'American English', style: 'conversational', length: 'moderate',
   includeSummary: true, includeWork: true, includeSkills: true, includeEducation: true, includeSavedAnswers: false,

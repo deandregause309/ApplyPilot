@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generalKnowledgeQuestion, missingIncidentFacts, supportsRequestedExperience, unsupportedEmployer, usesApplicantVoice } from '../../core/ai/BackgroundDraftPolicy';
 import { codexBridge } from '../../core/ai/CodexLocal';
 import { decodeGenerationPreferences } from '../../lib/storage/ai';
+import { defaultOllamaModel, migrateOllamaModel } from '../../models/ai';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -10,12 +11,25 @@ describe('automatic local AI drafts', () => {
 
   it('migrates legacy providers and enables automatic autofill while preserving language choices', () => {
     expect(decodeGenerationPreferences(undefined)).toMatchObject({
-      provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', endpoint: 'http://localhost:11434',
+      provider: 'OLLAMA_LOCAL', model: defaultOllamaModel, endpoint: 'http://localhost:11434',
     });
     expect(decodeGenerationPreferences({ provider: 'CHATGPT_ASSISTED' }).provider).toBe('OLLAMA_LOCAL');
     expect(decodeGenerationPreferences({ provider: 'OPENAI_API', model: 'gpt-5-mini', autoFillDrafts: false, language: 'French' })).toMatchObject({
-      provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', autoFillDrafts: true, textareaMode: 'ALL_TEXTAREAS', language: 'French',
+      provider: 'OLLAMA_LOCAL', model: defaultOllamaModel, autoFillDrafts: true, textareaMode: 'ALL_TEXTAREAS', language: 'French',
     });
+  });
+
+  it('upgrades the former model in settings and queue snapshots while preserving other selections', () => {
+    const legacy = { provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', endpoint: 'http://127.0.0.1:11435',
+      textareaMode: 'REQUIRED_ONLY', timeoutSeconds: 180, includeResume: false, language: 'French' } as const;
+    const migrated = migrateOllamaModel(legacy);
+    expect(migrated).toEqual({ ...legacy, model: defaultOllamaModel, ollamaModelMigrated: true });
+    expect(migrateOllamaModel(migrated)).toBe(migrated);
+    expect(decodeGenerationPreferences(legacy)).toMatchObject(migrated);
+    const alternative = { ...legacy, model: 'gemma3:4b' };
+    expect(migrateOllamaModel(alternative)).toBe(alternative);
+    expect(decodeGenerationPreferences(alternative).model).toBe(alternative.model);
+    expect(decodeGenerationPreferences({ ...legacy, ollamaModelMigrated: true }).model).toBe(legacy.model);
   });
 
   it('preserves the applicant’s Required only textarea setting', () => {

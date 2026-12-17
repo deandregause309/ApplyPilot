@@ -243,9 +243,24 @@ try {
   await ui.visibleText('Profiles imported.');
   await ui.visibleText('Second panel profile (imported)');
 
+  const legacyAI = { provider: 'OLLAMA_LOCAL', model: 'qwen2.5:7b', endpoint: 'http://127.0.0.1:11434',
+    timeoutSeconds: 170, textareaMode: 'REQUIRED_ONLY', includeResume: false, language: 'French' };
+  const readStoredAI = () => ui.evaluate('chrome.storage.local.get("preferences.ai.v1").then(data => data["preferences.ai.v1"])');
+  const profilesBeforeMigration = await ui.evaluate('chrome.storage.local.get("applicantProfiles").then(data => data.applicantProfiles)');
+  await ui.evaluate(`chrome.storage.local.set({ 'preferences.ai.v1': ${JSON.stringify(legacyAI)} })`);
   await closeBrowser();
   id = await openBrowser();
   ({ ui } = await openPanel(id));
+  const migrated = await eventually('persisted Ollama model migration', async () => {
+    const saved = await readStoredAI();
+    return saved?.model === 'qwen3.5:9b' && saved;
+  });
+  assert.deepEqual(migrated, { ...legacyAI, model: 'qwen3.5:9b', ollamaModelMigrated: true });
+  assert.deepEqual(await ui.evaluate('chrome.storage.local.get("applicantProfiles").then(data => data.applicantProfiles)'), profilesBeforeMigration);
+  await closeBrowser();
+  id = await openBrowser();
+  ({ ui } = await openPanel(id));
+  assert.deepEqual(await readStoredAI(), migrated);
   await eventually('active profile after a full Chrome restart', () => ui.evaluate(`document.querySelector('#active-profile').value === ${JSON.stringify(copyId)}`));
   await ui.click('Profiles');
   await ui.visibleText('Second panel profile (imported)');
@@ -255,7 +270,7 @@ try {
   await ui.click('Autofill');
   await eventually('active profile fallback', () => ui.evaluate(`document.querySelector('#active-profile').selectedOptions[0]?.textContent === 'Browser Test Engineering'`));
   assert.deepEqual(runtimeExceptions, []);
-  console.log('Chrome profile test passed: editing, records, validation, panel synchronization, export/import, restart persistence, and active fallback.');
+  console.log('Chrome profile test passed: editing, records, validation, panel synchronization, export/import, Ollama settings migration, restart persistence, and active fallback.');
 } finally {
   await closeBrowser();
   if (dirname(resolve(profileDir)) === testRoot) await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

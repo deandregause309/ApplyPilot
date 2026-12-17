@@ -7,6 +7,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { sampleDocx, samplePdf } from '../fixtures/document-bytes.mjs';
+import { withLocalOllama } from './local-ollama.mjs';
+import { defaultOllamaModel } from '../../models/ai.ts';
 
 const jobs = ['/fixture/ffffffff-0000-4000-8000-000000000001', '/fixture/ffffffff-0000-4000-8000-000000000002'];
 const concurrentJobs = Array.from({ length: 5 }, (_, index) => '/fixture/ffffffff-0000-4000-8000-00000000001' + index);
@@ -53,7 +55,7 @@ export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrent
 tailoredResumeFixtures[leverResumePath] = leverResumeFixture;
 
 export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate,
-  rapidQueue = false, leverResumeRecovery = false }) {
+  rapidQueue = false, leverResumeRecovery = false, realOllamaEndpoint }) {
   const chats = [];
   const errors = [];
   let hold = false;
@@ -184,23 +186,49 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       await text('Fixture Vision Scientist');
       await upload('microscopy.pdf', samplePdf('Example Imaging | Machine Learning Scientist\n- ' + leverResumeFact));
       await ready('microscopy.pdf');
-      await click('Autofill application');
-
-      const run = await eventually('Lever resume recovery finished', async () => {
-        const current = await getRun();
-        return current && ['completed', 'review-required', 'needs-information', 'failed'].includes(current.status) && current;
-      }, 350);
+      const runLever = async () => {
+        await click('Autofill application');
+        return eventually('Lever resume recovery finished', async () => {
+          const current = await getRun();
+          return current && ['completed', 'review-required', 'needs-information', 'failed'].includes(current.status) && current;
+        }, realOllamaEndpoint ? 6500 : 350);
+      };
+      const run = realOllamaEndpoint ? await withLocalOllama(realOllamaEndpoint, async (endpoint) => {
+        await ui(`chrome.storage.local.set({ 'preferences.ai.v1': { provider: 'OLLAMA_LOCAL', model: ${JSON.stringify(ollamaModel)},
+          endpoint: ${JSON.stringify(endpoint)}, timeoutSeconds: 240 } })`);
+        return runLever();
+      }, ({ request, input }) => {
+        assert.equal(request.model, ollamaModel);
+        if (ollamaModel === defaultOllamaModel) assert.equal(request.think, false);
+        assert.ok(input.applicantSources.some(({ text }) => text.includes(leverResumeFact)));
+        chats.push({ question: input.questions[0].question });
+      }) : await runLever();
       assert.deepEqual(errors, []);
       assert.equal(run.request.resume?.source, 'TAILORED');
       assert.deepEqual(run.request.questions.map(({ originalQuestion, required }) => [originalQuestion, required]),
         leverQuestions.map((question) => [question, false]));
       assert.deepEqual([...new Set(chats.map(({ question }) => question))].sort(), [...leverQuestions].sort());
       const [discovery, optimization, motivation] = run.request.questions.map(({ id }) => run.answers.find(({ questionId }) => questionId === id));
+      const values = () => page(`['#lever-q0','#lever-q1','#lever-q2'].map(id => document.querySelector(id).value)`);
+      if (realOllamaEndpoint) {
+        console.log('Real Ollama Lever results:', JSON.stringify(run.request.questions.map(({ id }) => ({
+          status: run.answers.find(({ questionId }) => questionId === id)?.status,
+          issue: run.issues.find(({ questionId }) => questionId === id)?.message, attempts: run.questionAttempts?.[id]?.attempts,
+        }))));
+        assert.equal(discovery?.status, 'needs_information');
+        assert.equal(optimization?.status, 'ready', JSON.stringify(run.issues));
+        assert.equal(motivation?.status, 'ready', JSON.stringify(run.issues));
+        assert.deepEqual(await values(), ['', optimization.answer, motivation.answer]);
+        assert.match(optimization.answer, /\b(?:12|twelve) hours to (?:4|four) hours\b/i);
+        assert.equal(run.execution.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified').length, 2);
+        await click('Undo Autofill');
+        await eventually('real Ollama Lever Undo', async () => (await values()).every((value) => !value));
+        return;
+      }
       assert.equal(discovery?.status, 'needs_information');
       assert.ok(discovery.missingInformation.includes(leverDiscoveryGap));
       assert.equal(optimization?.status, 'ready', JSON.stringify(run.issues));
       assert.equal(motivation?.status, 'ready', JSON.stringify(run.issues));
-      const values = () => page(`['#lever-q0','#lever-q1','#lever-q2'].map(id => document.querySelector(id).value)`);
       assert.deepEqual(await values(), ['', optimization.answer, motivation.answer]);
       assert.match(optimization.answer, /from 12 hours to 4 hours/i);
       assert.match(motivation.answer, /interested in|opportunity|drawn to|excited (?:to|about)/i);

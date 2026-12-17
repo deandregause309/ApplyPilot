@@ -7,7 +7,6 @@ import { clearInterval, setInterval } from 'node:timers';
 import { createServer } from 'vite';
 
 const endpoint = process.argv[2] ?? 'http://127.0.0.1:11434';
-const model = 'qwen2.5:7b';
 const debug = process.argv.includes('--debug');
 const gpu = () => {
   try {
@@ -35,6 +34,7 @@ try {
     '/core/ai/AnswerGeneration.ts', '/core/ai/Ollama.ts', '/models/profile.ts', '/models/ai.ts',
   ].map((path) => server.ssrLoadModule(path)));
   if (!ollamaEndpoint(endpoint)) throw new Error('Use an HTTP loopback endpoint.');
+  const model = process.env.APPLYPILOT_TEST_OLLAMA_MODEL ?? defaultGenerationPreferences.model;
   const preferences = { ...defaultGenerationPreferences, endpoint, model };
   const connection = await checkOllama(preferences);
   if (connection.state !== 'connected') throw new Error(connection.message);

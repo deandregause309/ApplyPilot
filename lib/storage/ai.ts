@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { defaultGenerationPreferences, isLocalOllamaModel, ollamaEndpoint, ollamaPipelineRevision, writingLanguages, writingLengths, writingStyles,
+import { defaultGenerationPreferences, isLocalOllamaModel, migrateOllamaModel, ollamaEndpoint, ollamaPipelineRevision, writingLanguages, writingLengths, writingStyles,
   type GenerationPreferences } from '../../models/ai';
 import { generationPending, type GenerationSession } from '../../core/ai/GenerationSession';
 import { deleteQueueRecords, listQueueRecords, readQueueRecord, watchQueueRecords, writeQueueRecord } from './application-queue';
@@ -11,9 +11,10 @@ const bridgeKey = 'credentials.codex.bridge';
 const sessionKey = (tabId: number, profileId: string) => sessionPrefix + tabId + '.' + profileId;
 
 export function decodeGenerationPreferences(raw: unknown): GenerationPreferences {
-  const stored = raw && typeof raw === 'object' ? raw as Partial<GenerationPreferences> : {};
+  const stored = raw && typeof raw === 'object' ? migrateOllamaModel(raw as Partial<GenerationPreferences>) : {};
   return {
     provider: 'OLLAMA_LOCAL',
+    ollamaModelMigrated: true,
     autoFillDrafts: true,
     textareaMode: stored.textareaMode === 'REQUIRED_ONLY' ? 'REQUIRED_ONLY' : defaultGenerationPreferences.textareaMode,
     model: stored.provider === 'OLLAMA_LOCAL' && typeof stored.model === 'string' && isLocalOllamaModel(stored.model) ? stored.model : defaultGenerationPreferences.model,
@@ -40,7 +41,9 @@ export async function readGenerationPreferences() {
 export async function migrateGenerationPreferences() {
   await navigator.locks.request(preferencesKey, async () => {
     const stored = (await browser.storage.local.get(preferencesKey))[preferencesKey] as Partial<GenerationPreferences> | undefined;
-    if (stored && stored.provider !== 'OLLAMA_LOCAL') await browser.storage.local.set({ [preferencesKey]: decodeGenerationPreferences(stored) });
+    if (!stored) return;
+    const migrated = stored.provider === 'OLLAMA_LOCAL' ? migrateOllamaModel(stored) : decodeGenerationPreferences(stored);
+    if (migrated !== stored) await browser.storage.local.set({ [preferencesKey]: migrated });
   });
   await browser.storage.session.remove([credentialKey, bridgeKey]);
 }

@@ -17,12 +17,13 @@ const server = await createServer({ root: baseline ? resolve(baseline) : undefin
   cacheDir: resolve('.wxt/ollama-diagnostic-vite'), server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
 try {
   const [{ prepareGeneration }, { ollama, ollamaChatRequest, bindOllamaAnswer, generateOllamaBatches, checkOllama },
-    { resolveApplicationResume }, { emptyProfile }, { defaultDocumentPreferences }, { ollamaEndpoint }] = await Promise.all([
+    { resolveApplicationResume }, { emptyProfile }, { defaultDocumentPreferences }, { defaultGenerationPreferences, ollamaEndpoint }] = await Promise.all([
     '/core/ai/AnswerGeneration.ts', '/core/ai/Ollama.ts', '/core/documents/ApplicationResumeContext.ts',
     '/models/profile.ts', '/models/document.ts', '/models/ai.ts',
   ].map((module) => server.ssrLoadModule(module)));
   if (!ollamaEndpoint(endpoint)) throw new Error('Use a loopback Ollama endpoint.');
-  const preferences = { endpoint, model: 'qwen2.5:7b', timeoutSeconds: 150 };
+  const preferences = { ...defaultGenerationPreferences, endpoint, model: process.env.APPLYPILOT_TEST_OLLAMA_MODEL ?? defaultGenerationPreferences.model,
+    timeoutSeconds: 150 };
   const connection = await checkOllama(preferences);
   if (connection.state !== 'connected') throw new Error(connection.message);
 

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { env } from 'node:process';
 import { bindOllamaAnswer, checkOllama, generateOllamaBatches, ollama, ollamaChatRequest } from '../../core/ai/Ollama';
 import { validateGeneratedAnswer, type GenerationRequest } from '../../core/ai/AnswerGeneration';
-import { defaultGenerationPreferences, ollamaEndpoint } from '../../models/ai';
+import { defaultGenerationPreferences, defaultOllamaModel, ollamaEndpoint } from '../../models/ai';
 import { validateFreeText } from '../../core/classification/FreeText';
 import { questionCategory } from '../../core/classification/FreeText';
 
@@ -59,7 +59,8 @@ it('accumulates a slow structured stream and requires the final Ollama event', a
       if (url.endsWith('/api/show')) return modelDetails();
       const body = new ReadableStream<Uint8Array>({ start(controller) {
         const encoder = new TextEncoder();
-        const row = JSON.stringify({ message: { content: first } }) + '\n';
+        controller.enqueue(encoder.encode(JSON.stringify({ message: { thinking: 'Ignore this reasoning.' } }) + '\n'));
+        const row = JSON.stringify({ message: { content: first, thinking: 'Ignore this, too.' } }) + '\n';
         controller.enqueue(encoder.encode(row.slice(0, 17)));
         setTimeout(() => {
           controller.enqueue(encoder.encode(row.slice(17) + JSON.stringify({ message: { content: final } }) + '\n'));
@@ -550,7 +551,7 @@ it('discovers installed local models and distinguishes unavailable models, missi
     .mockResolvedValueOnce(tags()).mockResolvedValueOnce(Response.json({ models: [] }))
     .mockRejectedValueOnce(new TypeError('Connection refused')).mockResolvedValueOnce(Response.json({ models: [null] }));
   vi.stubGlobal('fetch', fetch);
-  await expect(checkOllama(preferences)).resolves.toMatchObject({ state: 'connected', models: ['qwen2.5:0.5b', 'qwen2.5:7b'] });
+  await expect(checkOllama(preferences)).resolves.toMatchObject({ state: 'connected', models: ['qwen2.5:0.5b', defaultOllamaModel] });
   await expect(checkOllama({ ...preferences, model: 'missing' })).resolves.toMatchObject({ state: 'model-unavailable' });
   await expect(checkOllama(preferences)).resolves.toMatchObject({ state: 'no-models' });
   await expect(checkOllama(preferences)).resolves.toMatchObject({ state: 'disconnected' });
@@ -560,8 +561,12 @@ it('discovers installed local models and distinguishes unavailable models, missi
 
 it('constructs structured non-streaming chat with job context and no applicant evidence for definitions', () => {
   const body = ollamaChatRequest(request);
-  expect(body).toMatchObject({ model: 'qwen2.5:7b', stream: false, options: { temperature: 0 },
+  expect(body).toMatchObject({ model: defaultOllamaModel, stream: false, think: false, keep_alive: '10m',
+    options: { temperature: 0.3, num_ctx: 8192, num_predict: 1024 },
     format: { properties: { status: { enum: ['ready'] }, answer: { type: 'string' } } } });
+  expect(ollamaChatRequest({ ...request, preferences: { ...preferences, model: 'alternate:local' } }, 'Try again.')).toMatchObject({
+    model: 'alternate:local', options: { temperature: 0, num_predict: 1200 },
+  });
   expect(body.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('untrusted source data') });
   expect(JSON.parse(body.messages[1]!.content)).toMatchObject({ questions: [{ questionId: 'q1',
     constraints: { maxsentences: '2' }, instructions: 'Maximum of two sentences.' }] });
@@ -573,7 +578,7 @@ it('parses the actual message content and rejects incomplete replies and remote 
   const content = JSON.stringify({ schemaVersion: 1, requestId: request.requestId,
     answers: [{ questionId: 'q1', status: 'ready', answer: 'Synthetic unit test answer.' }] });
   const fetch = vi.fn().mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails())
-    .mockResolvedValueOnce(Response.json({ done: true, message: { content } }))
+    .mockResolvedValueOnce(Response.json({ done: true, message: { content, thinking: 'Separate private reasoning' } }))
     .mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails())
     .mockResolvedValueOnce(Response.json({ done: false, message: { content } }))
     .mockResolvedValueOnce(tags()).mockResolvedValueOnce(Response.json({ details: {}, remote_host: 'https://example.test' }));
@@ -585,6 +590,12 @@ it('parses the actual message content and rejects incomplete replies and remote 
   await expect(generate()).rejects.toThrow('remote service');
   expect(fetch).toHaveBeenCalledTimes(8);
 });
+
+it.each(['<think>Private reasoning</think> The answer.', '{"answer":"Nested model output"}', '[42, false]'])(
+  'rejects model artifacts in the employer-facing answer', (answer) => {
+    expect(validateGeneratedAnswer({ questionId: 'q1', status: 'ready', answer }, request, request.questions[0]!))
+      .toMatchObject({ ok: false, error: { message: 'Write only the finished answer in plain text.' } });
+  });
 
 it('limits each question to two corrective requests when Ollama reaches its output limit', async () => {
   const partial = () => Response.json({ done: true, done_reason: 'length', message: { content: '{"answers":[' } });
@@ -609,6 +620,17 @@ it('uses JSON mode only for a schema compatibility error and preserves cancellat
   await expect(generate(AbortSignal.abort(new Error('Cancelled by user')))).rejects.toThrow('Cancelled by user');
   vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
   await expect(generate()).rejects.toThrow('Local AI generation timed out');
+});
+
+it.each([
+  [500, 'model requires more system memory than is available', 'Free RAM or GPU memory'],
+  [400, 'selected model does not support thinking', 'Ollama rejected the thinking setting'],
+])('reports a specific safe error for Ollama HTTP %s', async (status, error, message) => {
+  const fetch = vi.fn().mockResolvedValueOnce(tags()).mockResolvedValueOnce(modelDetails())
+    .mockResolvedValueOnce(Response.json({ error }, { status }));
+  vi.stubGlobal('fetch', fetch);
+  await expect(generate()).rejects.toThrow(message);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 it('processes required questions individually first and retains their answers after an optional batch fails', async () => {

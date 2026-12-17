@@ -19,6 +19,7 @@ import { exerciseApplicationResumes } from './application-resume-scenario.mjs';
 import { exerciseTailoredResume, tailoredResumeFixtures } from './tailored-resume-scenario.mjs';
 import { exerciseGridUnity, gridUnityForm, gridUnityOverview, gridUnityPosting } from './gridunity-scenario.mjs';
 import { withLocalOllama } from './local-ollama.mjs';
+import { defaultOllamaModel } from '../../models/ai.ts';
 
 const fixturePath = resolve('tests/fixtures/scanner');
 const knownOrigin = 'https://jobs.lever.co';
@@ -54,7 +55,8 @@ const discernResume = argv.find((arg) => arg.startsWith('--discern-resume='))?.s
 const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
 const rapidQueue = argv.includes('--discard-queue') ? 'discard' : argv.includes('--queue-recovery') ? 'recovery' : argv.includes('--rapid-queue');
-const leverResumeRecovery = argv.includes('--lever-resume-recovery') || env.APPLYPILOT_TEST_LEVER_RESUME_RECOVERY === '1';
+const leverOllama = argv.includes('--lever-ollama');
+const leverResumeRecovery = leverOllama || argv.includes('--lever-resume-recovery') || env.APPLYPILOT_TEST_LEVER_RESUME_RECOVERY === '1';
 const tailoredResumeTest = leverResumeRecovery || rapidQueue || env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
 const gridUnityLive = argv.includes('--gridunity-live');
 const gridUnityMissing = argv.includes('--gridunity-missing');
@@ -69,7 +71,7 @@ if ((gridUnityResumePath || gridUnityReportPath) && (!gridUnity || gridUnityMiss
 if (gridUnityFixture && (gridUnityLive || gridUnityMissing || gridUnityResumePath)) {
   throw new Error('The deterministic GridUnity fixture is available only for the complete or partial synthetic résumé.');
 }
-const ollamaModel = env.APPLYPILOT_TEST_OLLAMA_MODEL ?? 'qwen2.5:7b';
+const ollamaModel = env.APPLYPILOT_TEST_OLLAMA_MODEL ?? defaultOllamaModel;
 const ollamaEndpoint = argv.find((arg) => arg.startsWith('--ollama-endpoint='))?.split('=')[1] ??
   env.APPLYPILOT_TEST_OLLAMA_ENDPOINT ?? 'http://localhost:11434';
 const realOllamaBatch = argv.includes('--ollama-real-batch');
@@ -645,24 +647,36 @@ async function run(verificationEndpoint = ollamaEndpoint) {
         const input = await send('DOM.querySelector', { nodeId, selector: 'input[aria-label="Upload Tailored Resume"]' }, panel);
         await send('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [path] }, panel);
         await text('kula-test.txt · Ready for AI');
-        await eventually('local Ollama connection', async () => (await ui(`chrome.runtime.sendMessage({ type: 'applypilot/ollama-connection' })`)).state === 'connected');
+        await text(`Ollama · ${ollamaModel} · Connected`);
         await click('Autofill application');
         const result = await eventually('Kula model results', async () => ui(`(async () => Object.values(await ${readQueueStorage})
-          .find(value => value?.request?.resume?.filename === 'kula-test.txt' && ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`), 10_000);
+          .find(value => value?.request?.resume?.filename === 'kula-test.txt' && ['completed','review-required','needs-information','failed','cancelled'].includes(value.status)))()`)
+          .catch((error) => {
+            if (error.message !== 'Chrome did not answer Runtime.evaluate') throw error;
+            return false;
+          }), 10_000);
         assert.equal(result.request.resume.source, 'TAILORED');
-        assert.equal(result.request.questions.length, 4);
         const fields = new Map(automatic.fields.map(({ id, name }) => [id, name]));
-        console.log(JSON.stringify(result.request.questions.map(({ id, originalQuestion }) => ({ question: originalQuestion,
+        const eligible = result.request.questions.map(({ fieldId }) => fields.get(fieldId));
+        assert.ok(['definition', 'service', 'evaluation', 'incident'].every((name) => eligible.includes(name)), JSON.stringify(eligible));
+        assert.ok(!eligible.includes('manual'), JSON.stringify(eligible));
+        console.log(JSON.stringify(result.request.questions.map(({ id, fieldId, originalQuestion }) => ({ question: originalQuestion,
+          dispatched: modelReplies.some(({ question }) => question === originalQuestion),
           attempt: result.questionAttempts?.[id], status: result.answers.find(({ questionId }) => questionId === id)?.status,
           issue: result.issues.find(({ questionId }) => questionId === id)?.message,
-          verified: result.execution?.results.some(({ fieldId, verification }) => fields.get(fieldId) === fields.get(id) && verification === 'verified') ?? false }))));
+          verified: result.execution?.results.some((row) => row.fieldId === fieldId && row.verification === 'verified') ?? false }))));
         const filled = await page(`['definition','service','evaluation'].filter(name => document.querySelector('textarea[name="' + name + '"]').value)`);
         assert.deepEqual(filled, ['definition', 'service', 'evaluation'], JSON.stringify(modelReplies));
         assert.match(await page(`document.querySelector('[name="evaluation"]').value`), /\b(?:8|eight) internal support questions\b/i);
-        assert.deepEqual(await page(`['incident','truncated','manual'].map(name => document.querySelector('textarea[name="' + name + '"]').value)`), ['', '', 'Entered by the applicant.']);
+        assert.deepEqual(await page(`['work-status','site-cutoff','incident','truncated','manual'].map(name => document.querySelector('textarea[name="' + name + '"]').value)`),
+          ['', '', '', '', 'Entered by the applicant.']);
         await click('Undo Autofill');
         await eventually('Kula model undo', () => page(`Array.from(document.querySelectorAll('textarea:not([name="manual"])')).every(input => !input.value)`));
-      }, ({ input, output }) => modelReplies.push({ question: input.questions[0]?.question, response: output.message?.content }));
+      }, ({ request, input, output }) => {
+        assert.equal(request.model, ollamaModel);
+        if (ollamaModel === defaultOllamaModel) assert.equal(request.think, false);
+        modelReplies.push({ question: input.questions[0]?.question, response: output.message?.content });
+      });
       return;
     }
     await click('Autofill application');
@@ -728,7 +742,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
   }
   if (tailoredResumeTest) {
     await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate,
-      rapidQueue, leverResumeRecovery });
+      rapidQueue, leverResumeRecovery, realOllamaEndpoint: leverOllama ? ollamaEndpoint : undefined });
     return;
   }
   if (gridUnity) {

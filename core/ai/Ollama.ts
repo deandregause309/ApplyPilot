@@ -1,4 +1,4 @@
-import { isLocalOllamaModel, ollamaEndpoint, type GenerationPreferences } from '../../models/ai';
+import { defaultOllamaModel, isLocalOllamaModel, ollamaEndpoint, ollamaGenerationDefaults, type GenerationPreferences } from '../../models/ai';
 import { buildBatchPrompt, decodeGenerationResponse, ollamaJobContext, parseGenerationResponse, prepareGeneration, validateGeneratedAnswer,
   type AnswerProvider, type GeneratedAnswer, type GenerationError, type GenerationRequest } from './AnswerGeneration';
 import { asksForGuardrails, asksForImplementationOutcome, asksForIncidentReview, asksForSelfService, asksForTechnologyExperience,
@@ -16,6 +16,8 @@ type Configuration = Pick<GenerationPreferences, 'endpoint' | 'model' | 'timeout
 interface ChatRequest {
   model: string;
   stream: boolean;
+  think?: false;
+  keep_alive?: string;
   messages: { role: 'system' | 'user'; content: string }[];
   format: 'json' | Record<string, unknown>;
   options: { temperature: number; num_predict: number; num_ctx: number };
@@ -48,11 +50,19 @@ async function requestJson(configuration: Configuration, path: '/api/tags' | '/a
     throw new OllamaError('The selected model is unavailable. Check installed models in Local AI settings.', 'model-unavailable');
   }
   if (!response.ok) {
-    if (path === '/api/chat' && response.status === 400 && body && 'format' in body && body.format !== 'json') {
+    if (path === '/api/chat') {
       const problem = await response.json().catch(() => null);
-      if (isRecord(problem) && typeof problem.error === 'string' &&
-        /cannot unmarshal object.*format|format.*(?:must be|expected|only supports).*(?:string|json)/i.test(problem.error)) {
+      signal.throwIfAborted();
+      const detail = isRecord(problem) && typeof problem.error === 'string' ? problem.error : '';
+      if (response.status === 400 && body && 'format' in body && body.format !== 'json' &&
+        /cannot unmarshal object.*format|format.*(?:must be|expected|only supports).*(?:string|json)/i.test(detail)) {
         return requestJson(configuration, path, signal, { ...body, format: 'json' }, onResponse);
+      }
+      if (/out of memory|insufficient (?:system )?memory|requires more (?:system )?memory|failed to allocate/i.test(detail)) {
+        throw new OllamaError('Ollama could not load the selected model or context into memory. Free RAM or GPU memory and retry.');
+      }
+      if (response.status === 400 && /\bthink(?:ing)?\b/i.test(detail)) {
+        throw new OllamaError('Ollama rejected the thinking setting for the selected model. Check the installed server and model compatibility.');
       }
     }
     throw new OllamaError(`Ollama returned HTTP ${response.status}. Check the Ollama logs and retry.`, 'error',
@@ -115,9 +125,9 @@ async function discover(configuration: Configuration, signal: AbortSignal): Prom
     const name = (model.model ?? model.name) as string;
     return isLocalOllamaModel(name) && !model.remote_model && !model.remote_host ? [name] : [];
   }))].sort();
-  if (!models.length) return { state: 'no-models', models, message: 'No local AI model installed. Run ollama pull qwen2.5:7b.' };
+  if (!models.length) return { state: 'no-models', models, message: `No local AI model installed. Expected ${configuration.model}.` };
   if (!models.includes(configuration.model)) {
-    return { state: 'model-unavailable', models, message: 'Selected model unavailable. Choose an installed local model in Settings.' };
+    return { state: 'model-unavailable', models, message: `Selected model unavailable (${configuration.model}). Choose an installed local model in Settings.` };
   }
   return { state: 'connected', models, message: 'Connected' };
 }
@@ -132,7 +142,8 @@ async function verifyLocalModel(configuration: Configuration, signal: AbortSigna
   const info = model.model_info;
   const architecture = isRecord(info) && info['general.architecture'];
   const maximum = typeof architecture === 'string' && isRecord(info) ? info[`${architecture}.context_length`] : undefined;
-  return typeof maximum === 'number' && maximum > 0 ? maximum : undefined;
+  return { maximumContext: typeof maximum === 'number' && maximum > 0 ? maximum : undefined,
+    supportsThinking: Array.isArray(model.capabilities) && model.capabilities.includes('thinking') };
 }
 
 export async function checkOllama(configuration: Configuration): Promise<OllamaConnection> {
@@ -152,7 +163,6 @@ export async function checkOllama(configuration: Configuration): Promise<OllamaC
 }
 
 export const maxOllamaAttempts = 3;
-const outputTokens = 1_200;
 const answerLimit = 1_800;
 const contextWindows = [4096, 8192, 16_384, 32_768];
 
@@ -253,12 +263,16 @@ export function ollamaChatRequest(request: GenerationRequest, correction?: strin
       (verifiedSourceDraft ? ' Use verifiedSourceDraft for the description of past work. Preserve its meaning, and list its source IDs only in the evidence array.' : '') : '',
   ].filter(Boolean).join('\n');
   const content = JSON.stringify(payload);
+  const useDefaultModel = request.preferences.model === defaultOllamaModel;
+  const outputTokens = useDefaultModel ? ollamaGenerationDefaults.num_predict : 1_200;
+  const minimumContext = useDefaultModel ? ollamaGenerationDefaults.num_ctx : contextWindows[0]!;
   // UTF-8 byte length conservatively bounds tokenizer usage across supported local models.
   const requiredTokens = new TextEncoder().encode(prompt + content + JSON.stringify(row)).length + outputTokens + 256;
-  const num_ctx = contextWindows.find((size) => size >= requiredTokens);
+  const num_ctx = contextWindows.find((size) => size >= Math.max(requiredTokens, minimumContext));
   if (!num_ctx) throw new OllamaError('The question and permitted context exceed the Local AI context window.');
   return { model: request.preferences.model, stream: false, format: row,
-    options: { temperature: 0, num_predict: outputTokens, num_ctx },
+    ...(useDefaultModel && { think: false, keep_alive: ollamaGenerationDefaults.keep_alive }),
+    options: { temperature: useDefaultModel ? ollamaGenerationDefaults.temperature : 0, num_predict: outputTokens, num_ctx },
     messages: [{ role: 'system', content: prompt }, { role: 'user', content }] };
 }
 
@@ -311,8 +325,9 @@ export const ollama = {
     try {
       const connection = await discover(configuration, signal);
       if (connection.state !== 'connected') throw new OllamaError(connection.message, connection.state);
-      const maximumContext = await verifyLocalModel(configuration, signal);
+      const { maximumContext, supportsThinking } = await verifyLocalModel(configuration, signal);
       const body = ollamaChatRequest(request, correction, previousDraft, rejectedClaims, recovery);
+      if (supportsThinking) body.think = false;
       if (maximumContext && body.options.num_ctx > maximumContext) {
         throw new OllamaError('The question and its permitted evidence exceed the selected model context window.');
       }
@@ -336,12 +351,14 @@ export const ollama = {
       if (isRecord(response) && isRecord(response.message) && typeof response.message.content === 'string') {
         diagnostics.rawResponse = response.message.content.slice(0, 40_000);
       }
-      if (!isRecord(response) || response.done !== true || !isRecord(response.message) ||
+      if (isRecord(response) && response.done_reason === 'length') {
+        throw new OllamaError('Ollama reached its output limit.', 'error', true, 'invalid-response');
+      }
+      if (!isRecord(response) || response.error || response.done !== true || !isRecord(response.message) ||
         typeof response.message.content !== 'string' || !response.message.content.trim()) {
         throw new OllamaError('Ollama returned an incomplete or invalid chat response.', 'error', true, 'invalid-response');
       }
       if (typeof response.prompt_eval_count === 'number') diagnostics.promptTokens = response.prompt_eval_count;
-      if (response.done_reason === 'length') throw new OllamaError('Ollama reached its output limit.', 'error', true, 'invalid-response');
       if (diagnostics.promptTokens !== undefined && diagnostics.promptTokens >= body.options.num_ctx - 32) {
         diagnostics.contextLimited = true;
         diagnostics.completeResume = false;

@@ -30,7 +30,7 @@ export async function withLocalOllama(endpoint, run, observeChat) {
       if (incoming.url === '/api/chat' && result.ok && observeChat) {
         const request = JSON.parse(body);
         const events = contentType.includes('ndjson') ? output.trim().split('\n').map((line) => JSON.parse(line)) : null;
-        observeChat({ input: JSON.parse(request.messages[1].content), options: request.options,
+        observeChat({ request, input: JSON.parse(request.messages[1].content), options: request.options,
           output: events ? { ...events.at(-1), message: { content: events.map((event) => event.message?.content ?? '').join('') } } : JSON.parse(output) });
       }
       outgoing.writeHead(result.status, { 'Content-Type': contentType }).end(output);

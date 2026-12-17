@@ -26,6 +26,7 @@ import { assessReadiness } from '../../core/ats/Readiness';
 import { issueText } from '../../models/execution';
 import type { DeferredField } from '../../models/execution';
 import { transition } from '../../core/applications/status';
+import { migrateOllamaModel } from '../../models/ai';
 
 export class ApplicationPaused extends Error {}
 export class ApplicationRescanFailed extends Error {}
@@ -55,7 +56,8 @@ export async function prepareApplication(job: ApplicationJob, signal: AbortSigna
     return scan;
   }
   const [profiles, prefs, snapshot, documentPreferences, analysis, executionSettings, initialScan] = await Promise.all([
-    profileRepository.read(), job.preferences ?? readGenerationPreferences(), documentRepository.list(profileId), readDocumentPreferences(),
+    profileRepository.read(), job.preferences ? migrateOllamaModel(job.preferences) : readGenerationPreferences(),
+    documentRepository.list(profileId), readDocumentPreferences(),
     mappingRepository.read(), readExecutionSettings(), scanOriginal(),
   ]);
   const profile = profiles.profiles.find(({ id, updatedAt }) => id === profileId && updatedAt === job.applicantProfileRevision);

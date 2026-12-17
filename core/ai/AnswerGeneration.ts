@@ -366,6 +366,10 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     return fail('Return a text answer with a valid status and list missing information for an incomplete answer.', 'invalid-response');
   }
   let answer = normalizeMultiline(item.answer).trim();
+  if (local && (/<\/?(?:think|thinking)\b[^>]*>|\[\/?THINK\]|^\s*```/i.test(answer) ||
+    /^(?:\{|\[)\s*(?:"|\{|\[|\}|\])/u.test(answer) || /^\[\s*(?:-?\d|true\b|false\b|null\b)[\s\S]*\]$/u.test(answer))) {
+    return fail('Write only the finished answer in plain text.');
+  }
   if (local && !general) {
     answer = firstPersonResumeAction(answer.replace(/^[-*•▪]\s+/, ''));
   }

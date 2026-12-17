@@ -263,13 +263,13 @@ Phase 8 reuses the native textarea setter, bubbling input and change events, ver
 2. In a second PowerShell window, download the default model and check the local API.
 
    ```powershell
-   ollama pull qwen2.5:7b
+   ollama pull qwen3.5:9b
    curl.exe http://localhost:11434/api/tags
    ```
 
    The model download requires internet access. With the model installed, generation runs on the machine. A smaller installed model such as `qwen2.5:1.5b` can be selected on systems with limited memory.
 
-3. Start the extension with `npm run dev`. In ApplyPilot, open **Settings → Local AI** and click **Test Connection**. Choose an installed model. The default is `qwen2.5:7b` at `http://localhost:11434` with a 120-second request timeout. The timeout can be set from 5 to 240 seconds. **Test Connection** saves the endpoint and timeout. Choose answer language, length, and context options there. Existing provider preferences migrate to Ollama while preserving compatible writing and review settings.
+3. Start the extension with `npm run dev`. In ApplyPilot, open **Settings → Local AI** and click **Test Connection**. The default is `qwen3.5:9b` at `http://localhost:11434` with a 120-second request timeout. The timeout can be set from 5 to 240 seconds. **Test Connection** saves the endpoint and timeout and requires the selected model to be installed. An existing `qwen2.5:7b` selection migrates automatically. Other selections and writing preferences are preserved. Qwen3.5 answer generation uses structured output with thinking disabled.
 4. Open the application, select a profile, and click **Scan Page**. Use **Upload Tailored Resume** for experience questions, then click **Autofill Application**. Ready profile and saved answers fill first. The worker processes eligible required and optional textareas and writes each grounded answer as soon as it validates. **Advanced Diagnostics** shows missing information and field errors. **Undo Autofill** restores eligible fills. Review and submit on the employer’s page.
 
 For a connection error, check that `/api/tags` returns a model list from the configured endpoint. If it is empty, pull a local model. If the selected model is unavailable, choose one from the installed list. An HTTP 403 can require the exact extension origin shown above. Keep the server bound to loopback and cloud features disabled. For slow generation, increase the timeout or select a smaller installed model.

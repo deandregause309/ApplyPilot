@@ -15,7 +15,7 @@ import { applicationId, questionRevision } from '../../core/classification/Appli
 import { maxFields } from '../../models/scanner';
 import { approvedOperation, preflight } from '../../core/execution/Preflight';
 import type { AnswerOverride } from '../../models/classification';
-import { ollamaPipelineRevision } from '../../models/ai';
+import { migrateOllamaModel, ollamaPipelineRevision } from '../../models/ai';
 import type { OperationResult } from '../../models/execution';
 import { createExecutionCoordinator, busySession } from '../execution/ExecutionCoordinator';
 import { answerDraftPrefix } from '../storage/answer-draft-migration';
@@ -232,11 +232,15 @@ async function resume(candidate: GenerationSession) {
       await cancelBackgroundAutofill(session);
       return;
     }
+    // The inference lock is held here. Upgrade only the next turn's request snapshots.
+    const preferences = migrateOllamaModel(session.request.preferences);
+    const reconciliation = session.reconciliationRequest;
+    request = { ...session.request, preferences };
+    let extra = reconciliation && { ...reconciliation, preferences: migrateOllamaModel(reconciliation.preferences) };
     if (!await update((active) => active.status === 'generating' ? {
-      ...active, lastTurnAt: Date.now(), availableAt: undefined, pausedReason: undefined,
+      ...active, request, reconciliationRequest: extra, lastTurnAt: Date.now(), availableAt: undefined, pausedReason: undefined,
     } : undefined)) return;
-    request = session.request;
-    let extra = session.reconciliationRequest;
+    session.request = request;
     const completed = new Set(session.completedQuestions);
     traceAutofill('AI_GENERATION_STARTED', { tabId, requestId: request.requestId, count: request.questions.length - completed.size });
     // The original document can return a verified write when the previous worker missed its reply.
