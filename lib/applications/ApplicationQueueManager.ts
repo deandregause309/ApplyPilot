@@ -199,7 +199,7 @@ async function queueRow(job: ApplicationJob): Promise<ApplicationQueueRow> {
     }
   }
   return { jobId, tabId, replacementTabId: job.replacementTabId, windowId, pageId, applicationUrl, applicantProfileId, companyName, jobTitle, status,
-    completed: Object.keys(current?.filledValueRevisions ?? {}).length,
+    completed: current?.request.questions.filter(({ fieldId }) => current.filledValueRevisions?.[fieldId]).length ?? 0,
     total: current?.request.questions.length ?? 0,
     issue: current ? current.pausedReason ?? current.error : job.issue };
 }
@@ -258,9 +258,10 @@ export async function controlApplicationJob(tabId: number, jobId: string, action
   return changed;
 }
 
-export function stopApplicationJobForTab(tabId: number, pageId?: string, observedAt = Date.now()) {
+export function stopApplicationJobForTab(tabId: number, pageId?: string, observedAt = Date.now(), nextPageUrl?: string) {
   void readQueueRecord<ApplicationJob>(applicationJobKey(tabId)).then(async (job) => {
     if (job && (!pageId || pageId === job.pageId) && job.createdAt <= observedAt &&
+      (!nextPageUrl || job.applicationUrl !== nextPageUrl) &&
       pendingApplication((await queueRow(job)).status)) await controlApplicationJob(tabId, job.jobId, 'cancel');
   }).catch(console.error);
 }

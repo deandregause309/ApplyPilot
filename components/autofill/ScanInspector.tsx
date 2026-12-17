@@ -439,8 +439,6 @@ export function ScanInspector({ refreshConnection, profile, analysis, profileCon
       queueJob={queueJob} generationPreferences={preferences} authorizeAttachments={authorizeAttachments}
       includeResume={preferences?.includeResume}
       textareaMode={preferences?.textareaMode}
-      aiUnavailable={!preferences ? preferencesError || 'Loading Local AI settings…' :
-        connection.state !== 'connected' ? connection.message : undefined}
       refreshScan={async () => {
         const next = await dispatch({ action: 'scan' });
         return next?.tabId === state.tabId && next.pageId === state.pageId ? next.latest : null;

@@ -5,9 +5,8 @@ import { applicationBlocksAI, employerAIRestriction } from '../../core/classific
 import { isMultiline, normalizeMultiline, validateFreeText } from '../../core/classification/FreeText';
 import { answerQuestion, applicationSavedAnswer, protectedQuestion, resumeAnswerContext, savedScopeWarning } from '../../core/classification/SavedAnswerContext';
 import { findSavedDuplicates } from '../../core/classification/SavedAnswerMatcher';
-import { autofillGenerationQuestions, canRefreshOllamaDraft, generationJobRevision, maxApplicantNotesLength, prepareGeneration,
-  type GeneratedAnswer } from '../../core/ai/AnswerGeneration';
-import { isGeneratedExecution, startGeneration, type GenerationSession } from '../../core/ai/GenerationSession';
+import { autofillGenerationQuestions, canRefreshOllamaDraft, generationJobRevision, maxApplicantNotesLength, prepareGeneration } from '../../core/ai/AnswerGeneration';
+import { isGeneratedExecution, retainedGenerationProgress, startGeneration, type GenerationSession } from '../../core/ai/GenerationSession';
 import { readGenerationPreferences, saveGenerationSession } from '../../lib/storage/ai';
 import { browser } from 'wxt/browser';
 import type { AutofillPhase } from '../../core/ai/AutofillWorkflow';
@@ -59,7 +58,7 @@ function lane(entry: PlanEntry, field: ScannedField): (typeof filters)[number] {
 
 export function AnalysisPanel({ scan, page, profile, storage, documents, execute, executing, session, newFields, onClassified,
   highlight, stop, undo, reanalyze, remaining, advanced, recovery, trackPreparation, scanButton, generation, generationBusy, refreshScan, priorUndo,
-  includeResume, textareaMode = 'ALL_TEXTAREAS', aiUnavailable, applicationResumes, undoGenerated, localExecutions, pageReadOnly,
+  includeResume, textareaMode = 'ALL_TEXTAREAS', applicationResumes, undoGenerated, localExecutions, pageReadOnly,
   queueJob, generationPreferences, authorizeAttachments, autoStart, clearAutoStart }: {
   scan: ScanResult;
   page: { tabId: number; windowId: number; documentId: string; browserDocumentId?: string; url?: string };
@@ -89,7 +88,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   includeResume?: boolean;
   applicationResumes?: ApplicationResumes;
   undoGenerated?: () => Promise<ScanResult | null>;
-  aiUnavailable?: string;
   queueJob?: ApplicationQueueRow;
   generationPreferences?: GenerationPreferences;
   authorizeAttachments: (operations: PreparedOperation[], origin: string) => Promise<boolean | 'stale'>;
@@ -269,13 +267,17 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       questionNotes.set(issue.questionId, issue.message);
     }
   }
-  if (currentGeneration?.status === 'failed' && currentGeneration.error) {
+  if (currentGeneration?.status === 'failed' || currentGeneration?.status === 'cancelled') {
+    const reason = currentGeneration.error ?? (currentGeneration.status === 'cancelled' ? 'Answer generation stopped.' : undefined);
     for (const { id } of currentGeneration.request.questions) {
-      if (currentQuestion(id) && !questionNotes.has(id) && !currentGeneration.answers.some(({ questionId }) => questionId === id)) {
-        questionNotes.set(id, currentGeneration.error);
+      if (reason && currentQuestion(id) && !questionNotes.has(id) && !currentGeneration.answers.some(({ questionId }) => questionId === id)) {
+        questionNotes.set(id, reason);
       }
     }
   }
+  // A direct request may include optional questions or verified facts when no résumé is available.
+  const questionRetries = new Set(current && questionNotes.size ?
+    autofillGenerationQuestions({ ...current, documents: undefined }, 'ALL_TEXTAREAS', true).map(({ id }) => id) : []);
   const aiExecutions = [generation?.priorExecution, generation?.execution].filter(isGeneratedExecution);
   const aiResults = new Map(aiExecutions.flatMap((run) => run?.results ?? []).map((result) => [result.fieldId, result]));
   const aiRestored = new Set(aiExecutions.flatMap((run) => run?.restorations ?? [])
@@ -283,9 +285,10 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
   const filledAI = (id: string) => {
     const result = aiResults.get(id);
     const field = fields.get(id);
-    const revision = generation?.filledValueRevisions?.[id];
-    return Boolean(result && ['FILLED', 'ALREADY_CORRECT'].includes(result.status) && result.verification === 'verified' &&
-      !aiRestored.has(result.id) && field?.hasValue && (revision ? revision === field.valueRevision : !generation?.reconciledScanId));
+    if (result && aiRestored.has(result.id)) return false;
+    const verified = result && ['FILLED', 'ALREADY_CORRECT'].includes(result.status) && result.verification === 'verified';
+    const revision = generation?.filledValueRevisions?.[id] ?? (verified ? result.valueRevision : undefined);
+    return Boolean(field?.hasValue && (revision ? revision === field.valueRevision : verified && !generation?.reconciledScanId));
   };
   const reviewedByField = new Map(localExecutions.toReversed().flatMap((execution) => execution.results
     .filter(({ fieldId }) => generation && drafts[fieldId]?.override.proposal?.requestId === generation.request.requestId)
@@ -452,11 +455,22 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       const documentPreferences = await readDocumentPreferences();
       let scopedResumes: ApplicationResumes = {};
       let resumeScope: ApplicationResumeScope | undefined;
+      let targetId = target?.id;
       if (page.url && preferences) {
         if (target || regenerate && !canRestoreAI || !regenerate && !selected.length) {
-          fresh = await refreshScan() ?? fresh;
+          const refreshed = await refreshScan();
+          if (!refreshed && target) throw new Error('The application could not be rescanned. Open the form and try again.');
+          fresh = refreshed ?? fresh;
         }
         if (applicationId(fresh, page.documentId) !== appId) throw new Error('The application changed during Autofill. Scan the current page and retry.');
+        if (target) {
+          const original = fields.get(target.id);
+          const revision = original && questionRevision(original);
+          const matches = fresh.fields.filter((field) => questionRevision(field) === revision);
+          const match = matches.find(({ id }) => id === target.id) ?? (matches.length === 1 ? matches[0] : undefined);
+          if (!match) throw new Error('The selected question changed. Review its current wording before generating.');
+          targetId = match.id;
+        }
         resumeScope = { tabId: page.tabId, pageId: page.documentId, pageUrl: page.url, applicationId: appId, profileId: profile.id,
           identity: applicationResumeIdentity(fresh, page.url) };
         scopedResumes = await readApplicationResumes(resumeScope);
@@ -484,8 +498,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         documents: resolved.context, manualJobDescription: scopedResumes.jobDescription?.text,
         savedResumeContext: nextSavedResume, savedPreferences: savedSettings };
       const questions = autofillGenerationQuestions(next, target ? 'ALL_TEXTAREAS' : preferences?.textareaMode ?? textareaMode, true,
-        target?.id, regenerate, target?.facts)
-        .filter(({ id }) => !target || id === target.id);
+        targetId, regenerate, target?.facts)
+        .filter(({ id }) => !target || id === targetId);
       if (!questions.length) {
         if (target) throw new Error('The selected question is no longer empty or eligible. Review its current value on the website.');
         traceAutofill('AUTOFILL_COMPLETED', trace);
@@ -501,22 +515,13 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       const ids = questions.map(({ id }) => id);
       const request = prepareGeneration(next, ids, preferences, target?.facts ?? '', [], target || regenerate ? { regenerate: ids } : undefined);
       if (!request) throw new Error('The unanswered questions changed. Scan the current page and retry.');
-      const priorScope = currentGeneration?.request.scope;
-      const requestedIds = new Set(ids);
-      const priorUnresolved = priorScope && priorScope.documentRevision === request.scope.documentRevision &&
-        priorScope.jobRevision === request.scope.jobRevision && priorScope.profileRevision === request.scope.profileRevision ? {
-          answers: unresolvedAnswers.filter((answer): answer is Exclude<GeneratedAnswer, { status: 'ready' }> =>
-            answer.status !== 'ready' && !requestedIds.has(answer.questionId)),
-          issues: unresolvedIssues.filter(({ questionId }) => questionId && !requestedIds.has(questionId)),
-          revisions: Object.fromEntries([...questionRevisions].filter(([id]) => !requestedIds.has(id) && currentQuestion(id))),
-        } : undefined;
       const context = { ...trace, requestId: request.requestId, fieldIds: questions.map(({ fieldId }) => fieldId), count: questions.length };
       traceAutofill('AI_QUESTIONS_COLLECTED', context);
-      await saveGenerationSession({ ...startGeneration(request), captureDiagnostics, filledValueRevisions: generation?.filledValueRevisions,
-        windowId: page.windowId, pageUrl: page.url, pageId: page.documentId,
+      await saveGenerationSession({ ...startGeneration(request), ...retainedGenerationProgress(currentGeneration, request, fresh.fields), captureDiagnostics,
+        windowId: page.windowId, pageUrl: page.url, pageId: page.documentId, documentId: page.browserDocumentId,
         resumeAssociationKey: resumeScope && resumeAssociationKey(resumeScope),
         resumeAssociationRevision: resumeScope && resumeAssociationRevision(scopedResumes.associations),
-        resumeRevision: nextSavedResume, priorExecution, priorUnresolved });
+        resumeRevision: nextSavedResume, priorExecution });
       setCaptureDiagnostics(false);
       traceAutofill('AI_REQUEST_PREPARED', context);
       void trackPreparation?.('AI_GENERATION_STARTED', `generation:${request.requestId}`, (record) => {
@@ -526,7 +531,8 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       }).catch(() => {});
       const acknowledged: unknown = await browser.runtime.sendMessage({ type: 'applypilot/ai-generation', action: 'generate', requestId: request.requestId,
         tabId: page.tabId, windowId: page.windowId, profileId: profile.id });
-      if (acknowledged !== true) throw new Error('The saved AI request could not be acknowledged. Check the application status.');
+      if (acknowledged !== true) throw new Error(acknowledged && typeof acknowledged === 'object' && 'error' in acknowledged &&
+        typeof acknowledged.error === 'string' ? acknowledged.error : 'The saved AI request could not be acknowledged. Check the application status.');
       setFillPhase('IDLE');
     } catch (error) {
       setFillPhase('GENERATION_FAILED');
@@ -665,15 +671,12 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           'Questions needing attention': needAttention,
           ...(needAttention > 0 && { 'Required questions needing attention': textareaStatus.filter(({ status, required }) =>
             required && (status === 'empty' || status === 'incomplete')).length }) })
-          .map(([label, count]) => <div key={label} className={['Detected textareas', 'Filled textareas', 'Unresolved textareas', 'Required non-AI fields remaining',
+          .map(([label, count]) => <div key={label} className={['Detected textareas', 'Filled textareas', 'Complete AI answers', 'Unresolved textareas', 'Required non-AI fields remaining',
             'Pending textareas'].includes(label) ? 'flex items-baseline gap-1' : 'sr-only'}>
             <dt>{label}</dt><dd className="font-semibold tabular-nums text-slate-950">{count}</dd>
           </div>)}
       </dl>
       {message && <p role="status" className="text-xs text-sky-900">{message}</p>}
-      {currentGeneration?.reconciledScanId && !generationBusy && <p className="mt-1 text-sm">
-        {verifiedAI} of {aiQuestions.length} AI questions filled
-      </p>}
     </fieldset>}
     <AutofillActions session={session} scan={scanButton} count={selected.length} remaining={remaining}
       aiPending={aiPending && draftsLoaded && documents.loaded && !storageError}
@@ -695,8 +698,19 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
           const question = aiQuestions.find((item) => item.id === id);
           const text = field ? questionText(field) : question?.originalQuestion;
           return text && <li key={id}><p className="font-medium">{text}</p><p>{note}</p>
-            <p>{fields.get(id)?.hasValue ? 'Review the current value on the application.' : eligible.some((item) => item.id === id) ?
-              'You can retry with Autofill Application or add verified facts.' : 'Recheck the field and its prerequisites before retrying.'}</p></li>;
+            {questionRetries.has(id) ? <div className="space-y-1 py-1">
+              <button type="button" className={secondaryButton} disabled={controlsBusy}
+                onClick={() => void autofill(false, { id, facts: '' })}>Regenerate</button>
+              <details><summary className="cursor-pointer font-medium">Add verified facts and regenerate</summary>
+                <label className="block">Verified facts for this question
+                  <textarea className={inputClass} value={verifiedFacts[id] ?? ''} maxLength={maxApplicantNotesLength} rows={3}
+                    onChange={(event) => setVerifiedFacts({ ...verifiedFacts, [id]: event.currentTarget.value })} />
+                </label>
+                <button type="button" className={secondaryButton} disabled={controlsBusy || !verifiedFacts[id]?.trim()}
+                  onClick={() => void autofill(false, { id, facts: verifiedFacts[id]!.trim() })}>Generate Answer</button>
+              </details>
+            </div> : <p>{field?.hasValue ? 'Review the current value on the application.' :
+              'Recheck the field and its prerequisites before retrying.'}</p>}</li>;
         })}
       </ul>
     </details>}
@@ -705,10 +719,12 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
       <div className="space-y-3 border-t border-slate-100 px-3 py-2">
         {canRegenerate && <>
           {outdatedGeneration && <p role="status">Review the AI answers from the previous run.</p>}
-          {!aiBlocked && !resumeDecision?.blocked && !aiUnavailable && <button type="button" className={secondaryButton}
+          {!aiBlocked && !resumeDecision?.blocked && <button type="button" className={secondaryButton}
             disabled={controlsBusy} onClick={() => void autofill(true)}>Regenerate AI answers</button>}
         </>}
-        {currentGeneration && !generationBusy && <p className="text-xs">Verified AI fills: {verifiedAI} of {aiQuestions.length}</p>}
+        {currentGeneration && !generationBusy && aiQuestions.length > 0 && <p className="text-xs">
+          Verified AI fills: {verifiedAI} of {aiQuestions.length} attempted this run.
+        </p>}
         <details className="text-xs">
           <summary className="cursor-pointer font-medium">Textarea eligibility</summary>
           <ul className="mt-1 space-y-1">
@@ -842,7 +858,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         draft.override.proposal.documentRevision === documentRevision) &&
       isMultiline(field) && field.interactable && !manualOnly(field) && !entry.original.sensitive &&
       !protectedQuestion(questionText(field)) && !protectedQuestion(answer) && !validateFreeText(answer, field.constraints);
-    const unresolvedAnswer = unresolvedAnswers.find(({ questionId, status }) => questionId === field.id && !field.hasValue && status !== 'ready');
     return <div key={field.id}><ProposalCard generationNote={field.hasValue && outdatedDraft(field.id) ?
       'Review the website answer from the earlier AI run.' :
       !field.hasValue ? questionNotes.get(field.id) : undefined}
@@ -866,17 +881,6 @@ export function AnalysisPanel({ scan, page, profile, storage, documents, execute
         } catch { setMessage('Could not save this mapping.'); }
         finally { setSaveBusy(false); }
       }} />
-      {unresolvedAnswer && <div className="space-y-1 px-3 pb-3 text-xs">
-        <button type="button" className={secondaryButton} disabled={controlsBusy || Boolean(aiUnavailable)}
-          onClick={() => void autofill(false, { id: field.id, facts: '' })}>Regenerate</button>
-        <details><summary className="cursor-pointer font-medium">Add verified facts and regenerate</summary>
-        <label className="block">Verified facts for this question
-          <textarea className={inputClass} value={verifiedFacts[field.id] ?? ''} maxLength={maxApplicantNotesLength} rows={3}
-            onChange={(event) => setVerifiedFacts({ ...verifiedFacts, [field.id]: event.currentTarget.value })} />
-        </label>
-        <button type="button" className={secondaryButton} disabled={starting || executing || Boolean(aiUnavailable) || !verifiedFacts[field.id]?.trim()}
-          onClick={() => void autofill(false, { id: field.id, facts: verifiedFacts[field.id]!.trim() })}>Generate Answer</button></details>
-      </div>}
     </div>;
   }
 }

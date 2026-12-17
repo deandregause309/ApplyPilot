@@ -252,6 +252,30 @@ describe('DOM form scanner', () => {
 });
 
 describe('scanner message guards', () => {
+  it('retains the application document for anchors and tracking parameters but clears it on a route change', () => {
+    const url = 'https://career.example.invalid/apply';
+    const document = fixture('standard', url);
+    const closed: string[] = [];
+    const session = createScanSession(document, () => {}, undefined, (pageId) => closed.push(pageId));
+    const requestId = crypto.randomUUID();
+    const before = session.handle({ type: 'applypilot/scanner-command', action: 'scan', requestId });
+    Object.defineProperty(document, 'URL', { value: url + '?utm_source=fixture#questions', configurable: true });
+    const anchored = session.handle({ type: 'applypilot/scanner-command', action: 'latest', requestId });
+    expect(anchored.pageId).toBe(before.pageId);
+    expect(anchored.latest?.id).toBe(before.latest?.id);
+    expect(closed).toEqual([]);
+    Object.defineProperty(document, 'URL', { value: url + '#/another-posting', configurable: true });
+    const routed = session.handle({ type: 'applypilot/scanner-command', action: 'latest', requestId });
+    expect(routed.pageId).not.toBe(before.pageId);
+    expect(routed.latest).toBeNull();
+    expect(closed).toEqual([before.pageId]);
+    session.handle({ type: 'applypilot/scanner-command', action: 'scan', requestId });
+    Object.defineProperty(document, 'URL', { value: url + '?session=fixture#/another-posting', configurable: true });
+    expect(session.handle({ type: 'applypilot/scanner-command', action: 'latest', requestId }).latest).toBeNull();
+    expect(closed).toEqual([before.pageId, routed.pageId]);
+    session.dispose();
+  });
+
   it('keeps Phase 8 job prose compatible with the Phase 7.2 worker and validates the new response on both hops', () => {
     const document = fixture('greenhouse-scan-contract', 'https://job-boards.greenhouse.io/fixture/jobs/604');
     const session = createScanSession(document, () => {});

@@ -43,6 +43,11 @@ export function validateFreeText(answer: string, constraints: ScannedField['cons
   return null;
 }
 
+export function roleMotivationQuestion(question: string | null) {
+  return /^(?:(?:please )?(?:tell us |describe |explain ))?(?:what (?:(?:interests?|interested|excites?|excited|draws?|drew|attracts?|attracted) you|appeal(?:s|ed)? to you|(?:motivat(?:es?|ed)|prompt(?:s|ed)) you to apply|about .+ (?:interests|excites|appeals to) you|makes you (?:want to (?:join|apply|work)|interested|excited))|why (?:(?:this|our|the) (?:company|employer|organization|team|role|job|position|opportunity)|are you (?:interested|applying)|did you (?:apply|choose to apply)|(?:do you|you) want (?:to (?:join|work|apply)|(?:this|the) (?:job|role|position))|would you like to (?:join|work|apply)|you (?:applied|are (?:interested|applying))))\b/
+    .test(normalizeText(question));
+}
+
 const categories = [
   ['Sensitive or legal information', /\b(?:your (?:citizenship|visa status|work authorization|immigration status|salary expectations|disability|criminal history)|(?:require|need) (?:visa )?sponsorship|authorized to work)\b/],
   ['General knowledge', /^(?:what (?:is|are)|how does|why is)\b(?!.*\b(?:you|your|applicant|candidate|employer|experience|qualification|eligibility)\b)/],
@@ -70,5 +75,6 @@ const categories = [
 export type QuestionCategory = (typeof categories)[number][0] | 'Custom questions';
 export function questionCategory(question: string | null): QuestionCategory {
   const text = normalizeText(question);
-  return categories.find(([, pattern]) => pattern.test(text))?.[0] ?? 'Custom questions';
+  return categories.find(([category, pattern]) => pattern.test(text) ||
+    category === 'Motivation and interest' && roleMotivationQuestion(text))?.[0] ?? 'Custom questions';
 }

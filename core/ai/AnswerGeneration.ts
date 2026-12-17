@@ -10,11 +10,12 @@ import { normalizeMultiline, validateFreeText } from '../classification/FreeText
 import { buildApplicantContext, relevantApplicantEvidence, type ApplicantContext } from './ApplicantContext';
 import { asksAboutCurrentDecisions, asksForIncidentReview, asksForTechnologyExperience, describesCurrentDecisions,
   generalKnowledgeQuestion, hasRelevantExperience, incidentAccounts, incidentEvidence, isDocumentedExperience, missingExperienceDetails, prospectiveQuestion, relatesToRequestedExperience, supportsRequestedExperience, asksForImplementationOutcome,
-  unsupportedEmployer, usesApplicantVoice } from './BackgroundDraftPolicy';
+  researchFindingQuestion, unsupportedEmployer, usesApplicantVoice } from './BackgroundDraftPolicy';
 import { splitProspectiveClaims, unsupportedClaims } from './ClaimGrounding';
-import { incompleteAnswer } from './AnswerWritingPolicy';
+import { firstPersonResumeAction, incompleteAnswer, naturalAnswerGuidance } from './AnswerWritingPolicy';
 import type { AnswerRejection } from './ClaimGrounding';
 import type { ResumeContextSource } from '../documents/ResumeContext';
+import { evidenceRelevance } from '../documents/ResumeEvidence';
 import type { DocumentSection } from '../documents/Text';
 import { fingerprint, savedContextWarning } from '../classification/SavedAnswerContext';
 import { defaultSavedAnswerPreferences, type SavedAnswerPreferences, type SavedAnswerReference } from '../../models/saved-answer';
@@ -213,7 +214,8 @@ export function batchPromptParts(request: GenerationRequest, includeJobIdentity 
     ({ questionId: id, question: originalQuestion, helperText, instructions, category, constraints, required, section }));
   const instructions = [
     `Write in natural ${preferences.language}. Sound like an experienced professional writing personally. Use a professional but ${preferences.style} tone and ${preferences.length} answers.`,
-    'Answer each question directly. Use first person where appropriate. Avoid generic AI expressions, unnecessary adjectives, repetitive phrasing, corporate buzzwords, and overly formal language.',
+    'Answer each question directly. Use first person where appropriate.',
+    ...naturalAnswerGuidance,
     'Preserve the applicant’s actual experience, technical details, and facts. Never invent experience, projects, achievements, employment history, technologies, responsibilities, qualifications, or numerical metrics.',
     'Use only recorded portfolio or project links. When asked why this employer, connect documented job or company facts to the applicant’s actual experience. If a question asks about current decisions or a specific project and those facts are missing, ask for them.',
     'For general knowledge questions, provide accurate factual answers without inventing applicant-specific experience. Never infer or disclose sensitive personal information.',
@@ -336,7 +338,7 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   const accept = (value: GeneratedAnswer): GenerationResult<GeneratedAnswer> => ({ ok: true, value });
   if (item.questionId !== questionId) return fail('The answer belongs to a different question.', 'invalid-response');
   const general = generalKnowledgeQuestion(question);
-  const strategy = local && prospectiveQuestion(question);
+  const strategy = local && prospectiveQuestion(question, request.job);
   const facts = local && !general ? relevantApplicantEvidence(request.applicant, questionId) : [];
   const source = facts.map(({ text }) => text);
   const prompt = question.answerablePrompt ?? question.originalQuestion;
@@ -352,8 +354,10 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     if (local && source.some((text) => isDocumentedExperience(prompt, text))) {
       return fail('The supplied evidence documents relevant experience. Draft from that evidence and list any missing specifics separately.');
     }
+    const essentialGaps = local && (researchFindingQuestion(prompt) || asksForImplementationOutcome(prompt)) ?
+      missingExperienceDetails(prompt, '', source).filter((gap) => source.every((text) => missingExperienceDetails(prompt, text, [text]).includes(gap))) : [];
     return unresolved(incidentGaps.length ? incidentGaps : local && asksForTechnologyExperience(prompt) ?
-      ['Add verified experience using the requested technology.'] : missing);
+      ['Add verified experience using the requested technology.'] : essentialGaps.length ? essentialGaps : missing);
   }
   const partial = local && (!general || Boolean(question.answerablePrompt)) && (item.status === 'partial_evidence' ||
     Boolean(missing) && (item.status === 'ready' || item.status === 'needs_information' && typeof item.answer === 'string' && Boolean(item.answer.trim())));
@@ -363,17 +367,16 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
   }
   let answer = normalizeMultiline(item.answer).trim();
   if (local && !general) {
-    answer = answer.replace(/^(?:[-*•]\s+)?(Built|Configured|Created|Delivered|Deployed|Designed|Developed|Facilitated|Implemented|Investigated|Led|Maintained|Monitored|Optimized|Provided|Supported|Troubleshot|Used)\b/,
-      (_, verb: string) => 'I ' + verb.toLowerCase());
+    answer = firstPersonResumeAction(answer.replace(/^[-*•▪]\s+/, ''));
   }
   // Minimum length can make a truthful draft incomplete; invalid formatting and maximum lengths still apply.
-  const constraints = local && !general ? { ...question.constraints, minlength: undefined } : question.constraints;
+  const constraints = local && !general && !strategy ? { ...question.constraints, minlength: undefined } : question.constraints;
   const warning = validateFreeText(answer, constraints);
   if (warning) return fail(warning);
   if (local && incompleteAnswer(answer)) return { ok: false, error: { code: 'invalid-answer', questionId,
     rejection: 'INCOMPLETE_SENTENCE', message: 'Finish the sentence and remove any dangling clauses.' } };
-  if (/\[(?:R|S|D)\d+\b|\b(?:R|S|D)\d+:\s|["'](?:questionId|schemaVersion|missingInformation)["']/m.test(answer)) {
-    return fail('Keep evidence IDs and JSON metadata out of the answer text.');
+  if (/[[(](?:R|S|D)\d+\b|\b(?:R|S|D)\d+:\s|["'](?:questionId|schemaVersion|missingInformation)["']/m.test(answer)) {
+    return fail('Write clean prose in answer. Put source IDs only in the evidence array.');
   }
   if (/\[(?:insert|describe|add|enter|specify|specific|root cause|incident|metric)\b[^\]]*\]|\b(?:TBD|TODO|your (?:name|company) here)\b/i.test(answer)) {
     return fail('Remove unfinished placeholders and list the missing facts separately.');
@@ -385,14 +388,19 @@ export function validateGeneratedAnswer(item: Record<string, unknown>, request: 
     if (local && usesApplicantVoice(answer)) return fail('A general-knowledge answer must be a neutral explanation.');
     return done();
   }
-  const prospective = strategy ? splitProspectiveClaims(answer, strategy,
-    Object.values(ollamaJobContext(request.job, request.preferences.includeJobDescription)).filter((text): text is string => Boolean(text))) : undefined;
+  const posting = Object.values(ollamaJobContext(request.job, request.preferences.includeJobDescription)).filter((text): text is string => Boolean(text));
+  const prospective = strategy ? splitProspectiveClaims(answer, strategy, posting) : undefined;
   if (prospective && (!prospective.prospective || prospective.rejected.length)) {
-    const message = 'Use the posting’s wording for a concrete responsibility. Put documented past work in a separate sentence and leave out unsupported claims about the employer.';
+    const message = 'Describe a specific aspect of the posted work in your own words. Connect verified past work to a possible contribution and remove unsupported statements about the employer.';
     return { ok: false, error: { code: 'invalid-answer', questionId, message,
       claims: prospective.rejected.map((claim) => ({ claim, reason: message })) } };
   }
   const claimText = prospective?.historical ?? answer;
+  const relevantBackground = strategy === 'motivation' ? facts.filter(({ text, section }) =>
+    section !== 'Education' && evidenceRelevance(text, posting.join(' ')) >= 2) : [];
+  if (relevantBackground.length && (!claimText || !relevantBackground.some(({ text }) => evidenceRelevance(text, claimText) >= 2))) {
+    return fail('Connect interest in the role to a specific, relevant skill or example from the applicant sources.');
+  }
   if (!claimText) return done();
   if (!facts.length) return strategy ? fail('Remove claims about past work unless supported by applicant evidence.') :
     unresolved(['Add relevant applicant details or enable resume text for AI.']);

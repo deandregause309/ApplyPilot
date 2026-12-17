@@ -62,11 +62,17 @@ function salaryWarning(field: ScannedField, profile: ApplicantProfile | null) {
   return undefined;
 }
 
-function validatePattern(text: string, pattern: string) {
+// A common native email constraint. The repeated group starts with a literal
+// dot and each label is bounded, so it does not need arbitrary regex support.
+const emailDomainLabel = '[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?';
+const emailLocalPart = "[a-zA-Z0-9.#$%&'*+\\/=?^_`{|}~][a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]*";
+const emailAddressPattern = `${emailLocalPart}@${emailDomainLabel}(?:\\.${emailDomainLabel})*`;
+
+function validatePattern(text: string, pattern: string, nativeEmail: boolean) {
   // Only run bounded, linear patterns supplied by a web page. Complex patterns
   // require review instead of executing arbitrary expressions on the UI thread.
   const linear = /^(?:\^)?(?:\\d|\\w|\[[a-zA-Z0-9 \-+().]+\]|[A-Za-z0-9])(?:[+*?]|\{\d{1,3}(?:,\d{0,3})?\})?(?:\$)?$/;
-  if (!linear.test(pattern)) return 'Review the page’s custom text pattern.';
+  if (!linear.test(pattern) && !(nativeEmail && pattern === emailAddressPattern)) return 'Review the page’s custom text pattern.';
   try {
     return new RegExp('^(?:' + pattern + ')$', 'u').test(text) ? null : 'The answer does not match the page’s text pattern.';
   } catch {
@@ -133,7 +139,7 @@ export function formatAnswer(raw: AnswerValue, field: ScannedField, semantic: Se
   if (c.maxlength && value.length > Number(c.maxlength)) return { value: null, warning: 'The proposed answer is longer than the field allows.' };
   if (c.minlength && value.length < Number(c.minlength)) return { value: null, warning: 'The proposed answer is shorter than the field requires.' };
   if (c.pattern) {
-    const pattern = validatePattern(value, c.pattern);
+    const pattern = validatePattern(value, c.pattern, field.type === 'email' && field.tagName === 'input');
     if (pattern?.startsWith('The answer')) return { value: null, warning: pattern };
     review = pattern ?? review;
   }

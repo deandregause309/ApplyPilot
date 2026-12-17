@@ -146,10 +146,247 @@ it('validates prospective interest without requiring historical evidence and rej
   const row = { questionId: question.id, status: 'ready', evidence: [], missingInformation: [] };
   const validate = (answer: string) => validateGeneratedAnswer({ ...row, answer }, context, question);
   expect(validate('I am interested in developing microscopy models.')).toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validate('I’m interested in developing microscopy models.')).toMatchObject({ ok: true,
+    value: { status: 'ready', answer: 'I’m interested in developing microscopy models.' } });
+  expect(validate('What draws me to Example Lab is the work on microscopy models.')).toMatchObject({ ok: true });
+  expect(validate('What draws me to Unrelated Company is the work on microscopy models.')).toMatchObject({ ok: false });
+  expect(validate('What interests me about Example Lab is the work on microscopy models.')).toMatchObject({ ok: true });
+  expect(validate('What interests me about Unrelated Company is the work on microscopy models.')).toMatchObject({ ok: false });
+  expect(validate('I’m drawn to the opportunity at Example Lab to develop microscopy models.')).toMatchObject({ ok: true });
+  expect(validate('I’m drawn to the opportunity at Unrelated Company to develop microscopy models.')).toMatchObject({ ok: false });
+  expect(validate('I’m drawn to the opportunity at Example Lab to build drug discovery tools.')).toMatchObject({ ok: false });
   expect(validate('At Example Lab, I would develop microscopy models.')).toMatchObject({ ok: true, value: { status: 'ready' } });
   expect(validate('I am interested in developing microscopy models. I led a sequencing team.')).toMatchObject({ ok: false });
   expect(validate('I am interested in developing drug discovery tools.')).toMatchObject({ ok: false });
-  expect(ollamaChatRequest(context).messages[0]?.content).toContain('prospective expression of interest');
+  expect(ollamaChatRequest(context).messages[0]?.content).toContain('specific aspect of the posted work');
+});
+
+it.each([
+  'What interested you about a role at Example Lab?',
+  'What drew you to apply for this position?',
+  'What appealed to you about our work?',
+  'Please tell us why you want to join Example Lab.',
+  'Why did you apply to Example Lab?',
+  'Why Example Lab?',
+])('uses the motivation strategy for %s', (originalQuestion) => {
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const batch = { ...request, job: { ...request.job, company: 'Example Lab', description: 'Develop microscopy models.' }, questions: [question] };
+  expect(ollamaChatRequest(batch).messages[0]?.content).toContain('say what draws you to it');
+  expect(validateGeneratedAnswer({ questionId: question.id, status: 'ready', evidence: [], missingInformation: [],
+    answer: 'I’m interested in Example Lab because of the opportunity to develop microscopy models.' }, batch, question))
+    .toMatchObject({ ok: true, value: { status: 'ready' } });
+});
+
+it('requires relevant applicant background in motivation repairs when the resume supplies it', () => {
+  const originalQuestion = 'What interests you about Example Lab or this position?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const text = 'I developed microscopy models using Python.';
+  const batch: GenerationRequest = { ...request, questions: [question],
+    job: { ...request.job, description: 'Develop microscopy models for cell imaging.' },
+    applicant: { ...request.applicant, resumeEvidence: { q1: [{ id: 'R1', text, section: 'Work experience', concepts: [] }] } } };
+  const interest = 'I am interested in building microscopy models for cell imaging.';
+  const validate = (answer: string, evidence: string[]) => validateGeneratedAnswer({
+    questionId: question.id, status: 'ready', answer, evidence, missingInformation: [],
+  }, batch, question);
+  expect(validate(interest, [])).toMatchObject({ ok: false, error: { message: expect.stringContaining('relevant skill') } });
+  expect(validate(interest + ' ' + text, ['R1'])).toMatchObject({ ok: true, value: { status: 'ready' } });
+  expect(validate(interest + ' ' + text + ' I’d apply that experience to developing microscopy models.', ['R1'])).toMatchObject({ ok: true });
+  expect(validate(interest.slice(0, -1) + ' because I developed microscopy models using Python.', ['R1'])).toMatchObject({ ok: true });
+  expect(validate(interest.slice(0, -1) + ' because I developed microscopy models using TensorFlow.', ['R1'])).toMatchObject({ ok: false });
+  expect(validate(interest + ' I’d apply that experience to this role.', [])).toMatchObject({ ok: false });
+  expect(validate(interest + ' ' + text + ' I’d apply that experience to protein folding.', ['R1'])).toMatchObject({ ok: false });
+  expect(validate(interest + ' I developed microscopy models using TensorFlow.', ['R1'])).toMatchObject({
+    ok: false, error: { rejection: 'UNSUPPORTED_TECHNOLOGY' },
+  });
+  const repaired = ollamaChatRequest(batch, 'Connect interest to verified experience.');
+  expect(repaired.messages[0]?.content).toContain('concrete example from the resume');
+  expect(JSON.parse(repaired.messages[1]!.content).applicantSources).toContainEqual({ id: 'R1', text, section: 'Work experience' });
+});
+
+it('recognizes a documented discovery phrased as an observation and explains a missing finding', () => {
+  const originalQuestion = 'What is the most exciting or unexpected discovery you made using computational methods?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const row = { questionId: question.id, status: 'ready', evidence: ['S2'] };
+  const method = 'I analyzed classifier errors by depth.';
+  const finding = 'I observed that errors clustered in low-contrast slices.';
+  const batch = { ...request, questions: [question], applicant: { ...request.applicant, additionalFacts: method + ' ' + finding } };
+  expect(validateGeneratedAnswer({ ...row, answer: method + ' I noticed that errors clustered in low-contrast slices.' },
+    batch, question)).toMatchObject({ ok: true, value: { status: 'ready' } });
+  const missing = { ...batch, applicant: { ...request.applicant, additionalFacts: method } };
+  expect(validateGeneratedAnswer({ ...row, status: 'needs_information', answer: '', evidence: [],
+    missingInformation: ['Add research results.'] }, missing, question)).toMatchObject({
+    ok: true, value: { status: 'needs_information', missingInformation: [expect.stringContaining('documented finding')] },
+  });
+});
+
+it.each(['I analyzed classifier error rates by image depth.',
+  'I analyzed classifier error rates by image depth. I discovered that the errors were caused by mislabeled samples.'])(
+  'leaves a discovery unanswered when retries fail to support the finding in %s', async (answer) => {
+  const originalQuestion = 'What is the most exciting discovery you made using computational methods?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const method = 'Analyzed classifier error rates by image depth.';
+  const batch: GenerationRequest = { ...request, questions: [question],
+    applicant: { ...request.applicant, resumeEvidence: { q1: [{ id: 'R1', text: method, section: 'Work experience', concepts: [] }] } } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', evidence: ['R1'], missingInformation: [], answer,
+    }) } });
+  }));
+  const run = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate(output, current) {
+      const result = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return result.ok ? { answers: [result.value], issues: [] } : { issues: [result.error] };
+    },
+  });
+  expect(run.issues).toEqual([]);
+  expect(JSON.parse(run.output).answers).toMatchObject([{ status: 'needs_information', answer: '',
+    missingInformation: [expect.stringContaining('documented finding')] }]);
+});
+
+it('retries an interest-only draft when the wider resume contains relevant work', async () => {
+  const originalQuestion = 'What interests you about Example Lab or this position?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const interest = 'I’m interested in developing microscopy models for cell imaging';
+  const work = 'I developed microscopy models using Python.';
+  const answer = interest + ' because ' + work;
+  const batch: GenerationRequest = { ...request, questions: [question],
+    job: { ...request.job, company: 'Example Lab', description: 'Develop microscopy models for cell imaging.' },
+    applicant: { ...request.applicant, initialResumeEvidence: { q1: ['R1'] }, resumeEvidence: { q1: [
+      { id: 'R1', text: 'Maintained a payroll application.', section: 'Work experience', concepts: [] },
+      { id: 'R2', text: work, section: 'Projects', concepts: [] },
+    ] } } };
+  const seen: string[][] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    const payload = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
+    const sources = payload.applicantSources.map(({ id }: { id: string }) => id);
+    seen.push(sources.filter((id: string) => id.startsWith('R')));
+    const content = sources.includes('R2') ? { status: 'ready', answer, evidence: ['R2'] } :
+      { status: 'ready', answer: interest + '.', evidence: [] };
+    return Response.json({ done: true, message: { content: JSON.stringify(content) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const validated = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return validated.ok ? { issues: [], answers: [validated.value] } : { issues: [validated.error] };
+    },
+  });
+  expect(seen).toEqual([['R1'], ['R1', 'R2']]);
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{ answer, status: 'ready', evidence: ['R2'] }]);
+});
+
+it('returns conversational motivation prose with the documented details intact', async () => {
+  const originalQuestion = 'What interests you about Example Lab or this position?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const facts = 'Developed microscopy models using Python; evaluated model errors by image depth.';
+  const interest = 'I’d like to develop microscopy models for cell imaging.';
+  const batch: GenerationRequest = { ...request, questions: [question],
+    job: { ...request.job, description: 'Develop microscopy models for cell imaging.' },
+    applicant: { ...request.applicant, resumeEvidence: { q1: [{ id: 'R1', text: facts, section: 'Work experience', concepts: [] }] } } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', evidence: ['R1'], missingInformation: [],
+      answer: 'I’m excited about the opportunity to develop microscopy models for cell imaging. ' +
+        'Developed microscopy models using Python; evaluated model errors by image depth.',
+    }) } });
+  }));
+  expect(ollamaChatRequest(batch).messages[0]?.content).toContain('experienced software engineer explaining their own work');
+  const run = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate(output, current) {
+      const result = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return result.ok ? { answers: [result.value], issues: [] } : { issues: [result.error] };
+    },
+  });
+  expect(run.issues).toEqual([]);
+  expect(JSON.parse(run.output).answers).toMatchObject([{ status: 'ready',
+    answer: interest + ' I developed microscopy models using Python. I evaluated model errors by image depth. I’d bring that experience to this role.' }]);
+});
+
+it.each([
+  ['I am especially interested in developing microscopy models for cell imaging.', ''],
+  ['I am interested in developing microscopy models for cell imaging.', ' because it aligns with my experience in TensorFlow'],
+])('recovers personalized motivation after bounded retries from %s', async (interest, unverifiedLink) => {
+  const originalQuestion = 'What interests you about Example Lab or this position?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const documented = 'I developed microscopy models using Python.';
+  const batch: GenerationRequest = { ...request, questions: [question],
+    job: { ...request.job, description: 'Develop microscopy models for cell imaging.' },
+    applicant: { ...request.applicant, resumeEvidence: { q1: [{ id: 'R1', text: documented, section: 'Work experience', concepts: [] }] } } };
+  const draftInterest = unverifiedLink ? interest.slice(0, -1) + unverifiedLink + '.' : interest;
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    attempts++;
+    return Response.json({ done: true, message: { content: JSON.stringify({ status: 'ready', evidence: ['R1'],
+      missingInformation: [], answer: draftInterest + ' I developed microscopy models using TensorFlow.' }) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const validated = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return validated.ok ? { issues: [], answers: [validated.value] } : { issues: [validated.error] };
+    },
+  });
+  expect(attempts).toBe(3);
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{ status: 'ready',
+    answer: interest + ' ' + documented + ' I’d bring that experience to this role.' }]);
+});
+
+it('recovers posting-grounded interest without filling in missing applicant history', async () => {
+  const originalQuestion = 'What interested you about working here?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const batch: GenerationRequest = { ...request, questions: [question],
+    job: { ...request.job, description: 'Build search indexes for public archives.' } };
+  const interest = 'I’d like to build search indexes for public archives.';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({ status: 'ready', evidence: ['S1'],
+      missingInformation: [], answer: interest + ' I led a database team for ten years.' }) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate(output, current) {
+      const validated = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return validated.ok ? { issues: [], answers: [validated.value] } : { issues: [validated.error] };
+    },
+  });
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{ status: 'ready', answer: interest }]);
+});
+
+it('recovers documented self-service work after Ollama repeatedly invents adoption figures', async () => {
+  const originalQuestion = 'Describe a time you built a self-service tool that let another team operate independently. What was the problem, what did you build, and how did you know it succeeded (adoption, time saved)?';
+  const question = { ...request.questions[0]!, originalQuestion, category: questionCategory(originalQuestion), constraints: {} };
+  const documented = 'I built a self-service Terraform portal so product engineers could provision sandboxes without platform assistance. It reduced provisioning time from 40 minutes to 10 minutes.';
+  const text = documented + '\nI implemented automated policy checks that blocked public storage before deployment.';
+  const batch: GenerationRequest = { ...request, questions: [question],
+    applicant: { ...request.applicant, resumeEvidence: { q1: [{ id: 'R1', text, section: 'Work experience', concepts: [] }] } } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/api/tags')) return tags();
+    if (url.endsWith('/api/show')) return modelDetails();
+    return Response.json({ done: true, message: { content: JSON.stringify({
+      status: 'ready', evidence: ['R1'], missingInformation: [],
+      answer: 'I built a self-service portal using Terraform that reached 90% adoption.',
+    }) } });
+  }));
+  const result = await generateOllamaBatches(batch, new AbortController().signal, async () => {}, {
+    validate: (output, current) => {
+      const validated = validateGeneratedAnswer(JSON.parse(output).answers[0], current, question);
+      return validated.ok ? { issues: [], answers: [validated.value] } : { issues: [validated.error] };
+    },
+  });
+  expect(result.issues).toEqual([]);
+  expect(JSON.parse(result.output).answers).toMatchObject([{
+    status: 'partial_evidence', answer: documented,
+    missingInformation: expect.arrayContaining([expect.stringContaining('original problem')]),
+  }]);
 });
 
 it('rejects a grounded fragment when the question asks for a production model change', () => {

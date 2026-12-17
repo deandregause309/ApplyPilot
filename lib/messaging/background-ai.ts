@@ -37,7 +37,8 @@ import { assessReadiness } from '../../core/ats/Readiness';
 const alarmName = 'applypilot-local-ai-recovery';
 class ScanUnavailable extends Error {}
 class DiscardedApplication extends Error {}
-const jobs = new Map<string, { tabId: number; pageId?: string; createdAt: string; controller: AbortController; stop?: () => void }>();
+const jobs = new Map<string, { tabId: number; pageId?: string; pageUrl?: string; createdAt: string;
+  controller: AbortController; stop?: () => void }>();
 const verifiedAnswer = ({ status, verification }: Pick<OperationResult, 'status' | 'verification'>) =>
   (status === 'FILLED' || status === 'ALREADY_CORRECT') && verification === 'verified';
 const maxFillAttempts = 2;
@@ -220,7 +221,7 @@ async function resume(candidate: GenerationSession) {
   if (jobs.has(request.requestId)) return;
   const controller = new AbortController();
   const { signal } = controller;
-  jobs.set(request.requestId, { tabId, pageId: candidate.pageId, createdAt: candidate.createdAt, controller });
+  jobs.set(request.requestId, { tabId, pageId: candidate.pageId, pageUrl: candidate.pageUrl, createdAt: candidate.createdAt, controller });
   const update = updater(candidate);
   try {
     const session = await readGenerationSession(tabId, request.scope.profileId);
@@ -297,8 +298,6 @@ async function resume(candidate: GenerationSession) {
         if (await update((active) => active.status === 'generating' ? { ...active, completedQuestions: [...completed],
           questionsProcessed: completed.size, processing: undefined, issues: [...active.issues, ...issues.map(({ claims, ...issue }) => ({
             ...issue, ...(active.captureDiagnostics && { claims }),
-            message: issue.code === 'invalid-answer' ? 'Local AI could not produce a supported answer. Review the question and its résumé evidence.' :
-              issue.code === 'invalid-response' ? 'Local AI returned an unreadable answer.' : issue.message,
           }))] } : undefined)) return;
         controller.abort();
         signal.throwIfAborted();
@@ -578,18 +577,18 @@ export function installBackgroundAIRecovery() {
   void recover().catch(console.error);
 }
 
-export function stopBackgroundAIForTab(tabId: number, pageId?: string, observedAt = Date.now()) {
-  const applies = (jobPageId: string | undefined, createdAt: string) =>
-    (!pageId || jobPageId === pageId) && Date.parse(createdAt) <= observedAt;
+export function stopBackgroundAIForTab(tabId: number, pageId?: string, observedAt = Date.now(), nextPageUrl?: string) {
+  const applies = (jobPageId: string | undefined, createdAt: string, pageUrl?: string) =>
+    (!pageId || jobPageId === pageId) && Date.parse(createdAt) <= observedAt && (!nextPageUrl || pageUrl !== nextPageUrl);
   for (const job of jobs.values()) {
-    if (job.tabId !== tabId || !applies(job.pageId, job.createdAt)) continue;
+    if (job.tabId !== tabId || !applies(job.pageId, job.createdAt, job.pageUrl)) continue;
     job.stop?.();
     job.controller.abort();
 
   }
   void pendingAutomaticSessions().then(async (sessions) => {
-    for (const session of sessions.filter(({ request, pageId: id, createdAt }) => request.scope.tabId === tabId &&
-      applies(id, createdAt))) await cancelBackgroundAutofill(session);
+    for (const session of sessions.filter(({ request, pageId: id, createdAt, pageUrl }) => request.scope.tabId === tabId &&
+      applies(id, createdAt, pageUrl))) await cancelBackgroundAutofill(session);
   }).catch(() => {});
 }
 

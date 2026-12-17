@@ -34,12 +34,13 @@ export function questionEvidenceParts(question: string) {
     .map((part) => part.trim()).filter(Boolean);
 }
 
-const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd|deployment automation)\b|\b(?:React\.js|Golang)\b/gi;
+const evidenceVocabulary = /\b(?:retrieval[- ]augmented generation|rag)\b|\b(?:large language models?|llms?)\b|\b(?:machine learning|ml)\b|\b(?:evaluat\w+|evals?)\b|\b(?:continuous integration(?: and (?:delivery|deployment))?|ci\/cd|deployment automation)\b|\b(?:React\.js|Golang)\b/gi;
 const normalizeEvidenceTerms = (text: string) => text.replace(/\bTS\b/g, 'TypeScript')
   .replace(/\bGo\b(?!\s+(?:to|live|ahead|through|back|for|with|into)\b)/g, 'Golang').replace(evidenceVocabulary, (term) => {
   const key = normalizeText(term);
   if (/^(?:retrieval|rag)/.test(key)) return 'rag';
   if (/^(?:large|llm)/.test(key)) return 'llm';
+  if (key === 'machine learning' || key === 'ml') return 'machine learning';
   if (/^eval/.test(key)) return 'evaluation';
   if (key === 'golang') return 'go programming';
   if (key === 'react js') return 'react';

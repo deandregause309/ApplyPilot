@@ -67,7 +67,7 @@ export function ApplicationQueuePanel({ rows, error }: ReturnType<typeof useAppl
       {rows.map((row) => <li key={row.jobId} className="space-y-1 py-2">
         <p className="font-medium">{[row.companyName, row.jobTitle].filter(Boolean).join(' · ') || new URL(row.applicationUrl).hostname}</p>
         <p className="text-slate-700">{row.status.toLowerCase().replaceAll('_', ' ')}
-          {row.queuePosition && ` · Position ${row.queuePosition}`}{row.total > 0 && ` · ${row.completed} of ${row.total} filled`}</p>
+          {row.queuePosition && ` · Position ${row.queuePosition}`}{row.total > 0 && ` · ${row.completed} of ${row.total} filled this run`}</p>
         {row.issue && <p className="text-amber-950">{row.issue}</p>}
         <div className="flex flex-wrap gap-1">
           <button type="button" className={secondaryButton} onClick={() => act(async () => {

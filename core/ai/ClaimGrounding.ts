@@ -35,7 +35,7 @@ const synonyms = new Map([
   ['allow', 'enable', 'let', 'permit', 'empower'],
   ['monitor', 'track'],
   ['require', 'mandate'],
-  ['identify', 'isolate', 'pinpoint', 'determine', 'find'],
+  ['identify', 'isolate', 'pinpoint', 'determine', 'find', 'discover'],
   ['block', 'prevent', 'stop', 'reject'],
   ['standardize', 'standardise', 'unify'],
   ['automate', 'automation', 'automatic', 'automatically'],
@@ -64,6 +64,9 @@ const synonyms = new Map([
   ['classification', 'classifier'],
   ['cluster', 'concentrate'],
   ['observe', 'notice'],
+  ['experiment', 'experimental'],
+  ['analyze', 'analyse', 'analysis'],
+  ['workflow', 'pipeline'],
   ['runtime', 'duration'],
   ['disappear', 'vanish'],
   ['saturate', 'exhaust'],
@@ -292,33 +295,58 @@ export function groundingWarning(answer: string, sources: readonly string[], one
   return unsupportedClaims(answer, sources, oneExperience, singleIncident)[0]?.reason;
 }
 
-const interestFrame = /^(?:I(?: am|'m) (?:particularly )?(?:interested in|drawn to|excited (?:about|to))|I(?: would|'d) (?:welcome the opportunity to|like to|be (?:interested in|excited to))|I look forward to|What interests me (?:about [^.!?,]{1,90} )?is)\s+/i;
+const interestFrame = /^(?:I(?: am|'m) (?:(?:particularly|especially|deeply|most) )?(?:interested in|drawn to|excited (?:about|to))|I(?: would|'d) (?:welcome the opportunity to|like to|be (?:interested in|excited to))|I look forward to|What (?:(?:interests me about|draws me to) ([^.!?,]{1,90})|interests me) is)\s+/i;
 const prospectiveFrame = /^(?:I(?: would|'d) (?:start by |first |then |also )?|My approach would be to )/i;
 
 export function splitProspectiveClaims(answer: string, strategy: 'motivation' | 'approach', jobSources: readonly string[]) {
   const historical: string[] = [];
   const rejected: string[] = [];
+  const bridges: string[] = [];
   let prospective = false;
+  let linked = false;
   const postingTerms = words(jobSources.join(' '));
+  const matchesTopic = (text: string) => {
+    const terms = words(text);
+    return /^(?:this|the) (?:role|job|position)[.!]?$/i.test(text) || terms.size > 0 && hasAll(terms, postingTerms);
+  };
+  const factual = /\b(?:because|since|having|whose|which|where|previously|already|I have|I've|I had|I (?:led|built|used|developed|achieved|trained|worked|designed|implemented)|my (?:experience|background|work|expertise|track record)|(?:prior|extensive|professional) experience|years of (?:[\w/-]+ ){0,5}experience|(?:is|are|was|were|has|have) (?:known|recognized|certified|leading|won|been))\b|https?:\/\//i;
   for (const sentence of sentences(answer)) {
     const workplace = /^At ([^,.!?]{2,90}),\s+/i.exec(sentence);
     const postedWorkplace = strategy === 'motivation' && workplace && jobSources.some((source) =>
       ` ${canonicalText(source).replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${canonicalText(workplace[1]!).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
-    const body = postedWorkplace && workplace ? sentence.slice(workplace[0].length) : sentence;
-    const frame = strategy === 'motivation' && interestFrame.test(body) ? interestFrame : prospectiveFrame;
-    if (!frame.test(body)) {
+    const body = (postedWorkplace && workplace ? sentence.slice(workplace[0].length) : sentence).replace(/’/g, "'");
+    const interest = strategy === 'motivation' ? interestFrame.exec(body) : null;
+    const frame = interest ?? prospectiveFrame.exec(body);
+    if (!frame) {
       historical.push(sentence);
       continue;
     }
-    const subject = body.replace(frame, '');
-    // Keep the hypothetical or expression of interest confined to this sentence's main clause.
-    const factual = /\b(?:because|since|having|whose|which|where|previously|already|I have|I've|I had|I (?:led|built|used|developed|achieved|trained|worked|designed|implemented)|my (?:experience|background|work|expertise|track record)|(?:prior|extensive|professional) experience|years of (?:[\w/-]+ ){0,5}experience|(?:is|are|was|were|has|have) (?:known|recognized|certified|leading|won|been))\b/i;
-    const topic = words(subject.replace(/^(?:the (?:opportunity|chance) to|this (?:role|position)|(?:working|contributing) (?:on|to)|(?:help(?:ing)?|support(?:ing)?|contribut(?:e|ing)) (?:to )?)\s*/i, ''));
-    const matchesPosting = /^(?:this|the) (?:role|position)[.!]?$/i.test(subject) || topic.size > 0 &&
-      hasAll(topic, postingTerms);
-    if (factual.test(subject) || /^https?:|\bhttps?:\/\//i.test(subject) ||
-      strategy === 'motivation' && (!matchesPosting || measures(subject).length > 0)) rejected.push(sentence);
-    else prospective = true;
+    const subject = body.slice(frame[0].length);
+    const bridge = strategy === 'motivation' && /^(?:like to )?(?:bring|apply|use|draw on) (?:this|that|the same|these|those) (?:experience|approach|skills|background)(?: (?:to|in) (.+)| (here[.!]?))$/i.exec(subject);
+    if (bridge) {
+      if ((bridge[2] || matchesTopic(bridge[1] ?? '')) && !factual.test(subject) && !measures(subject).length) bridges.push(sentence);
+      else rejected.push(sentence);
+      continue;
+    }
+    const namedInterest = interest?.[1];
+    const pastLink = strategy === 'motivation' ?
+      /^(.+?) because (I(?:'ve | (?:have|worked|built|developed|designed|used|implemented|maintained|ran|evaluated|led) ).+)$/i.exec(subject) : null;
+    // Ground a past-work clause separately even when it shares a sentence with a reason for applying.
+    const reason = (pastLink?.[1] ?? subject).replace(/\bbecause of the (?:opportunity|chance) to\b/i, ' ');
+    const topic = reason.replace(/^(?:(?:the (?:opportunity|chance) to|this (?:role|position)|(?:working|contributing) (?:on|to)|(?:help(?:ing)?|support(?:ing)?|contribut(?:e|ing)) (?:to )?)\s*)+/i, '').trim();
+    const employerOpportunity = /^the (?:opportunity|chance) at ([^.!?,]{1,90}?) to\s+(.+)$/i.exec(reason);
+    const matchesPosting = (!namedInterest || matchesTopic(namedInterest)) && (employerOpportunity ?
+      matchesTopic(employerOpportunity[1]!) && matchesTopic(employerOpportunity[2]!) : matchesTopic(reason) || matchesTopic(topic));
+    if (factual.test(reason) || /^https?:/i.test(reason) ||
+      strategy === 'motivation' && (!matchesPosting || measures(reason).length > 0)) rejected.push(sentence);
+    else {
+      prospective = true;
+      if (pastLink) {
+        historical.push(pastLink[2]!);
+        linked = true;
+      }
+    }
   }
-  return { historical: historical.join(' '), rejected, prospective };
+  if (bridges.length && (!prospective || !historical.length)) rejected.push(...bridges);
+  return { historical: historical.join(' '), rejected, prospective, linked: linked || bridges.length > 0 && !rejected.length };
 }

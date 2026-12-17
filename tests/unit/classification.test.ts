@@ -916,6 +916,22 @@ describe('answer resolution and plan safety', () => {
     expect(formatAnswer('Example', field('First name','text', null, { constraints: { pattern: '(a+)+$' } }), 'FIRST_NAME', profile).review).toMatch(/custom text pattern/);
   });
 
+  it('autofills a native email field with a standard domain-label pattern and rejects invalid labels', () => {
+    const profile = applicant();
+    profile.personal.email = 'applicant+work@example.invalid';
+    const pattern = "[a-zA-Z0-9.#$%&'*+\\/=?^_`{|}~][a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]*@" +
+      '[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*';
+    const email = field('Email', 'email', null, { constraints: { pattern } });
+    expect(entry(build([email], { profile }))).toMatchObject({
+      status: 'READY', selected: true, operation: 'SET_TEXT', formatted: profile.personal.email,
+    });
+    expect(formatAnswer('applicant@-example.invalid', email, 'EMAIL', profile)).toMatchObject({
+      value: null, warning: 'The answer does not match the page’s text pattern.',
+    });
+    expect(formatAnswer(profile.personal.email, { ...email, constraints: { pattern: '(.*)*@example\\.invalid' } }, 'EMAIL', profile))
+      .toMatchObject({ review: 'Review the page’s custom text pattern.' });
+  });
+
   it('matches choices conservatively and never falls back to a disabled or arbitrary option', () => {
     expect(matchOptions(options('Choose an option', 'USA'), 'United States', 'COUNTRY', '', false).ids).toEqual(['option-1']);
     expect(matchOptions(options('NY','CA'), 'California', 'STATE', 'United States', false).ids).toEqual(['option-1']);

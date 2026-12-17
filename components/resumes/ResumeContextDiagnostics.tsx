@@ -126,6 +126,7 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
     'Field detected': 'Yes',
     'Question extracted': originalQuestion,
     'Question category': category,
+    'AI eligibility': 'Eligible for this run',
     'Required answer components': requiredAnswerComponents(answerablePrompt ?? originalQuestion).join(' ') || originalQuestion,
     'Employer question cut off': yesNo(Boolean(answerablePrompt)),
     'Request sent to Ollama': yesNo(attempt?.sent === true),
@@ -139,6 +140,11 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
     'Ollama context window': request?.contextTokens ?? '—',
     'Ollama prompt tokens': request?.promptTokens ?? '—',
     'Ollama response status': request?.responseStatus ?? 'No response',
+    'Parsing status': answer || issue?.code === 'invalid-answer' ? 'Parsed' :
+      issue?.code === 'invalid-response' ? 'Invalid or incomplete response' : 'No parsed answer recorded',
+    'Validation status': answer?.status === 'ready' ? 'Validated' : answer?.status === 'partial_evidence' ? 'Incomplete' :
+      answer?.status === 'needs_information' ? 'Missing evidence' : issue?.code === 'invalid-answer' ? 'Rejected' : 'Pending or skipped',
+    'Repair attempts': Math.max(0, (generation.dispatchCounts?.[id] ?? attempt?.attempts ?? 0) - 1),
     'Ollama queue wait': generation.queueWaitMs?.[id] === undefined ? '—' : `${generation.queueWaitMs[id]} ms`,
     'Answer resolution': resolution ? statusLabels[resolution] : issue?.code === 'stale-scope' ? 'Skipped' :
       generation.status === 'cancelled' ? 'Cancelled' : 'Pending',
@@ -148,6 +154,7 @@ function QuestionDiagnostics({ question: { id, originalQuestion, fieldId, helper
       issue.code === 'invalid-response' ? 'Invalid model response' : issue.code === 'execution-failed' ? 'Textarea execution' :
         issue.code === 'invalid-answer' ? 'Answer validation' : issue.code === 'stale-scope' ? 'Application changed' : 'Ollama generation' }),
     ...(issue && { 'Generation note': issue.message }),
+    ...(answer && answer.status !== 'ready' && { 'Missing information': answer.missingInformation.join(' ') }),
     'Autofill attempted': yesNo(Boolean(execution || issue?.code === 'execution-failed')),
     'DOM value verified': yesNo(execution?.verification === 'verified' && !restored),
     'Field execution result': restored ? 'Undone' : execution ? [execution.status, execution.verification].filter(Boolean).join(' · ') :

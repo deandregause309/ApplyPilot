@@ -6,6 +6,7 @@ import { buildResumeContext, employmentPassages, readableResumeSections, type Re
 import { indexResumeEvidence, selectResumeEvidence, type ResumePassage } from '../documents/ResumeEvidence';
 import type { DocumentSection } from '../documents/Text';
 import { professionalUrlWarning } from '../classification/ProfessionalUrl';
+import { asksForImplementationOutcome, isDocumentedExperience, researchFindingQuestion } from './BackgroundDraftPolicy';
 
 function professionalTextFilter({ personal }: ApplicantProfile) {
   const privateValues = [personal.email, personal.phone, personal.addressLine1, personal.addressLine2, personal.postalCode,
@@ -75,9 +76,11 @@ export function buildApplicantContext(profile: ApplicantProfile,
   if (!grounding || characters <= documents.limit && size(JSON.stringify(documentEvidence(sections))) <= budget) return { ...base,
     documentContext: { tailored: true as const, sections, warning: exclusion }, resumeEvidence: undefined };
   const index = indexResumeEvidence(sections);
+  const priority = (question: string) => (passage: ResumePassage) =>
+    (researchFindingQuestion(question) || asksForImplementationOutcome(question)) && isDocumentedExperience(question, passage.text) ? 12 : 0;
   const resumeEvidence: Record<string, ResumePassage[]> = Object.fromEntries(grounding.questions.map(({ id, text }) => {
     let remaining = budget;
-    const passages = selectResumeEvidence(index, text, grounding.job, documents.limit, true).filter(({ id, section, text }) => {
+    const passages = selectResumeEvidence(index, text, grounding.job, documents.limit, true, priority(text)).filter(({ id, section, text }) => {
       const length = size(JSON.stringify({ id, section, text })) + 1;
       if (length > remaining) return false;
       remaining -= length;
@@ -86,7 +89,7 @@ export function buildApplicantContext(profile: ApplicantProfile,
     return [id, passages];
   }));
   const initialResumeEvidence = Object.fromEntries(grounding.questions.map(({ id, text }) => {
-    const selected = new Set(selectResumeEvidence(index, text, grounding.job, documents.limit).map(({ id }) => id));
+    const selected = new Set(selectResumeEvidence(index, text, grounding.job, documents.limit, false, priority(text)).map(({ id }) => id));
     const available = resumeEvidence[id] ?? [];
     const initial = available.filter(({ id }) => selected.has(id));
     return [id, initial.length ? initial.map(({ id }) => id) : available.slice(0, 7).map(({ id }) => id)];

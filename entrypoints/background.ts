@@ -72,9 +72,13 @@ export default defineBackground({
       void removeApplicationResumes(tabId).catch(() => {});
     });
     browser.tabs.onUpdated.addListener((tabId, change, tab) => {
-      if (!tab.discarded && (change.url || change.status === 'loading' && tab.pendingUrl && tab.pendingUrl !== tab.url)) {
-        stopGenerationForTab(tabId);
-        stopApplicationJobForTab(tabId);
+      const destination = change.url ?? (change.status === 'loading' ? tab.pendingUrl : undefined);
+      if (!tab.discarded && destination) {
+        // Ignore anchors and tracking-only changes. Page closure still invalidates a real reload.
+        const pageUrl = normalizeApplicationUrl(destination);
+        const observedAt = Date.now();
+        stopGenerationForTab(tabId, undefined, observedAt, pageUrl);
+        stopApplicationJobForTab(tabId, undefined, observedAt, pageUrl);
       }
       if (!tab.discarded && change.status === 'complete') {
         const observedAt = Date.now();

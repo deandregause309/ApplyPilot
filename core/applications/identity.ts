@@ -14,20 +14,25 @@ export function safeApplicationUrl(value: unknown): URL | undefined {
   } catch { return; }
 }
 
-export function normalizeApplicationUrl(value: unknown) {
+function normalizeUrl(value: unknown, removePrivate: boolean) {
   const url = safeApplicationUrl(value);
   if (!url) return;
   const greenhouseEmbed = Boolean(greenhouseUrl(url.href)) && /^\/embed\/job_app\/?$/.test(url.pathname) &&
     /^\d{1,24}$/.test(url.searchParams.get('token') ?? '');
   for (const key of Array.from(url.searchParams.keys())) {
-    if (ignored.test(key) || privateParameter.test(key) || /^token$/i.test(key) && !greenhouseEmbed) url.searchParams.delete(key);
+    if (ignored.test(key) || removePrivate && (privateParameter.test(key) || /^token$/i.test(key) && !greenhouseEmbed)) url.searchParams.delete(key);
   }
   // Keep routing fragments and fragments that identify a job. Drop ordinary document anchors.
   if (!/^#(?:!?\/|(?:gh_jid|job(?:[-_]?id)?)=)/i.test(url.hash)) url.hash = '';
-  else if (/(?:token|password|session|email|auth|signature)=/i.test(url.hash)) url.hash = '';
+  else if (removePrivate && /(?:token|password|session|email|auth|signature)=/i.test(url.hash)) url.hash = '';
   url.searchParams.sort();
   return url.href;
 }
+
+export const normalizeApplicationUrl = (value: unknown) => normalizeUrl(value, true);
+
+// Keep routing credentials in the content script's local comparison so an account change invalidates an execution.
+export const applicationDocumentUrl = (value: string) => normalizeUrl(value, false) ?? value;
 
 export function identifyJob(value: unknown): JobIdentity | undefined {
   const canonicalUrl = normalizeApplicationUrl(value);

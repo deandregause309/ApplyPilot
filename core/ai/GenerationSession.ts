@@ -1,5 +1,7 @@
 import type { GeneratedAnswer, GenerationError, GenerationRequest, ImportedGeneration } from './AnswerGeneration';
 import type { ExecutionSession } from '../../models/execution';
+import type { ScannedField } from '../../models/field';
+import { questionRevision } from '../classification/ApplicationQuestions';
 import type { OllamaDraftAttempt, OllamaRequestEvidence, OllamaStage, QuestionAttempt } from './Ollama';
 
 export interface GenerationSession {
@@ -64,6 +66,55 @@ export function startGeneration(request: GenerationRequest): GenerationSession {
 
 export function isGeneratedExecution(execution: ExecutionSession | undefined) {
   return Boolean(execution && execution.owner === execution.scope.sessionId);
+}
+
+export function retainedGenerationProgress(previous: GenerationSession | null | undefined,
+  request: GenerationRequest, fields: readonly ScannedField[]): Pick<GenerationSession, 'filledValueRevisions' | 'priorUnresolved'> {
+  if (!previous || previous.request.pipelineRevision !== request.pipelineRevision) return {};
+  const { scope } = request;
+  const prior = previous.request.scope;
+  if (prior.tabId !== scope.tabId || prior.applicationId !== scope.applicationId || prior.profileId !== scope.profileId ||
+    prior.profileRevision !== scope.profileRevision || prior.documentRevision !== scope.documentRevision || prior.jobRevision !== scope.jobRevision) return {};
+
+  const live = new Map(fields.map((field) => [field.id, field]));
+  const requested = new Set(request.questions.map(({ id }) => id));
+  const revisions = new Map([
+    ...Object.entries(previous.priorUnresolved?.revisions ?? {}),
+    ...Object.entries(previous.lateQuestionRevisions ?? {}),
+    ...previous.request.questions.map(({ id, revision }): [string, string] => [id, revision]),
+  ]);
+  const unchanged = ([id, revision]: [string, string]) => {
+    const field = live.get(id);
+    return !requested.has(id) && field !== undefined && questionRevision(field) === revision;
+  };
+  const retainedQuestions = new Map([...revisions].filter(unchanged));
+  const answers = new Map([...previous.priorUnresolved?.answers ?? [], ...previous.answers].map((answer) => [answer.questionId, answer]));
+  const filled = new Map(Object.entries(previous.filledValueRevisions ?? {}));
+  // Older retries saved the verified operation but did not carry its value revision forward.
+  for (const execution of [previous.priorExecution, previous.execution]) {
+    if (!execution || !isGeneratedExecution(execution)) continue;
+    const restored = new Set(execution.restorations.filter(({ status }) => status === 'RESTORED').map(({ id }) => id));
+    for (const { id, fieldId, status, verification, valueRevision } of execution.results) {
+      if (restored.has(id)) {
+        if (filled.get(fieldId) === valueRevision) filled.delete(fieldId);
+      } else if (valueRevision && verification === 'verified' && (status === 'FILLED' || status === 'ALREADY_CORRECT')) {
+        filled.set(fieldId, valueRevision);
+      }
+    }
+  }
+  return {
+    filledValueRevisions: Object.fromEntries([...filled].filter(([id, revision]) => {
+      const field = live.get(id);
+      return !requested.has(id) && (!revisions.has(id) || retainedQuestions.has(id)) &&
+        field?.hasValue === true && field.valueRevision === revision;
+    })),
+    priorUnresolved: {
+      answers: [...answers.values()].flatMap((answer) => answer.status !== 'ready' && retainedQuestions.has(answer.questionId) ? [answer] : []),
+      issues: [...previous.priorUnresolved?.issues ?? [], ...previous.issues].filter(({ questionId }) =>
+        questionId !== undefined && retainedQuestions.has(questionId)),
+      revisions: Object.fromEntries(retainedQuestions),
+    },
+  };
 }
 
 export type GenerationQuestionStatus = 'READY' | 'PARTIAL_EVIDENCE' | 'NEEDS_INFORMATION' | 'SKIPPED' |

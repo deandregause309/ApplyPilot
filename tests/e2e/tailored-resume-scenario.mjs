@@ -17,6 +17,27 @@ const facts = ['I built a reporting dashboard using React.', 'I built an invento
 const rapidFacts = ['budget', 'repair', 'routing', 'payment', 'safety', 'assessment', 'archive', 'inspection', 'policy', 'quality',
   'forecasting', 'billing', 'shipment', 'licensing'].map((topic) => `I developed a ${topic} dashboard using TypeScript.`);
 const existing = 'Applicant wrote this on the website.';
+const leverResumePath = '/fixture/ffffffff-0000-4000-8000-000000000021/apply';
+const leverQuestions = [
+  'What is the most exciting or unexpected discovery you made using computational methods?',
+  'Describe a time when you developed or optimized a machine learning protocol for large scale data that led to a meaningful improvement in results or workflow.',
+  'What interests you about Fixture Images or this position?',
+];
+const leverResumeFact = 'Optimized ML by batching microscopy data, reducing runtime from 12 hours to 4 hours.';
+const leverJobDescription = 'Build ML and microscopy data pipelines and automate proofreading for image research.';
+const leverDiscoveryGap = 'Describe the documented finding and the analysis or experiment that produced it.';
+const leverDiscoveryFact = 'I compared classifier errors by image depth and found that errors clustered in low-contrast slices.';
+const leverResumeFixture = `<!doctype html><meta charset="utf-8"><title>Fixture Vision Scientist</title>
+  <script type="application/ld+json">${JSON.stringify({ '@type': 'JobPosting', title: 'Fixture Vision Scientist',
+    hiringOrganization: { name: 'Fixture Images' }, description: leverJobDescription })}</script>
+  <main><div class="posting-headline"><h2>Fixture Vision Scientist</h2></div>
+    <form id="application-form">
+      <label>Full name <input name="name" autocomplete="name" required></label>
+      <label>Email <input name="email" type="email" required></label>
+      ${leverQuestions.map((question, index) =>
+        `<label>${question}<textarea id="lever-q${index}" name="cards[0][${index}]"></textarea></label>`).join('')}
+      <button type="submit">Submit application</button>
+    </form></main>`;
 export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrentJobs, ...rapidJobs].flatMap((path, index) => {
   const title = ['Reporting Engineer', 'Inventory Engineer'][index] ?? 'Fixture Engineer ' + index;
   const overview = `<!doctype html><script type="application/ld+json">${JSON.stringify({
@@ -29,8 +50,10 @@ export const tailoredResumeFixtures = Object.fromEntries([...jobs, ...concurrent
     <label>Additional information<textarea id="manual">${existing}</textarea></label><button>Submit application</button>
     </form>`]];
 }));
+tailoredResumeFixtures[leverResumePath] = leverResumeFixture;
 
-export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate, rapidQueue = false }) {
+export async function exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate,
+  rapidQueue = false, leverResumeRecovery = false }) {
   const chats = [];
   const errors = [];
   let hold = false;
@@ -51,6 +74,29 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
       const request = JSON.parse(body);
       assert.equal(request.model, ollamaModel);
       const input = JSON.parse(request.messages[1].content);
+      if (leverResumeRecovery) {
+        const source = input.applicantSources.find(({ id, text }) => /^R\d+$/.test(id) && text.includes(leverResumeFact));
+        assert.ok(source, 'Lever did not receive the full synthetic PDF bullet: ' + JSON.stringify(input.applicantSources));
+        assert.equal(input.job.description, leverJobDescription);
+        const [{ question }] = input.questions;
+        const index = leverQuestions.indexOf(question);
+        assert.ok(index >= 0, 'Only the three optional Lever questions request a draft.');
+        chats.push({ question });
+        if (index === 0) {
+          const supplied = input.applicantSources.find(({ text }) => text.includes(leverDiscoveryFact));
+          if (supplied) {
+            const answer = { status: 'ready', answer: leverDiscoveryFact, evidence: [supplied.id], missingInformation: [] };
+            sendHeld = () => outgoing.end(JSON.stringify({ done: true, message: { content: JSON.stringify(answer) } }));
+            return;
+          }
+        }
+        const answer = index === 0 ? { status: 'needs_information', answer: '', evidence: [], missingInformation: [leverDiscoveryGap] } :
+          { status: 'ready', evidence: [source.id], answer: index === 1 ?
+            'I trained a large-scale TensorFlow model that improved results by 95%.' :
+            'I am interested in building microscopy data pipelines. I led a TensorFlow team for 15 years.' };
+        outgoing.end(JSON.stringify({ done: true, message: { content: JSON.stringify(answer) } }));
+        return;
+      }
       const matches = [...facts, ...rapidFacts].filter((fact) => input.applicantSources.some(({ id, text }) => /^R\d+$/.test(id) && text.includes(fact)));
       assert.equal(matches.length, 1, 'Exactly one job resume must supply evidence.');
       assert.match(JSON.stringify(input), /internal reporting tools using React/i);
@@ -128,6 +174,102 @@ export async function exerciseTailoredResume({ id, root, panel, host, other, sen
     };
     const getRun = () => ui(`(async () => Object.values(await ${readQueueStorage})
       .find(value => value?.request?.scope?.profileId === ${JSON.stringify(profile)}))()`);
+    if (leverResumeRecovery) {
+      const url = 'https://jobs.lever.co' + leverResumePath;
+      await send('Page.bringToFront', {}, host);
+      const navigation = await send('Page.navigate', { url }, host);
+      assert.equal(navigation.errorText, undefined);
+      await eventually('Lever fixture loaded', () => page(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`));
+      await click('Scan Page');
+      await text('Fixture Vision Scientist');
+      await upload('microscopy.pdf', samplePdf('Example Imaging | Machine Learning Scientist\n- ' + leverResumeFact));
+      await ready('microscopy.pdf');
+      await click('Autofill application');
+
+      const run = await eventually('Lever resume recovery finished', async () => {
+        const current = await getRun();
+        return current && ['completed', 'review-required', 'needs-information', 'failed'].includes(current.status) && current;
+      }, 350);
+      assert.deepEqual(errors, []);
+      assert.equal(run.request.resume?.source, 'TAILORED');
+      assert.deepEqual(run.request.questions.map(({ originalQuestion, required }) => [originalQuestion, required]),
+        leverQuestions.map((question) => [question, false]));
+      assert.deepEqual([...new Set(chats.map(({ question }) => question))].sort(), [...leverQuestions].sort());
+      const [discovery, optimization, motivation] = run.request.questions.map(({ id }) => run.answers.find(({ questionId }) => questionId === id));
+      assert.equal(discovery?.status, 'needs_information');
+      assert.ok(discovery.missingInformation.includes(leverDiscoveryGap));
+      assert.equal(optimization?.status, 'ready', JSON.stringify(run.issues));
+      assert.equal(motivation?.status, 'ready', JSON.stringify(run.issues));
+      const values = () => page(`['#lever-q0','#lever-q1','#lever-q2'].map(id => document.querySelector(id).value)`);
+      assert.deepEqual(await values(), ['', optimization.answer, motivation.answer]);
+      assert.match(optimization.answer, /from 12 hours to 4 hours/i);
+      assert.match(motivation.answer, /interested in|opportunity|drawn to|excited (?:to|about)/i);
+      assert.match(motivation.answer, /microscopy data/i);
+      assert.match(motivation.answer, /batching microscopy data/i);
+      assert.doesNotMatch(optimization.answer + motivation.answer, /TensorFlow|95%|15 years/i);
+      const filled = run.execution.results.filter(({ status, verification }) => status === 'FILLED' && verification === 'verified');
+      assert.deepEqual(filled.map(({ fieldId }) => fieldId).sort(), run.request.questions.slice(1).map(({ fieldId }) => fieldId).sort());
+
+      await click('Autofill application');
+      const retry = await eventually('retry checks only the unanswered discovery', async () => {
+        const current = await getRun();
+        return current?.request.requestId !== run.request.requestId && current?.status === 'needs-information' && current;
+      }, 350);
+      assert.deepEqual(retry.request.questions.map(({ originalQuestion }) => originalQuestion), [leverQuestions[0]]);
+      assert.deepEqual(retry.filledValueRevisions, run.filledValueRevisions);
+      assert.deepEqual(await values(), ['', optimization.answer, motivation.answer]);
+      await eventually('page summary keeps the two verified AI answers across retries', () => ui(`(() => {
+        const count = [...document.querySelectorAll('[aria-label="Autofill summary"] dt')]
+          .find(({textContent}) => textContent === 'Complete AI answers');
+        return count?.nextElementSibling?.textContent === '2';
+      })()`));
+      const queueRow = await ui(`(async () => (await chrome.runtime.sendMessage({
+        type: 'applypilot/application-queue', action: 'list',
+      })).find(({ jobId }) => jobId === ${JSON.stringify(retry.request.requestId)}))()`);
+      assert.equal(queueRow.completed, 0);
+      assert.equal(queueRow.total, 1);
+
+      await eventually('discovery needs verified facts', () => ui(`(() => {
+        const attention = document.querySelector('details[aria-label="Questions needing attention"]');
+        const row = [...attention?.querySelectorAll('li') ?? []].find(item => item.textContent.includes(${JSON.stringify(leverDiscoveryGap)}));
+        const editor = row?.querySelector('details');
+        const field = editor?.querySelector('textarea');
+        if (!field || field.matches(':disabled')) return false;
+        attention.open = editor.open = true;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(leverDiscoveryFact)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`));
+      await click('Generate Answer');
+      const release = await eventually('targeted discovery sent with verified facts', () => sendHeld);
+      await page(`(() => {
+        history.replaceState(null, '', location.pathname + '?utm_source=fixture#lever-q0');
+        return location.hash === '#lever-q0';
+      })()`);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      release();
+      const targeted = await eventually('targeted discovery finished', async () => {
+        const current = await getRun();
+        return current?.request.requestId !== retry.request.requestId &&
+          ['completed', 'review-required', 'needs-information', 'failed', 'cancelled'].includes(current?.status) && current;
+      }, 350);
+      assert.deepEqual(targeted.issues, []);
+      assert.deepEqual(targeted.request.questions.map(({ originalQuestion }) => originalQuestion), [leverQuestions[0]]);
+      assert.ok(targeted.execution?.results.some(({ status, verification }) => status === 'FILLED' && verification === 'verified'));
+      assert.deepEqual(await values(), [leverDiscoveryFact, optimization.answer, motivation.answer]);
+      await click('Undo Autofill');
+      await eventually('Undo cleared the supported Lever answers', async () => (await values()).every((value) => value === '')).catch(async (error) => {
+        const current = await getRun();
+        const report = [current?.execution, current?.priorExecution].map((execution) => execution && ({
+          status: execution.status, issue: execution.issue, results: execution.results.map(({ undo }) => undo),
+          restorations: execution.restorations.map(({ status }) => status),
+        }));
+        const alerts = await ui("Array.from(document.querySelectorAll('[role=alert]'), (node) => node.textContent)");
+        throw new Error(error.message + ' ' + JSON.stringify({ hasValue: (await values()).map(Boolean), report, alerts }));
+      });
+      console.log('Chrome verified page and run counts across Lever retries, targeted generation across an anchor change, and Undo.');
+      return;
+    }
     if (rapidQueue === 'recovery') {
       const workerTarget = async () => (await send('Target.getTargets')).targetInfos.find(({ type, url }) =>
         type === 'service_worker' && url === 'chrome-extension://' + id + '/background.js');

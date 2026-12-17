@@ -1,4 +1,6 @@
 import { includesPhrase, normalizeText } from '../classification/TextNormalizer';
+import { roleMotivationQuestion } from '../classification/FreeText';
+import type { JobContext } from '../ats/JobContext';
 import { technology } from '../classification/SavedAnswerContext';
 import { resumeRelevance } from '../documents/ResumeContext';
 import { evidenceRelevance, questionEvidenceParts } from '../documents/ResumeEvidence';
@@ -10,12 +12,14 @@ export function generalKnowledgeQuestion(question: { originalQuestion: string; c
     !/\b(?:you|your|applicant|candidate|employer|experience|qualification|eligibility)\b/.test(text);
 }
 
-export function prospectiveQuestion(question: { originalQuestion: string; category: string; answerablePrompt?: string }) {
-  const text = normalizeText(question.answerablePrompt ?? question.originalQuestion);
+export function prospectiveQuestion(question: { originalQuestion: string; category: string; answerablePrompt?: string },
+  job?: Pick<JobContext, 'title' | 'company'>) {
+  const wording = question.answerablePrompt ?? question.originalQuestion;
+  const text = normalizeText(wording);
   if (/^(?:how would you (?!describe\b|rate\b|characterize\b|summari[sz]e\b|quantify\b)|what would you (?:do|try)\b|suppose\b|imagine (?:that |you\b))/.test(text) &&
     !/\b(?:years?|certif\w*|salary|compensation|visa|sponsor\w*|relocat\w*|your (?:past|previous|current))\b/.test(text)) return 'approach';
-  if (question.category === 'Motivation and interest' &&
-    /^(?:what (?:interests|excites|draws|attracts) you|why (?:this|our|are you interested|do you want to (?:join|work|apply)|did you apply)|what (?:about|makes))\b/.test(text)) return 'motivation';
+  if (roleMotivationQuestion(wording) || text.startsWith('why ') &&
+    [job?.company, job?.title].some((name) => normalizeText(name) === text.slice(4))) return 'motivation';
 }
 
 export function researchFindingQuestion(question: string) {
@@ -29,8 +33,10 @@ export function asksForImplementationOutcome(question: string) {
     /\b(?:describe|example|tell us|walk us through)\b/i.test(question);
 }
 
-const finding = /\b(?:found that|discovered that|observed that|revealed that|showed that|identified (?:an? |the )?(?:pattern|association|correlation|relationship|finding|signal))\b/i;
-const outcome = /\b(?:reduc(?:ed|tion)|improv(?:ed|ement)|increas(?:ed|e)|decreased|fell|dropped|saved|cut|shortened|enabled|accelerated|from \d+.{1,30}to \d+)\b/i;
+const statedFinding = /\b(?:(?:found|discovered|identified|observed|revealed|showed|noticed|detected) that|(?:findings?|results?|discovery) (?:was|were) that)\b/i;
+const observedPattern = /\b(?:identified|observed|detected|found|revealed|discovered|noticed) (?:an? |the )?(?:(?:systematic|statistically significant|significant|unexpected|consistent|strong|previously unknown) ){0,2}(?:pattern|association|correlation|relationship|finding|signal|(?:difference|concentration|trend|cluster) (?:in|of|between|among|across))\b/i;
+const hasResearchFinding = (text: string) => statedFinding.test(text) || observedPattern.test(text);
+const outcome = /\b(?:reduc(?:ed|tion|ing)|improv(?:ed|ement|ing)|increas(?:ed|e|ing)|decreas(?:ed|ing)|fell|dropped|sav(?:ed|ing)|cut(?:ting)?|shorten(?:ed|ing)|enabled|accelerated|from \d+.{1,30}to \d+)\b/i;
 const implementation = /\b(?:using|by|via|with|trained|evaluated|benchmarked|partitioned|parallelized|vectorized|batched|profiled|fine[- ]tuned)\b/i;
 
 export function usesApplicantVoice(answer: string) {
@@ -214,7 +220,8 @@ export function incidentAccounts(sources: readonly string[]) {
 
 export function isDocumentedExperience(question: string, source: string) {
   if (asksForIncidentReview(question) || asksForSelfService(question) || asksForGuardrails(question) ||
-    (researchFindingQuestion(question) || systemQuestionComponents(question).length > 0) && missingExperienceDetails(question, source, [source]).length === 0) {
+    (researchFindingQuestion(question) || asksForImplementationOutcome(question) || systemQuestionComponents(question).length > 0) &&
+      missingExperienceDetails(question, source, [source]).length === 0) {
     return hasRelevantExperience(question, source);
   }
   if (/\b\d{1,2}[+]?\s+years?\b/i.test(question) && /\bexperience\b/i.test(question) &&
@@ -259,9 +266,9 @@ export function hasRelevantExperience(question: string, answer: string) {
     return /\b(?:automat\w*|self[- ]service|reusable modules?|provision\w*|infrastructure as code|deployment pipelines?)\b/i.test(answer) &&
       hasSpecificDetail(question, answer);
   }
-  if (researchFindingQuestion(question)) return finding.test(answer);
-  const machineLearning = /\b(?:machine learning|ml|model training|trained|fine[- ]tun\w*|inference|classification model|predictive analytics|behavioral segmentation)\b/i;
-  if (asksForImplementationOutcome(question) && /\b(?:machine learning|ml)\b/i.test(question)) {
+  if (researchFindingQuestion(question)) return hasResearchFinding(answer);
+  const machineLearning = /\b(?:machine[- ]learning|ml|model[- ](?:training|evaluation|validation|scoring|serving)|trained|fine[- ]tun\w*|inference|classification models?|predictive analytics|behavioral segmentation)\b/i;
+  if (asksForImplementationOutcome(question) && /\b(?:machine[- ]learning|ml)\b/i.test(question)) {
     return machineLearning.test(answer) &&
       /\b(?:optimiz\w*|develop\w*|implement\w*|replac\w*|design\w*|built|train\w*|normaliz\w*|partition\w*|paralleliz\w*|batch\w*|vectoriz\w*|refactor\w*|index\w*|tun\w*)\b/i.test(answer) &&
       hasSpecificDetail(question, answer);
@@ -287,8 +294,8 @@ export function missingExperienceDetails(question: string, answer: string, sourc
     return [...gaps];
   }
   if (asksForSelfService(question)) return selfServiceDetails(question, answer, sources.map((source) => implementationEvidence(source).join(' ')));
-  if (researchFindingQuestion(question) && (!finding.test(answer) ||
-    !/\b(?:experiments?|analy[sz]\w*|evaluat\w*|test\w*|compar\w*|measur\w*|computational)\b/i.test(answer))) {
+  if (researchFindingQuestion(question) && (!hasResearchFinding(answer) ||
+    !/\b(?:experiment\w*|analys[ei]s|analy[sz]\w*|evaluat\w*|test\w*|compar\w*|measur\w*|simulation\w*|computational)\b/i.test(answer))) {
     return ['Describe the documented finding and the analysis or experiment that produced it.'];
   }
   if (asksForImplementationOutcome(question)) {

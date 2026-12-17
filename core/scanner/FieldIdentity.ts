@@ -1,4 +1,5 @@
 import type { ScannedField } from '../../models/field';
+import { applicationDocumentUrl } from '../applications/identity';
 import { attr, rootOf } from './DOM';
 import { containerLabel, createLabelExtractor } from './LabelExtractor';
 import { formFor, sectionFor, type SectionContext } from './SectionDetector';
@@ -15,7 +16,8 @@ export function fieldIdentity(element: Element, labels: Pick<ScannedField, 'labe
 }
 
 export function sameFieldIdentity(original: ReturnType<typeof fieldIdentity>, current: ReturnType<typeof fieldIdentity>) {
-  return (Object.keys(original) as (keyof typeof original)[]).every((key) => original[key] === current[key]);
+  return (Object.keys(original) as (keyof typeof original)[]).every((key) => original[key] === current[key] || key === 'documentUrl' &&
+    applicationDocumentUrl(original.documentUrl) === applicationDocumentUrl(current.documentUrl));
 }
 
 export function captureFieldIdentity(element: Element, group: Element | null) {

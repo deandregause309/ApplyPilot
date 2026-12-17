@@ -54,7 +54,8 @@ const discernResume = argv.find((arg) => arg.startsWith('--discern-resume='))?.s
 const liveAlchemi = argv.includes('--alchemi');
 const attachedResumes = argv.includes('--attached-resumes');
 const rapidQueue = argv.includes('--discard-queue') ? 'discard' : argv.includes('--queue-recovery') ? 'recovery' : argv.includes('--rapid-queue');
-const tailoredResumeTest = rapidQueue || env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
+const leverResumeRecovery = argv.includes('--lever-resume-recovery') || env.APPLYPILOT_TEST_LEVER_RESUME_RECOVERY === '1';
+const tailoredResumeTest = leverResumeRecovery || rapidQueue || env.APPLYPILOT_TEST_TAILORED_RESUME === '1' || argv.includes('--tailored-resume');
 const gridUnityLive = argv.includes('--gridunity-live');
 const gridUnityMissing = argv.includes('--gridunity-missing');
 const gridUnityPartial = argv.includes('--gridunity-partial') || env.APPLYPILOT_TEST_GRIDUNITY === 'partial';
@@ -469,7 +470,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     await send('Fetch.disable', {}, host);
     const queued = [];
     const panelUrl = 'chrome-extension://' + id + '/sidepanel.html';
-    const profileValues = `[...document.querySelectorAll('input')].filter(node => /first.?name|last.?name|email|phone/i.test(
+    const profileValues = `[...document.querySelectorAll('input')].filter(node => node.name === 'name' || /first.?name|last.?name|email|phone/i.test(
       [node.name, node.id, node.autocomplete, node.type].join(' '))).map(node => ({ key: node.name || node.id || node.type, filled: Boolean(node.value) }))`;
     async function finishApplication({ name, target, initialValues, readTextareas, sitePage, filename }) {
       const run = await eventually(name + ' verified generation run', () => ui(`(async () => {
@@ -542,9 +543,20 @@ async function run(verificationEndpoint = ollamaEndpoint) {
           const before = await sitePage(profileValues);
           await click('Autofill application');
           await eventually(name + ' finished profile fill', () => ui(`['COMPLETED','COMPLETED_WITH_ERRORS'].includes(
-            document.querySelector('#execution-report')?.dataset.executionStatus)`));
+            document.querySelector('#execution-report')?.dataset.executionStatus)`), 300).catch(async (error) => {
+            const progress = await ui(`(async () => Object.values(await ${readQueueStorage}).map(({ status, execution, priorExecution, profileFillIssue }) => {
+              const fill = execution ?? priorExecution;
+              return { status, profileFillIssue, fillStatus: fill?.status, fillIssue: fill?.issue,
+                results: fill?.results?.map(({ status, verification }) => ({ status, verification })) };
+            }))()`);
+            throw new Error(`${error.message} (${JSON.stringify(progress)})`);
+          });
           const profile = await sitePage(profileValues);
           assert.ok(profile.some(({ filled }, index) => filled && !before[index]?.filled));
+          if (name === 'Convergent Research') {
+            assert.equal(await sitePage(`document.querySelector('input[data-qa="name-input"]').value`), 'Browser Fixture');
+            assert.equal(await sitePage(`document.querySelector('input[data-qa="email-input"]').value`), 'browser-fixture@example.invalid');
+          }
           await click('Undo Autofill');
           await eventually(name + ' restored profile values', async () => JSON.stringify(await sitePage(profileValues)) === JSON.stringify(before));
           console.log(JSON.stringify({ site: name, profile, verifiedUndo: true }));
@@ -583,6 +595,7 @@ async function run(verificationEndpoint = ollamaEndpoint) {
         const panelStatus = await ui(`[...document.querySelectorAll('[role="status"],[role="alert"]')].map(node => node.innerText).filter(Boolean)`).catch(() => []);
         console.log(JSON.stringify({ site: name, error: error.message, page: pageState, panelStatus, network: [...publicNetworkFailures].slice(0, 15),
           scan: { issue: reply?.issue, status: reply?.state?.latest?.application.status, counts: reply?.state?.latest?.counts } }));
+        if (publicProfileOnly && publicSite) throw error;
       }
     }
     if (publicConcurrent && queued.length) {
@@ -714,7 +727,8 @@ async function run(verificationEndpoint = ollamaEndpoint) {
     return;
   }
   if (tailoredResumeTest) {
-    await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate, rapidQueue });
+    await exerciseTailoredResume({ id, root, panel, host, other, send, page, ui, text, click, eventually, ollamaModel, attachFixture, evaluate,
+      rapidQueue, leverResumeRecovery });
     return;
   }
   if (gridUnity) {

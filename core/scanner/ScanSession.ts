@@ -11,6 +11,7 @@ import { createFormScanner } from './FormScanner';
 import { defaultAdapterPreferences } from '../../models/ats';
 import { equivalentExecutionFields, equivalentScan } from './ScanRevision';
 import { traceScan } from '../../lib/messaging/ScanTrace';
+import { applicationDocumentUrl } from '../applications/identity';
 
 export function createScanSession(document: Document, notify: (pageId: string) => void, observed?: (scan: ScanResult, pageId: string) => void,
   closed?: (pageId: string) => void) {
@@ -20,7 +21,7 @@ export function createScanSession(document: Document, notify: (pageId: string) =
   const resumeScanner = createFormScanner();
   const highlighter = createFieldHighlighter();
   let pageId = browserId();
-  let route = document.URL;
+  let route = applicationDocumentUrl(document.URL);
   let latest: ScanResult | null = null;
   let snapshot: ScanSnapshot | null = null;
   let auto = false;
@@ -50,9 +51,10 @@ export function createScanSession(document: Document, notify: (pageId: string) =
     highlighter.clear();
   }
   function checkRoute() {
-    if (route === document.URL) return false;
+    const nextRoute = applicationDocumentUrl(document.URL);
+    if (route === nextRoute) return false;
     if (snapshot) closed?.(pageId);
-    route = document.URL;
+    route = nextRoute;
     pageId = browserId();
     execution.dispose();
     clear();

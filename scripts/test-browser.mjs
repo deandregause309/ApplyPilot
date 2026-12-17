@@ -8,6 +8,7 @@ const modes = [
   ['SmartRecruiters screening access', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_SMARTRECRUITERS'],
   ['Local AI', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_AI_ANSWERS'],
   ['Tailored resume upload', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_TAILORED_RESUME'],
+  ['Lever PDF answer recovery', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_LEVER_RESUME_RECOVERY'],
   ['GridUnity complete résumé', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_GRIDUNITY'],
   ['GridUnity partial incident', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_GRIDUNITY', 'partial'],
   ['Saved answers', 'tests/e2e/scanner.mjs', 'APPLYPILOT_TEST_SAVED_ANSWERS'],

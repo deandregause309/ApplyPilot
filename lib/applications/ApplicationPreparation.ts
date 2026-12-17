@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { autofillGenerationQuestions, prepareGeneration } from '../../core/ai/AnswerGeneration';
-import { startGeneration } from '../../core/ai/GenerationSession';
+import { retainedGenerationProgress, startGeneration } from '../../core/ai/GenerationSession';
 import { sameRegisteredResume, type ApplicationJob } from '../../core/ai/ApplicationQueue';
 import { applicationId, questionId } from '../../core/classification/ApplicationQuestions';
 import { buildAutofillPlan } from '../../core/classification/AutofillPlanBuilder';
@@ -185,7 +185,8 @@ export async function prepareApplication(job: ApplicationJob, signal: AbortSigna
   const previousAI = prior?.execution;
   const hasPreviousUndo = previousAI?.results.some(({ id, undo }) => undo && !previousAI.restorations.some((item) => item.id === id));
   const priorExecution = execution ?? (hasPreviousUndo ? previousAI : prior?.priorExecution);
-  const session = { ...startGeneration({ ...request, requestId }), windowId, pageId, pageUrl: applicationUrl, documentId: job.documentId,
+  const session = { ...startGeneration({ ...request, requestId }), ...retainedGenerationProgress(prior, request, scan.fields),
+    windowId, pageId, pageUrl: applicationUrl, documentId: job.documentId,
     resumeRevision: savedResumeContext, resumeAssociationKey: resumeAssociationKey(resumeScope),
     resumeAssociationRevision: resumeAssociationRevision(resumes.associations), captureDiagnostics: job.captureDiagnostics,
     priorExecution, profileFillFailed, profileFillIssue: execution?.issue, requiredRemaining, excludedQuestionIds, newFieldIds };
